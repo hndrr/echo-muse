@@ -1,6 +1,6 @@
 # echo-muse
 
-[Echo Muse](https://echo-muse.dev/) · [開発ノート](https://echo-muse.dev/notes) · [RSS](https://echo-muse.dev/rss.xml) · [AI 向け更新情報（JSON）](https://echo-muse.dev/updates.json)
+[Echo Muse](https://echo-muse.dev/) · [開発ノート・AI 用プロンプト](https://echo-muse.dev/notes) · [RSS](https://echo-muse.dev/rss.xml) · [更新情報（JSON・プロンプトなし）](https://echo-muse.dev/updates.json)
 
 Amazon Echo Show 5（第2世代 / `C76N8S` / コードネーム `cronos`、LineageOS 18.1）上で Meta の [muse-gadget-sdk](https://github.com/meta/muse-gadget-sdk) プロトコルおよび「Hey Muse」ウェイクワードエンジンをネイティブ動作させ、Alexa のようにハンズフリー音声対話とリアルタイム字幕・公式アバター表示を行う Android スマートディスプレイ実装です。
 
@@ -21,11 +21,15 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 `app/build.gradle.kts` で JitPack 上の `com.github.nuitsjp.muse-gadget-android:media-rtc` および `wakeword`（`arm64-v8a` / `armeabi-v7a` 両 ABI 同梱）を参照しているため、Android NDK によるローカルネイティブビルドなしで単体テストと APK ビルドを実行できます。
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-プロトコル実装やネイティブライブラリ（`libmuse_wakeword.so` / `libmuse_opus.so`）の更新・相互運用テストは [`nuitsjp/muse-gadget-android`](https://github.com/nuitsjp/muse-gadget-android) リポジトリー側で行い、公開タグを `app/build.gradle.kts` で参照します。
+配布版の実機テストには署名済みの Debug APK を使います。既存のアプリと署名が違うと上書きできません。アンインストールするとペアリング情報も消えるため、以前と同じ署名でビルドできるか確認してください。
+
+プロトコル実装やネイティブライブラリ（`libmuse_wakeword.so` / `libmuse_opus.so`）の更新・相互運用テストは [`nuitsjp/muse-gadget-android`](https://github.com/nuitsjp/muse-gadget-android) リポジトリー側で行います。開発者が Echo Show 5 の実機で動作を確認してから正式に公開します。
+
+初めて SDK を導入するときは、[最新正式版](https://github.com/nuitsjp/muse-gadget-android/releases/latest)のタグを `app/build.gradle.kts` の `museGadgetSdkVersion` に設定します。導入済みの SDK を更新するときは、[SDK のリリース一覧](https://github.com/nuitsjp/muse-gadget-android/releases)で現在の版より新しい各版の「更新手順」を古い順に確認してください。
 
 ## 初回セットアップ（Muse アプリとのペアリング）
 

@@ -170,33 +170,45 @@ const entry = n => `<article class="entry" data-kind="${n.kind}">${thumb(n)}
 <div class="info">${meta(n)}<h3><a class="title" href="/notes/${n.id}">${n.title}</a></h3><p>${n.summary}</p></div>
 <span class="action" aria-hidden="true">${icon('spark')}記事とプロンプト${icon('arrow')}</span></article>`;
 
+function promptBox(step, title, hint, destination, text) {
+ const id = step ? 'step-' + step : 'prompt';
+ return `<section class="prompt" id="${id}" tabindex="-1" aria-labelledby="${id}-title">
+  <div class="bar">
+   <div class="prompt-head">
+    <h2 id="${id}-title">${step ? `<span class="step">STEP ${step}</span>` : icon('spark')}${title}</h2>
+    <button class="edit" aria-label="プロンプトを編集" aria-describedby="${id}-title">${icon('pen')}編集</button>
+   </div>
+   <p class="hint">${hint}</p>
+   <div class="transfer">
+    <button class="action copy-btn" aria-describedby="${id}-title">
+     <svg class="icon" aria-hidden="true"><use class="initial" href="#copy"/><use class="done" href="#check"/></svg>
+     <span aria-live="polite">コピー</span>
+    </button>
+    ${icon('next')}<span class="destination">${icon('chat')}${destination}に貼り付け</span>
+   </div>
+   <p class="feedback" role="status"></p>
+  </div>
+  <textarea aria-labelledby="${id}-title" spellcheck="false">${escape(text)}</textarea>
+ </section>`;
+}
+
 function article(n) {
  const refs = n.commits?.map(sha => `<a href="${commitUrl(sha)}">${sha.slice(0, 7)}</a>`).join('、');
+ const coding = promptBox(n.musePrompt ? 1 : null, n.musePrompt ? '通信部品を導入' : 'AI用プロンプト',
+  'Echo Muse のコードを編集し、Android アプリをビルドできる PC 上の AI がおすすめです。',
+  'コーディングAI', promptFor(n));
+ const notification = n.musePrompt ? promptBox(2, '更新通知を登録',
+  '実機への導入が済んだら、<a href="https://muse.ai/" target="_blank" rel="noopener">muse.ai</a> のチャットに一度貼り付けてください。以前の依頼文で登録した方も対象です。',
+  'Muse', n.musePrompt) : '';
  return `<main id="detail">
  <div class="paper"><div class="wrap">
  <div class="note-nav"><a class="back" href="/notes">${icon('arrow')}更新履歴に戻る</a>{{share}}</div>
  <div class="headline">${thumb(n)}<div>${meta(n)}<h1 tabindex="-1">${n.title}</h1></div></div>
- <button class="action jump">${icon('spark')}AI用プロンプトを見る${icon('next')}</button>
+ <a class="action jump" href="#${n.musePrompt ? 'step-1' : 'prompt'}">${icon('spark')}AI用プロンプトを見る${icon('next')}</a>
  </div></div>
  <div class="columns wrap">
    <div class="content">${n.body}${refs ? `<p class="references">変更の記録（GitHub）　${refs}</p>` : ''}</div>
-   <section class="prompt" aria-labelledby="promptTitle">
-    <div class="bar">
-     <div class="prompt-head">
-      <h2 id="promptTitle" tabindex="-1">${icon('spark')}AI用プロンプト</h2>
-      <button class="edit" aria-label="プロンプトを編集">${icon('pen')}編集</button>
-     </div>
-     <div class="transfer">
-      <button class="action" id="copyBtn">
-       <svg class="icon" aria-hidden="true"><use class="initial" href="#copy"/><use class="done" href="#check"/></svg>
-       <span aria-live="polite">コピー</span>
-      </button>
-      ${icon('next')}<span class="destination">${icon('chat')}<span><span class="qualifier">お使いの</span>AIに貼り付け</span></span>
-     </div>
-     <p class="feedback" role="status"></p>
-    </div>
-    <textarea aria-labelledby="promptTitle" spellcheck="false">${escape(promptFor(n))}</textarea>
-   </section>
+   <div class="prompts">${coding}${notification}</div>
  </div></main>`;
 }
 
@@ -210,7 +222,7 @@ await page('/', 'Echo Museとは？ | Echo Muse', 'Echo Show 5 の画面にい�
  jsKey: 'home',
  cta: `<a class="start-link" href="#start">はじめ方${icon('down')}</a>`,
 });
-await page('/notes', 'Echo Muse 開発ノート', 'Echo Show 5 で AI「Muse」を使うための更新記録。気になる改善は、お使いのAIにプロンプトを貼って反映できます。', list, {
+await page('/notes', 'Echo Muse 開発ノート', 'Echo Show 5 で AI「Muse」を使うための更新記録。記事のプロンプトをコーディング AI に渡して、気になる改善を取り込めます。', list, {
  cssKeys: ['common', 'hero', 'note-shared', 'notes'],
  jsKey: 'notes',
 });
@@ -243,7 +255,7 @@ write('_headers', `/assets/*\n  Cache-Control: public, max-age=31536000, immutab
 
 const feed = notes.map(n => ({
  id: n.id, url: origin + '/notes/' + n.id, date: n.date, kind: n.kind, title: n.title,
- summary: n.summary, html: n.body, commits: (n.commits ?? []).map(commitUrl), prompt: promptFor(n)
+ summary: n.summary, html: n.body, commits: (n.commits ?? []).map(commitUrl)
 }));
 write('updates.json', JSON.stringify(feed, null, 2) + '\n');
 write('rss.xml', `<?xml version="1.0" encoding="UTF-8"?>
@@ -252,7 +264,7 @@ write('rss.xml', `<?xml version="1.0" encoding="UTF-8"?>
 <title>Echo Muse 開発ノート</title>
 <link>${origin}/notes</link>
 <atom:link href="${origin}/rss.xml" rel="self" type="application/rss+xml"/>
-<description>Echo Muse の更新記録と、お使いの AI に貼って反映できるプロンプト</description>
+<description>Echo Muse の更新記録と、コーディング AI に渡すプロンプトを掲載した記事</description>
 <language>ja</language>
 ${feed.map(n => `<item>
 <title>${escape(n.title)}</title>
