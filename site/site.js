@@ -473,20 +473,19 @@ filters.onclick=e=>{
 }
 
 // @section detail
-{
-const $=s=>document.querySelector(s);
-const area=$('#detail textarea');
-const fit=()=>{area.style.height='auto';area.style.height=(area.scrollHeight+2)+'px';};
-$('.edit').onclick=()=>{area.focus({preventScroll:true});area.scrollIntoView({block:'start'});};
-const transfer=$('.transfer'),feedback=$('.feedback'),copy=$('#copyBtn'),caption=copy.querySelector('span');
-copy.disabled=!area.value.trim();
-area.oninput=()=>{
+for(const box of document.querySelectorAll('#detail .prompt')){
+const $=s=>box.querySelector(s);
+const area=$('textarea');
+$('.edit').onclick=()=>{area.focus({preventScroll:true});box.scrollIntoView({block:'start'});};
+const transfer=$('.transfer'),feedback=$('.feedback'),copy=$('.copy-btn'),caption=copy.querySelector('span');
+const reset=()=>{
  transfer.classList.remove('copied');
  caption.textContent='コピー';
  feedback.textContent='';
  copy.disabled=!area.value.trim();
- fit();
 };
+reset();
+area.oninput=reset;
 copy.onclick=async()=>{
  try{
   await navigator.clipboard.writeText(area.value);
@@ -494,14 +493,18 @@ copy.onclick=async()=>{
   transfer.classList.add('copied');
   caption.textContent='コピー済み';
  }catch{
+  reset();
   area.focus();area.select();
   feedback.textContent='選択したプロンプトを手動でコピーしてください。';
  }
 };
-$('.jump').onclick=()=>{$('.prompt').scrollIntoView();$('#promptTitle').focus({preventScroll:true});};
-fit();
-let raf=0;
-window.addEventListener('resize',()=>{if(!raf)raf=requestAnimationFrame(()=>{raf=0;fit();});},{passive:true});
+if(box.matches(':only-child')){
+ const fit=()=>{area.style.height='auto';area.style.height=(area.scrollHeight+2)+'px';};
+ fit();
+ area.addEventListener('input',fit);
+ let raf=0;
+ window.addEventListener('resize',()=>{if(!raf)raf=requestAnimationFrame(()=>{raf=0;fit();});},{passive:true});
+}
 }
 
 // @section community
