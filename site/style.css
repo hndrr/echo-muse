@@ -177,13 +177,17 @@ footer .navlink{padding-block:5px;font-weight:700}
 .picture{background:var(--wash);padding:3.8% 3.8% 7%;box-shadow:0 3px 5px #4e3e2017,0 15px 27px #5f451824;border:1px solid #30270010;transition:box-shadow .3s}
 .picture:before{position:absolute;content:"";background:var(--tape);width:32%;height:10%;left:34%;top:-4%;z-index:1;transform:rotate(-4deg);transform-origin:0 50%;clip-path:polygon(1% 0,100% 0,99% 22%,100% 50%,99% 84%,100% 100%,0 100%,1% 77%,0 41%,1% 25%,0 14%)}
 .shot{display:block;position:relative;overflow:hidden;isolation:isolate;aspect-ratio:1.56;container-type:inline-size}
-.plate{position:absolute;width:165%;right:0;top:50%;transform:translateY(-54%);aspect-ratio:2;background-size:cover;container-type:inline-size}
-.morning{background-image:url({{asset:img/morning-1280.avif}})}
-.afternoon{background-image:url({{asset:img/afternoon-960.avif}})}
-.evening{background-image:url({{asset:img/evening-960.avif}})}
+.plate{position:absolute;width:165%;right:0;top:50%;transform:translateY(-54%);aspect-ratio:2;container-type:inline-size}
+.plate:before{content:"";position:absolute;inset:0;background-size:cover}
+.morning:before{background-image:url({{asset:img/morning-1280.avif}})}
+.afternoon:before{background-image:url({{asset:img/afternoon-960.avif}})}
+.evening:before{background-image:url({{asset:img/evening-960.avif}})}
 .screen{position:absolute;left:52.1%;top:36.14%;width:35.25%;height:35.05%;transform-origin:0 0;transform:perspective(100cqw) rotateY(-5.7deg) rotateX(3.9deg) skew(-5.2deg,-.32deg);border-radius:1%}
 .screen img{width:100%;height:100%;border-radius:inherit}
-.flip .shot,.flip .screen img{transform:scaleX(-1)}
+/* Mirror only the picture. Chromium draws the whole photo at low resolution when a parent of the tilted screen is mirrored. */
+.flip .plate{right:auto;left:0}
+.flip .plate:before{transform:scaleX(-1)}
+.flip .screen{left:auto;right:52.1%;transform-origin:100% 0;transform:perspective(100cqw) rotateY(5.7deg) rotateX(3.9deg) skew(5.2deg,.32deg)}
 .open{--size:clamp(24px,2.45vw,38px);display:flex;align-items:center;position:absolute;z-index:1;right:-3%;top:-6%;height:var(--size);padding:0 calc(var(--size)*.23 - 1.8px);border-radius:99px;background:var(--pop);border:1.8px solid;box-shadow:0 2px;font-size:calc(var(--size)*.42);white-space:nowrap;scale:.9;transform-origin:100% 50%;transition:scale .5s var(--spring)}
 .open b{max-width:0;overflow:hidden;opacity:0;font-size:.92em;transition:max-width .35s,margin .35s,opacity .2s}
 .open .icon{width:1.28em;height:1.28em}
