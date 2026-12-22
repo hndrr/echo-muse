@@ -96,7 +96,7 @@ footer .wrap{display:flex;align-items:center;justify-content:space-between;gap:1
 <body>
 <header><div class="wrap">
 <a class="logo" href="/"><svg viewBox="0 0 36 34" aria-hidden="true"><path d="M3 14v6m7.5-12v18M18 3v28m7.5-22v16M33 14v6"/></svg>Echo Muse</a>
-<div class="top-links"><a href="/">開発ノートへ戻る</a></div>
+<div class="top-links"><a href="/notes">開発ノートへ戻る</a></div>
 </div></header>
 <div class="hero-bar"><div class="wrap">
 <div class="eyebrow">${escapeHtml(eyebrow)}</div>

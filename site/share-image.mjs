@@ -76,8 +76,9 @@ export async function shareImage(path, title, note, symbols) {
   headline(ctx, note.title);
  } else {
   ctx.fillStyle = '#1f302d';
-  ctx.font = '80px Card';
-  ctx.fillText(path === '/' ? '開発ノート' : title.split(' | ')[0], 72, 354, 495);
+  const lines = path === '/' ? ['Museと暮らす、', 'Museを育てる'] : [path === '/notes' ? '開発ノート' : title.split(' | ')[0]];
+  ctx.font = (path === '/' ? 64 : 80) + 'px Card';
+  lines.forEach((line, i) => ctx.fillText(line, 72, (path === '/' ? 340 : 354) + i * 92, 495));
  }
  return canvas.toBuffer('image/jpeg', 92);
 }

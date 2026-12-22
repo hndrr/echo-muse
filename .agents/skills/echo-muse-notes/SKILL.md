@@ -22,6 +22,6 @@ description: Echo Muse の機能追加・不具合修正に伴う開発ノート
 ## 記事を確かめる
 
 - `summary` に読者にとっての変化、`body` に使い方や制限、`task` に AI が適用する範囲と確認方法を書く。実機で確認したことと未検証のことを分ける。
-- リポジトリ直下で初回と依存関係の変更時に `npm ci --prefix site --ignore-scripts` を実行し、`node site/build.mjs` でビルドする。公開記事から一覧、個別記事、共有画像、`rss.xml`、`updates.json` が `build/site/` に生成される。下書きは出力されない。記事追加のためにトップページや生成物を直接編集しない。共通の指示やコミット URL は `promptFor` が生成する。
+- リポジトリ直下で初回と依存関係の変更時に `npm ci --prefix site --ignore-scripts` を実行し、`node site/build.mjs` でビルドする。公開記事から一覧、個別記事、共有画像、`rss.xml`、`updates.json` が `build/site/` に生成される。下書きは出力されない。記事追加のために `site/notes.html` や生成物を直接編集しない。共通の指示やコミット URL は `promptFor` が生成する。
 - 一覧の日時と並び順、記事リンク、本文とプロンプト、参照先の差分を確認する。手元の変更を維持し、関連する変更だけを取り込める指示にする。
-- `site/`、`wrangler.jsonc`、`.github/workflows/site.yml` の変更が公開リポジトリの `main` に入ると GitHub Actions が Cloudflare に配備する。公開時はワークフローの結果と https://echo-muse.dev/ の記事、RSS、JSON を照合する。
+- `site/`、`wrangler.jsonc`、`.github/workflows/site.yml` の変更が公開リポジトリの `main` に入ると GitHub Actions が Cloudflare に配備する。公開時はワークフローの結果と https://echo-muse.dev/notes の記事、RSS、JSON を照合する。
