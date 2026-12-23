@@ -1,8 +1,10 @@
 """仮想端末から外への HTTPS 接続を中継する CONNECT プロキシ。
 
-    gateway.py 作業先 {アドレス:ポート | Unix ソケットのパス}
+    gateway.py 作業先 {アドレス:ポート | Unix ソケットのパス} [--direct]
 
-HTTPS_PROXY があればそこへ、なければ直接つなぐ。天気予報 API だけは、クラウドの共有 IP が
+HTTPS_PROXY のプロキシへつなぐ。プロキシが未設定なら、--direct のときだけ直接つなぎ、
+それ以外は起動しない。指定が不正なときも、直接接続に切り替えずに止まる。
+天気予報 API だけは、クラウドの共有 IP が
 1日の利用上限に達していることが多いため、既定ではサンプルを返す。応答は
 作業先の weather の内容 (sample / live / error) で接続ごとに切り替わる。
 """
@@ -15,9 +17,29 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
 from urllib.request import getproxies
 
-WORK, LISTEN = sys.argv[1:]
+WORK, LISTEN = sys.argv[1:3]
+DIRECT = sys.argv[3:] == ["--direct"]
 FORECAST_HOST = "api.open-meteo.com"
-UPSTREAM = urlsplit(getproxies().get("https", ""))
+
+
+def upstream():
+    url = getproxies().get("https", "")
+    if not url:
+        if DIRECT:
+            return None
+        sys.exit("HTTPS_PROXY にプロキシを指定してください")
+    try:
+        proxy = urlsplit(url)
+        valid = proxy.scheme in ("http", "https") and proxy.hostname and proxy.port != 0
+    except ValueError:
+        valid = False
+    if not valid:
+        # 認証情報を含むことがあるので、値は表示しない
+        sys.exit("HTTPS_PROXY の形式が不正です。http://ホスト:ポート の形で指定してください")
+    return proxy
+
+
+UPSTREAM = upstream()
 TLS = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
 TLS.load_cert_chain(f"{WORK}/forecast.crt", f"{WORK}/forecast.key")
 
@@ -94,7 +116,7 @@ async def handle(reader, writer):
         method, target, _ = head.split(b"\r\n", 1)[0].decode().split(" ")
         if method != "CONNECT":
             # 平文の HTTP は、プロキシがあればそのまま渡す
-            if not UPSTREAM.hostname:
+            if not UPSTREAM:
                 return await reply(writer, b"403 Forbidden")
             up_reader, up_writer = await connect_upstream(head)
             return await asyncio.gather(copy(reader, up_writer), copy(up_reader, writer))
@@ -105,7 +127,7 @@ async def handle(reader, writer):
         print(host, mode if host == FORECAST_HOST else "", flush=True)
         if host == FORECAST_HOST and mode != "live":
             return await serve_forecast(reader, writer, mode)
-        if UPSTREAM.hostname:
+        if UPSTREAM:
             up_reader, up_writer = await connect_upstream(head)
         else:
             up_reader, up_writer = await asyncio.open_connection(host, int(port))

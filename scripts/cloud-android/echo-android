@@ -39,7 +39,7 @@ trust() {
 network() {
   forecast_cert
   quit "$W/gateway.py" || return 1
-  setsid nohup python3 -I $W/gateway.py $W $HOST:3128 </dev/null >$W/gateway.log 2>&1 &
+  setsid nohup python3 -I $W/gateway.py $W $HOST:3128 --direct </dev/null >$W/gateway.log 2>&1 &
   local gateway=$!
   until grep -qx ready $W/gateway.log; do
     kill -0 $gateway 2>/dev/null || { echo "中継を起動できませんでした: $W/gateway.log" >&2; return 1; }

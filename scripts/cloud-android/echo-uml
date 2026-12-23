@@ -219,12 +219,10 @@ boot() {
   [[ -S net.sock ]] || { cat net.log >&2; exit 1; }
 
   if [[ ${1:-} == --proxy ]]; then
-    # コンテナの外では、直接接続に切り替えずに止める
-    [[ -n $P || -n ${HTTPS_PROXY:-${https_proxy:-}} ]] ||
-      { echo "HTTPS_PROXY にプロキシを指定してください" >&2; exit 1; }
     rm -f proxy.sock
     forecast_cert
-    python3 -I "$HERE/gateway.py" "$W" "$W/proxy.sock" >proxy.log 2>&1 &
+    # プロキシなしの直接接続は、コンテナの中だけで許す
+    python3 -I "$HERE/gateway.py" "$W" "$W/proxy.sock" ${P:+--direct} >proxy.log 2>&1 &
     relay=$!
     for _ in {1..50}; do
       [[ -S proxy.sock ]] && break

@@ -24,11 +24,13 @@ certificates() {
   done
 }
 
+daemon= # このスクリプトが起動した dockerd の PID
 up() {
   certificates
   if ! docker info >/dev/null 2>&1; then
     # プロキシの設定は環境変数から引き継ぐ
     setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 &
+    daemon=$!
     for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 0.5; done
     docker info >/dev/null 2>&1 || { echo "Docker を起動できません: /var/log/dockerd.log" >&2; exit 1; }
   fi
@@ -49,25 +51,31 @@ case "${1:-}" in
     prepare redroid
     # 書き込みを終えてから、環境のスナップショットに残す
     compose down
-    pkill -x dockerd || true
-    for _ in $(seq 60); do pgrep -x dockerd >/dev/null || break; sleep 0.5; done ;;
+    # もともと動いていた dockerd は、ほかのコンテナが使っているかもしれないので止めない
+    if [[ -n $daemon ]]; then
+      kill "$daemon"
+      for _ in $(seq 60); do kill -0 "$daemon" 2>/dev/null || break; sleep 0.5; done
+    fi ;;
   start)
     device=${2:-redroid}
     [[ $device == redroid || $device == lineage ]] || { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
     up
-    if uml adb get-state >/dev/null 2>&1; then
+    result=起動しました
+    if compose exec -T android pgrep -f 'echo-uml run' >/dev/null; then
       running=$(compose exec -T android cat /var/lib/echo-uml/.device)
       [[ $running == "$device" ]] ||
         { echo "$running が起動中です。先に claude-cloud stop を実行してください" >&2; exit 1; }
-      echo "起動済み: $running"
-      exit
+      result=起動済み
+    else
+      prepare "$device"
+      compose exec -T android rm -f /var/lib/echo-uml/run.log
+      compose exec -T -d android sh -c "exec echo-uml run $device --proxy >/var/lib/echo-uml/run.log 2>&1"
     fi
-    prepare "$device"
-    compose exec -T -d android sh -c "exec echo-uml run $device --proxy >/var/lib/echo-uml/run.log 2>&1"
+    # adb は Android の起動やプロキシの設定より先に応答するので、起動完了の表示を待つ
     for _ in $(seq 100); do
+      log=$(compose exec -T android cat /var/lib/echo-uml/run.log 2>/dev/null) || true
+      case $log in *起動完了*) echo "$result: $device"; exit ;; esac
       sleep 2
-      log=$(compose exec -T android cat /var/lib/echo-uml/run.log 2>/dev/null) || continue
-      case $log in *起動完了*) echo "起動しました: $device"; exit ;; esac
       compose exec -T android pgrep -f 'echo-uml run' >/dev/null || break
     done
     echo "起動できませんでした: $log" >&2
