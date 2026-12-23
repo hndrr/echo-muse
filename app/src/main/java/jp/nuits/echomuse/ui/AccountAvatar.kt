@@ -183,6 +183,14 @@ internal class CharacterCard(
         return true
     }
 
+    /** Puts the character back without switching, even if the finger has already been lifted. */
+    fun cancelSwipe() {
+        gesture.secondFinger()
+        cancelPendingInputEvents()
+        content.animate().setUpdateListener(null).cancel() // Skips the end action.
+        rest()
+    }
+
     private fun drag(dx: Float) {
         val account = neighbor(dx < 0)
         if (account !== target) {
