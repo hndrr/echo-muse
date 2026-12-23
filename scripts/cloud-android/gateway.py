@@ -1,0 +1,104 @@
+"""仮想端末から外への HTTPS 接続を中継する CONNECT プロキシ。
+
+HTTPS_PROXY があればそこへ、なければ直接つなぐ。天気予報 API だけは、クラウドの共有 IP が
+1日の利用上限に達していることが多いため、既定ではサンプルを返す。応答は
+/opt/echo-android/weather の内容 (sample / live / error) で接続ごとに切り替わる。
+"""
+import asyncio
+import json
+import os
+import ssl
+import sys
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+WORK = "/opt/echo-android"
+FORECAST_HOST = "api.open-meteo.com"
+UPSTREAM = urlsplit(os.environ.get("HTTPS_PROXY", ""))
+TLS = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+TLS.load_cert_chain(f"{WORK}/forecast.crt", f"{WORK}/forecast.key")
+
+
+def weather_mode():
+    try:
+        with open(f"{WORK}/weather") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return "sample"
+
+
+def sample_forecast():
+    now = datetime.now(timezone(timedelta(hours=9)))
+    return {
+        "current": {
+            "time": now.replace(minute=now.minute // 15 * 15).strftime("%Y-%m-%dT%H:%M"),
+            "temperature_2m": 8.4, "weather_code": 2, "is_day": int(6 <= now.hour < 18),
+        },
+        "daily": {
+            "time": [str(now.date() + timedelta(days=n)) for n in range(5)],
+            "weather_code": [2, 61, 71, 95, 0],
+            "temperature_2m_max": [12.3, 9.1, 2.4, 15.8, 11.0],
+            "temperature_2m_min": [3.2, 4.6, -3.1, 7.7, -0.6],
+            "precipitation_probability_max": [10, 90, 70, 60, 0],
+        },
+    }
+
+
+async def copy(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except OSError:
+        pass
+    finally:
+        writer.close()
+
+
+async def reply(writer, status, body=b""):
+    writer.write(b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                 b"Connection: close\r\n\r\n%s" % (status, len(body), body))
+    await writer.drain()
+    writer.close()
+
+
+async def serve_forecast(reader, writer, mode):
+    writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+    await writer.drain()
+    await writer.start_tls(TLS)
+    await reader.readuntil(b"\r\n\r\n")
+    if mode == "error":
+        await reply(writer, b"503 Service Unavailable")
+    else:
+        await reply(writer, b"200 OK", json.dumps(sample_forecast()).encode())
+
+
+async def handle(reader, writer):
+    try:
+        head = await reader.readuntil(b"\r\n\r\n")
+        method, target, _ = head.split(b"\r\n", 1)[0].decode().split(" ")
+        host, _, port = target.rpartition(":")
+        if method != "CONNECT" or host.endswith(".invalid"):
+            return await reply(writer, b"403 Forbidden")
+        mode = weather_mode()
+        print(host, mode if host == FORECAST_HOST else "", flush=True)
+        if host == FORECAST_HOST and mode != "live":
+            return await serve_forecast(reader, writer, mode)
+        if UPSTREAM.hostname:
+            up_reader, up_writer = await asyncio.open_connection(UPSTREAM.hostname, UPSTREAM.port)
+            up_writer.write(head)
+        else:
+            up_reader, up_writer = await asyncio.open_connection(host, int(port))
+            writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        await asyncio.gather(copy(reader, up_writer), copy(up_reader, writer))
+    except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
+        print("failed:", e, flush=True)
+        writer.close()
+
+
+async def main():
+    async with await asyncio.start_server(handle, sys.argv[1], int(sys.argv[2])) as server:
+        await server.serve_forever()
+
+
+asyncio.run(main())

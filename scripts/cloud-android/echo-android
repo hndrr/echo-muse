@@ -1,27 +1,110 @@
 #!/bin/bash
 # Android 11 仮想端末を起動し、adb で操作できるまで待つ。
-#   echo-android        起動（起動済みなら接続だけ）
-#   echo-android stop   停止
+#   echo-android                            起動（起動済みなら接続だけ）
+#   echo-android demo                       待機画面が開くダミーの登録情報と、サンプルの予定を入れる
+#   echo-android weather sample|live|error  天気予報の応答を切り替える
+#   echo-android stop                       停止
 W=/opt/echo-android
 D=192.168.100.50:5555
+HOST=192.168.100.1
+APP=jp.nuits.echomuse
 running() { pgrep -f "^$W/linux " >/dev/null; }
+root() { adb -s $D shell "su 0 sh -c '$1'"; }
 
-if [ "${1:-}" = stop ]; then
-  timeout 10 adb -s $D shell sync
-  adb disconnect $D
-  pkill -f "^$W/linux "
-  exit 0
-fi
+trust() {
+  local name
+  name=$(openssl x509 -in "$1" -noout -subject_hash_old).0
+  adb -s $D push -q "$1" /data/local/tmp/ca.crt >/dev/null
+  root "cp /data/local/tmp/ca.crt /system/etc/security/cacerts/$name; chmod 644 /system/etc/security/cacerts/$name"
+}
+
+# 仮想端末からの HTTPS を gateway.py に通す
+network() {
+  [ -f $W/forecast.crt ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Echo Muse forecast sample" \
+    -addext subjectAltName=DNS:api.open-meteo.com -keyout $W/forecast.key -out $W/forecast.crt 2>/dev/null
+  pkill -f "$W/gateway.py"
+  setsid nohup python3 -I $W/gateway.py $HOST 3128 </dev/null >$W/gateway.log 2>&1 &
+  trust $W/forecast.crt
+  # Claude Code on the web のプロキシは HTTPS を検査するので、その CA も信頼する
+  [ ! -f /root/.ccr/agent-proxy-ca.crt ] || trust /root/.ccr/agent-proxy-ca.crt
+  adb -s $D shell settings put global http_proxy $HOST:3128
+}
+
+event() { # タイトル 開始 終了 [追加の列...]
+  local title=$1 start=$2 end=$3
+  shift 3
+  echo "content insert --uri content://com.android.calendar/events --bind calendar_id:i:\$id --bind title:s:'$title'" \
+    "--bind dtstart:l:$(date -d "$start" +%s)000 ${end:+--bind dtend:l:$(date -d "$end" +%s)000}" \
+    "--bind eventTimezone:s:${TZ_EVENT:-Asia/Tokyo} $*"
+}
+
+demo() {
+  local files=/data/data/$APP/files owner tmp
+  adb -s $D shell pm path $APP >/dev/null || { echo "先に Echo Muse をインストールしてください" >&2; exit 1; }
+  if root "cat $files/musegadget/pairing.json 2>/dev/null" | grep -q . &&
+    ! root "cat $files/musegadget/pairing.json" | grep -q '"pairing_id":"demo"'; then
+    echo "登録済みの Muse アカウントがあるため中止しました" >&2; exit 1
+  fi
+  tmp=$(mktemp -d)
+  # 接続先は存在しない .invalid なので、Muse には接続しない
+  cat > "$tmp/pairing.json" <<'E'
+{"access_token":"demo","refresh_token":"demo","node_id":"gadget-000000","username":"demo","api_url":"https://muse.invalid","api_url_v2":"https://muse.invalid","noise_host":"muse.invalid","access_token_saved_at":4102444800000,"pairing_id":"demo"}
+E
+  printf 'mgst_%043d' 0 | sed 's/0$/A/' > "$tmp/sdk_token"
+  export TZ=Asia/Tokyo
+  {
+    echo 'C=content://com.android.calendar/calendars'
+    echo 'A="caller_is_syncadapter=true&account_name=demo&account_type=LOCAL"'
+    echo 'content delete --uri "$C?$A" --where "account_name='"'demo'"'"'
+    echo 'content insert --uri "$C?$A" --bind account_name:s:demo --bind account_type:s:LOCAL --bind name:s:demo' \
+      '--bind calendar_displayName:s:demo --bind calendar_color:i:-16738680 --bind calendar_access_level:i:700' \
+      '--bind ownerAccount:s:demo --bind visible:i:1 --bind sync_events:i:1'
+    echo 'id=$(content query --uri $C --projection _id --where "account_name='"'demo'"'" | sed "s/.*_id=//")'
+    event '朝のミーティング' 'today 09:30' 'today 10:00'
+    event '歯医者' 'today 15:00' 'today 16:00'
+    event '家族で夕食' 'today 19:00' 'today 21:00'
+    event '出張（日をまたぐ予定）' 'tomorrow 13:00' '3 days 11:00'
+    event 'ゴミの日（毎週）' 'yesterday 08:00' '' --bind duration:s:P1800S --bind "rrule:s:'FREQ=WEEKLY'"
+    TZ=UTC TZ_EVENT=UTC event '記念日（終日）' "$(date +%F)" "$(date -d tomorrow +%F)" --bind allDay:i:1
+    event '取り消し済み（表示されない予定）' 'today 12:00' 'today 13:00' --bind eventStatus:i:2
+  } > "$tmp/calendar.sh"
+  adb -s $D push -q "$tmp/pairing.json" "$tmp/sdk_token" "$tmp/calendar.sh" /data/local/tmp/ >/dev/null
+  rm -rf "$tmp"
+  adb -s $D shell am force-stop $APP
+  owner=$(root "stat -c %u:%g /data/data/$APP" | tr -d '\r')
+  root "mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+    chmod 600 $files/musegadget/*; chown -R $owner $files; rm pairing.json sdk_token"
+  adb -s $D shell 'sh /data/local/tmp/calendar.sh; rm /data/local/tmp/calendar.sh'
+  adb -s $D shell am start -W -n $APP/.ui.MainActivity | grep -q 'Status: ok' || { echo "アプリを起動できませんでした" >&2; exit 1; }
+  echo "待機画面とサンプルの予定を用意しました"
+}
+
+case "${1:-}" in
+  stop)
+    timeout 10 adb -s $D shell sync
+    adb disconnect $D
+    pkill -f "^$W/linux "
+    pkill -f "$W/gateway.py"
+    exit 0 ;;
+  demo) demo; exit ;;
+  weather)
+    case "${2:-}" in
+      sample | live | error) echo "$2" > $W/weather; echo "天気予報の応答: $2（アプリの「更新」で反映）"; exit 0 ;;
+      *) echo "使い方: echo-android weather sample|live|error" >&2; exit 1 ;;
+    esac ;;
+  '') ;;
+  *) sed -n '3,6s/^# *//p' "$0" >&2; exit 1 ;;
+esac
 
 if ! running; then
   ip link show tap0 >/dev/null 2>&1 || {
     ip tuntap add dev tap0 mode tap
-    ip addr add 192.168.100.1/24 dev tap0
+    ip addr add $HOST/24 dev tap0
   }
   ip link set tap0 up
   setsid nohup $W/linux ubd0=$W/android.ext4 root=/dev/ubda rw init=/init mem=4096M seccomp=on \
     con0=fd:0,fd:1 con=null printk.devkmsg=on vec0:transport=tap,ifname=tap0,depth=128,gro=1 \
-    ip=192.168.100.50::192.168.100.1:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
+    ip=192.168.100.50::$HOST:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
     androidboot.selinux=permissive androidboot.redroid_gpu_mode=guest </dev/null >$W/boot.log 2>&1 &
   sleep 1
 fi
@@ -30,10 +113,12 @@ for _ in $(seq 60); do
   running || { echo "起動に失敗しました: $W/boot.log" >&2; exit 1; }
   timeout 5 adb connect $D >/dev/null 2>&1
   if [ "$(timeout 8 adb -s $D shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
-    adb -s $D shell 'settings put secure immersive_mode_confirmations confirmed
+    adb -s $D shell 'setprop persist.sys.timezone Asia/Tokyo
+      settings put secure immersive_mode_confirmations confirmed
       for s in window_animation transition_animation animator_duration; do settings put global ${s}_scale 0; done
       settings put global hide_error_dialogs 1
       settings put system screen_off_timeout 86400000'
+    network
     echo "起動しました: adb -s $D"
     exit 0
   fi

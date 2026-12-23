@@ -38,8 +38,7 @@ kernel() {
 
 device() {
   apt-get update -qq
-  apt-get install -y -qq flex bison bc libelf-dev e2fsprogs iproute2
-  mkdir -p "$W"
+  apt-get install -y -qq flex bison bc libelf-dev e2fsprogs iproute2 openssl
   local pids=() pid
   bash -euo pipefail -c kernel >"$W/kernel.log" 2>&1 & pids+=($!)
   python3 -I "$HERE/rootfs.py" "$W" >"$W/rootfs.log" 2>&1 & pids+=($!)
@@ -57,6 +56,8 @@ def prefer = { r ->
 settingsEvaluated { s -> [s.pluginManagement, s.dependencyResolutionManagement].each { prefer(it.repositories) } }
 E
 install -m 755 "$HERE/echo-android" /usr/local/bin/echo-android
+mkdir -p "$W"
+install -m 644 "$HERE/gateway.py" "$W/gateway.py"
 
 export -f sdk kernel device
 status=0
