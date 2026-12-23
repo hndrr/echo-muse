@@ -1,9 +1,18 @@
 #!/bin/bash
 # Android SDK と、KVM のないクラウド環境で動く Android 11 仮想端末を用意する。
+#   setup.sh          redroid 11
+#   setup.sh lineage  LineageOS 18.1
 # 使い方と仕組みは README.md を参照。root・Ubuntu 24.04 (x86_64) を前提とする。
 set -euo pipefail
 export HERE ANDROID_HOME=/opt/android-sdk W=/opt/echo-android KERNEL=6.19.14
 HERE=$(cd "$(dirname "$0")" && pwd)
+case "${1:-redroid}" in
+  redroid) export SCRIPT=rootfs.py READY=$W/.ready ;;
+  lineage) export SCRIPT=lineage.py READY=$W/.ready-lineage ;;
+  *) echo "使い方: setup.sh [redroid|lineage]" >&2; exit 1 ;;
+esac
+KERNEL_ID=$(cat "$HERE/kernel.patch" "$HERE/kernel.config" | sha256sum)
+export KERNEL_ID
 PACKAGES=(ca-certificates curl unzip git make gcc libc6-dev flex bison bc libelf-dev
   e2fsprogs iproute2 openssl procps python3 openjdk-21-jdk-headless)
 
@@ -41,17 +50,24 @@ kernel() {
   cp "$HERE/kernel.config" .config
   make ARCH=um olddefconfig
   make ARCH=um -j"$(nproc)" linux
-  strip -o "$W/linux" linux
+  strip -o "$W/linux.new" linux
+  mv "$W/linux.new" "$W/linux"  # 起動中の端末があっても置き換えられる
   cd "$W"
   rm -rf "$src"
+  echo "$KERNEL_ID" >"$W/.kernel"
 }
 
 device() {
   local pids=() pid status=0
-  bash -euo pipefail -c kernel >"$W/kernel.log" 2>&1 & pids+=($!)
-  python3 -I "$HERE/rootfs.py" "$W" >"$W/rootfs.log" 2>&1 & pids+=($!)
+  # カーネルはどちらの端末でも共通で、変更点が変わったときだけ作り直す
+  if [ "$(cat "$W/.kernel" 2>/dev/null)" != "$KERNEL_ID" ]; then
+    bash -euo pipefail -c kernel >"$W/kernel.log" 2>&1 & pids+=($!)
+  fi
+  if [ ! -f "$READY" ]; then
+    { python3 -I "$HERE/$SCRIPT" "$W" && touch "$READY"; } >"$W/${SCRIPT%.py}.log" 2>&1 & pids+=($!)
+  fi
   for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-  [ $status = 0 ] && touch "$W/.ready"
+  return $status
 }
 
 # SDK と端末の処理は並列に進むので、両方が使うツールを先に揃える
@@ -74,12 +90,10 @@ export -f sdk kernel device
 status=0
 pids=()
 bash -euo pipefail -c sdk >/var/log/echo-android-sdk.log 2>&1 & pids+=($!)
-if [ ! -f "$W/.ready" ]; then
-  bash -euo pipefail -c device >/var/log/echo-android-device.log 2>&1 & pids+=($!)
-fi
+bash -euo pipefail -c device >/var/log/echo-android-device.log 2>&1 & pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid" || status=1; done
 if [ $status = 0 ]; then
-  echo "完了: echo-android で仮想端末を起動できます"
+  echo "完了: echo-android${1:+ $1} で仮想端末を起動できます"
 else
   echo "失敗: /var/log/echo-android-*.log と $W/*.log を確認してください" >&2
 fi

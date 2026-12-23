@@ -163,9 +163,10 @@ def build_image(links, metadata):
         raise SystemExit("e2fsck failed")
 
 
-symlinks, attributes = unpack()
-make_64bit_only()
-replace_audio_hal()
-add_settings()
-build_image(symlinks, attributes)
-shutil.rmtree(ROOT)
+if __name__ == "__main__":
+    symlinks, attributes = unpack()
+    make_64bit_only()
+    replace_audio_hal()
+    add_settings()
+    build_image(symlinks, attributes)
+    shutil.rmtree(ROOT)
