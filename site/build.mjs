@@ -170,12 +170,11 @@ const entry = n => `<article class="entry" data-kind="${n.kind}">${thumb(n)}
 <div class="info">${meta(n)}<h3><a class="title" href="/notes/${n.id}">${n.title}</a></h3><p>${n.summary}</p></div>
 <span class="action" aria-hidden="true">${icon('spark')}記事とプロンプト${icon('arrow')}</span></article>`;
 
-function promptBox(step, title, hint, destination, text) {
- const id = step ? 'step-' + step : 'prompt';
+function promptBox(id, label, title, hint, destination, text) {
  return `<section class="prompt" id="${id}" tabindex="-1" aria-labelledby="${id}-title">
   <div class="bar">
    <div class="prompt-head">
-    <h2 id="${id}-title">${step ? `<span class="step">STEP ${step}</span>` : icon('spark')}${title}</h2>
+    <h2 id="${id}-title">${label ? `<span class="step">${label}</span>` : icon('spark')}${title}</h2>
     <button class="edit" aria-label="プロンプトを編集" aria-describedby="${id}-title">${icon('pen')}編集</button>
    </div>
    <p class="hint">${hint}</p>
@@ -192,23 +191,55 @@ function promptBox(step, title, hint, destination, text) {
  </section>`;
 }
 
+function updateGuide() {
+ const step = (number, audience, title, destination) => `<a href="#step-${number}">
+  <span class="step">STEP ${number}</span><span class="audience">${audience}</span>
+  <strong>${title}</strong><span class="recipient">${destination} に依頼</span>${icon('down')}</a>`;
+ return `<div class="update-guide">
+   <p>今のプロジェクトをバックアップし、Echo Show のアプリを公式の最新版に入れ替えます。<br>
+   <strong>カスタマイズは自動では引き継がれません。</strong>公式版を試したあと、STEP 2 で独自機能を戻します。</p>
+   <div class="routes">
+    ${step(1, '通信部品を初めて使う方', 'バックアップして公式版へ', 'コーディング AI')}
+    ${step(2, 'カスタマイズがある方', '独自機能を戻す', '同じコーディング AI')}
+    ${step(3, '通知を希望する方', '更新通知を登録する', 'Muse')}
+   </div>
+   <p>通信部品を導入済みで、通知だけ登録する方は STEP 3 へ。</p>
+ </div>`;
+}
+
+function updateSteps(n) {
+ return `${promptBox('step-1', 'STEP 1', '公式版に入れ替える',
+    '今のプロジェクトを開き、Android アプリをビルドして Echo Show に接続できる AI に、バックアップと公式版のインストールを依頼します。<strong>独自機能は STEP 2 で戻すまで使えません。</strong>',
+    'コーディングAI', promptFor(n))}
+  <div class="device-check">
+   <h3>ここで一度、実機で確認</h3>
+   <p><strong>署名が違う場合はアンインストールせず、</strong>以前と同じ署名でビルドしてください。アンインストールするとペアリング情報が消え、コードのバックアップからは復元できません。</p>
+   <p>公式版で<strong>接続・通話・「Hey Muse」・効果音</strong>を試してください。動かない場合はここで止め、元のフォルダーとバックアップを残してください。</p>
+   <p>カスタマイズがある方は <a href="#step-2">STEP 2 へ</a>。ない方はこれで導入完了です。通知を受け取るには <a href="#step-3">STEP 3 へ</a>。</p>
+  </div>
+  ${promptBox('step-2', 'STEP 2', '独自機能を戻す',
+    'カスタマイズがある方は、公式版の動作を確認してから STEP 1 と同じチャットに貼り付けてください。バックアップから独自の変更だけを公式版に反映し直します。',
+    'コーディングAI', n.restorePrompt)}
+  <p class="recheck">Echo Show でカスタマイズした機能が動くことを確認してください。確認が済むまでバックアップは保管してください。</p>
+  ${promptBox('step-3', 'STEP 3', '更新通知を登録する',
+    '通知を希望する方は、<a href="https://muse.ai/" target="_blank" rel="noopener">muse.ai</a> のチャットに一度貼り付けてください。以前の依頼文で登録した方も対象です。',
+    'Muse', n.musePrompt)}`;
+}
+
 function article(n) {
  const refs = n.commits?.map(sha => `<a href="${commitUrl(sha)}">${sha.slice(0, 7)}</a>`).join('、');
- const coding = promptBox(n.musePrompt ? 1 : null, n.musePrompt ? '通信部品を導入' : 'AI用プロンプト',
+ const prompts = n.musePrompt ? updateSteps(n) : promptBox('prompt', null, 'AI用プロンプト',
   'Echo Muse のコードを編集し、Android アプリをビルドできる PC 上の AI がおすすめです。',
   'コーディングAI', promptFor(n));
- const notification = n.musePrompt ? promptBox(2, '更新通知を登録',
-  '実機への導入が済んだら、<a href="https://muse.ai/" target="_blank" rel="noopener">muse.ai</a> のチャットに一度貼り付けてください。以前の依頼文で登録した方も対象です。',
-  'Muse', n.musePrompt) : '';
  return `<main id="detail">
  <div class="paper"><div class="wrap">
  <div class="note-nav"><a class="back" href="/notes">${icon('arrow')}更新履歴に戻る</a>{{share}}</div>
  <div class="headline">${thumb(n)}<div>${meta(n)}<h1 tabindex="-1">${n.title}</h1></div></div>
- <a class="action jump" href="#${n.musePrompt ? 'step-1' : 'prompt'}">${icon('spark')}AI用プロンプトを見る${icon('next')}</a>
+ ${n.musePrompt ? updateGuide() : `<a class="action jump" href="#prompt">${icon('spark')}AI用プロンプトを見る${icon('next')}</a>`}
  </div></div>
  <div class="columns wrap">
    <div class="content">${n.body}${refs ? `<p class="references">変更の記録（GitHub）　${refs}</p>` : ''}</div>
-   <div class="prompts">${coding}${notification}</div>
+   <div class="prompts">${prompts}</div>
  </div></main>`;
 }
 

@@ -498,7 +498,7 @@ copy.onclick=async()=>{
   feedback.textContent='選択したプロンプトを手動でコピーしてください。';
  }
 };
-if(box.matches(':only-child')){
+if(box.id!=='step-3'){
  const fit=()=>{area.style.height='auto';area.style.height=(area.scrollHeight+2)+'px';};
  fit();
  area.addEventListener('input',fit);
