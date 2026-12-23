@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 WORK = sys.argv[1]
 ROOT = f"{WORK}/rootfs"
@@ -116,15 +117,18 @@ def make_64bit_only():
         os.remove(f"{ROOT}/vendor/etc/init/android.hardware.{name}.rc")
 
 
-def replace_audio_hal():
+def fetch_audio_hal():
     for url in layer_urls(ANDROID_12):
         with tarfile.open(fileobj=get(url), mode="r|gz") as tar:
             for member in tar:
                 if member.name.removeprefix("./") == AUDIO_HAL:
-                    with open(f"{ROOT}/{AUDIO_HAL}", "wb") as f:
-                        f.write(tar.extractfile(member).read())
-                    return
+                    return tar.extractfile(member).read()
     raise SystemExit(f"{AUDIO_HAL} not found in {ANDROID_12}")
+
+
+def replace_audio_hal(content):
+    with open(f"{ROOT}/{AUDIO_HAL}", "wb") as f:
+        f.write(content)
 
 
 def add_settings():
@@ -172,9 +176,11 @@ def build_image(links, metadata):
 
 
 if __name__ == "__main__":
-    symlinks, attributes = unpack()
+    with ThreadPoolExecutor() as pool:
+        audio_hal = pool.submit(fetch_audio_hal)
+        symlinks, attributes = unpack()
     make_64bit_only()
-    replace_audio_hal()
+    replace_audio_hal(audio_hal.result())
     add_settings()
     build_image(symlinks, attributes)
     shutil.rmtree(ROOT)
