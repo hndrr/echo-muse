@@ -5,8 +5,11 @@ set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=${ECHO_UML_HOME:-$HOME/.local/share/echo-uml}
-[[ $W = /* && $W != *[[:space:]]* && $W != *,* && $EUID != 0 ]] ||
-  { echo "一般ユーザーで、空白やカンマのない絶対パスを指定してください" >&2; exit 1; }
+# root で動かせるのは開発用コンテナの中だけ（ソースが root 所有のクラウド向け）
+[[ $EUID != 0 || -n ${ECHO_UML_PREBUILT:-} ]] ||
+  { echo "一般ユーザーで実行してください" >&2; exit 1; }
+[[ $W = /* && $W != *[[:space:]]* && $W != *,* ]] ||
+  { echo "ECHO_UML_HOME には、空白やカンマのない絶対パスを指定してください" >&2; exit 1; }
 if [[ -d $W && ! -f $W/.echo-uml && -n $(ls -A "$W") ]]; then
   echo "作業専用の空ディレクトリを指定してください: $W" >&2
   exit 1
