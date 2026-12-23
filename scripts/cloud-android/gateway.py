@@ -1,21 +1,23 @@
 """仮想端末から外への HTTPS 接続を中継する CONNECT プロキシ。
 
+    gateway.py 作業先 {アドレス:ポート | Unix ソケットのパス}
+
 HTTPS_PROXY があればそこへ、なければ直接つなぐ。天気予報 API だけは、クラウドの共有 IP が
 1日の利用上限に達していることが多いため、既定ではサンプルを返す。応答は
-/opt/echo-android/weather の内容 (sample / live / error) で接続ごとに切り替わる。
+作業先の weather の内容 (sample / live / error) で接続ごとに切り替わる。
 """
 import asyncio
 import base64
 import json
-import os
 import ssl
 import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
+from urllib.request import getproxies
 
-WORK = "/opt/echo-android"
+WORK, LISTEN = sys.argv[1:]
 FORECAST_HOST = "api.open-meteo.com"
-UPSTREAM = urlsplit(os.environ.get("HTTPS_PROXY", ""))
+UPSTREAM = urlsplit(getproxies().get("https", ""))
 TLS = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
 TLS.load_cert_chain(f"{WORK}/forecast.crt", f"{WORK}/forecast.key")
 
@@ -90,8 +92,14 @@ async def handle(reader, writer):
     try:
         head = await reader.readuntil(b"\r\n\r\n")
         method, target, _ = head.split(b"\r\n", 1)[0].decode().split(" ")
+        if method != "CONNECT":
+            # 平文の HTTP は、プロキシがあればそのまま渡す
+            if not UPSTREAM.hostname:
+                return await reply(writer, b"403 Forbidden")
+            up_reader, up_writer = await connect_upstream(head)
+            return await asyncio.gather(copy(reader, up_writer), copy(up_reader, writer))
         host, _, port = target.rpartition(":")
-        if method != "CONNECT" or host.endswith(".invalid"):
+        if host.endswith(".invalid"):
             return await reply(writer, b"403 Forbidden")
         mode = weather_mode()
         print(host, mode if host == FORECAST_HOST else "", flush=True)
@@ -109,7 +117,12 @@ async def handle(reader, writer):
 
 
 async def main():
-    async with await asyncio.start_server(handle, sys.argv[1], int(sys.argv[2])) as server:
+    if LISTEN.startswith("/"):
+        start = asyncio.start_unix_server(handle, LISTEN)
+    else:
+        address, port = LISTEN.rsplit(":", 1)
+        start = asyncio.start_server(handle, address, int(port))
+    async with await start as server:
         print("ready", flush=True)
         await server.serve_forever()
 
