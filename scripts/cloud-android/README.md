@@ -16,6 +16,8 @@ scripts/cloud-android/echo-uml smoke
 
 初回の準備、Debug APK のビルド、仮想端末の起動、APK のインストールを順番に行います。Android 11（SDK 30）で Echo Muse の `MainActivity` が前面にあること、960×480 の画面を取得できること、端末が停止したことを確認します。成功すると `~/.local/share/echo-uml/smoke.png` に画面を保存します。
 
+Codex Cloud の Debian 13（5 コア）では、初回の準備に約 8 分、APK のビルドに約 4 分、端末の初回起動に約 80 秒かかりました。キャッシュの使用量は約 3.8 GiB で、ビルド中は追加の作業領域が必要です。
+
 再実行時は同じ端末データとビルドキャッシュを使います。起動中の端末がある場合は先に `scripts/cloud-android/echo-uml stop` で停止してください。新規端末で試す場合は `ECHO_UML_HOME` に専用の空ディレクトリを指定します。ゲストの外部通信は無効で、トークン登録は不要です。
 
 ### 手動で起動して操作する
@@ -39,7 +41,7 @@ uml=scripts/cloud-android/echo-uml
 ```
 
 - 作業先は `~/.local/share/echo-uml` です。変更する場合は両方のシェルで `ECHO_UML_HOME` に専用の短い絶対パスを指定します。設定や端末データを分けたい場合も別の空ディレクトリを使ってください。
-- `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log` を確認してください。
+- `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log`、`adb.log` を確認してください。
 - UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。既定ではゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
 
 ### ゲストから HTTPS に接続する
