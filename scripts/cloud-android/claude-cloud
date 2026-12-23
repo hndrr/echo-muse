@@ -43,8 +43,9 @@ up() {
   flock 8
   for _ in $(seq 60); do
     docker info >/dev/null 2>&1 && break
-    # 起動が遅くて前のコマンドが待ちきれなかった dockerd や、終了中の dockerd があれば、それを待つ
-    if [[ -z $daemon ]] && ! pgrep -x dockerd >/dev/null; then
+    # 起動が遅くて前のコマンドが待ちきれなかった dockerd や、終了中の dockerd があれば、それを待つ。
+    # 終了済みで回収されていないプロセス（状態 Z）は数えない
+    if [[ -z $daemon ]] && ! pgrep -r R,S,D,T,t,I -x dockerd >/dev/null; then
       # プロキシの設定は環境変数から引き継ぐ。ロックを持ち続けないよう、dockerd には渡さない
       setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 8>&- &
       daemon=$!
