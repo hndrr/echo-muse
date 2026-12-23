@@ -9,6 +9,10 @@ D=192.168.100.50:5555
 HOST=192.168.100.1
 APP=jp.nuits.echomuse
 running() { pgrep -f "^$W/linux " >/dev/null; }
+tap() {
+  [ -d /sys/class/net/tap0 ] || ip tuntap add dev tap0 mode tap || return 1
+  ip addr replace $HOST/24 dev tap0 && ip link set tap0 up
+}
 root() { adb -s $D shell "su 0 sh -c '$1'"; }
 
 trust() {
@@ -97,11 +101,7 @@ case "${1:-}" in
 esac
 
 if ! running; then
-  ip link show tap0 >/dev/null 2>&1 || {
-    ip tuntap add dev tap0 mode tap
-    ip addr add $HOST/24 dev tap0
-  }
-  ip link set tap0 up
+  tap || { echo "tap0 を用意できません。/dev/net/tun と CAP_NET_ADMIN が必要です" >&2; exit 1; }
   setsid nohup $W/linux ubd0=$W/android.ext4 root=/dev/ubda rw init=/init mem=4096M seccomp=on \
     con0=fd:0,fd:1 con=null printk.devkmsg=on vec0:transport=tap,ifname=tap0,depth=128,gro=1 \
     ip=192.168.100.50::$HOST:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \

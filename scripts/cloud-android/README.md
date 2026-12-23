@@ -30,7 +30,7 @@ echo-android weather error    # 天気の取得を失敗させる（sample で�
 - **現在地**は端末イメージに組み込まれた固定の位置（カリフォルニア）になります。
 - ダミーの登録情報の接続先は存在しないホストです。Muse には接続しないため、画面には未接続と表示されます。
 
-`root` 権限の Ubuntu 24.04（x86_64）で実行します。`dl.google.com`、`mirror.gcr.io`、`github.com` と、アプリのビルド用に `jitpack.io` への接続が必要です。天気の確認には `api.open-meteo.com` と `geocoding-api.open-meteo.com` も使います。
+`root` 権限の Ubuntu 24.04（x86_64）で実行します。仮想端末の起動には `/dev/net/tun` と `CAP_NET_ADMIN` が必要です。`dl.google.com`、`mirror.gcr.io`、`github.com` と、アプリのビルド用に `jitpack.io` への接続が必要です。天気の確認には `api.open-meteo.com` と `geocoding-api.open-meteo.com` も使います。
 
 ## 確認できること・できないこと
 
@@ -41,6 +41,8 @@ echo-android weather error    # 天気の取得を失敗させる（sample で�
 | Android 11 での権限・サービスの動作 | 実際の予定の同期、現在地の取得 |
 | arm64 版ネイティブライブラリの読み込み（ARM 変換） | `armeabi-v7a` 版ライブラリ、処理速度 |
 | ログとクラッシュの調査 | カメラ、`MediaPlayer` を使う再生（32bit の `mediaserver` は動きません） |
+
+仮想端末は redroid 11 です。Echo Show 5 で使う LineageOS 18.1 に固有の権限設定やサービスの挙動、機種のハードウェアに依存する機能は、実機で確認してください。
 
 端末内からの HTTPS 通信は `gateway.py` を通り、コンテナのネットワーク設定で許可されたホストにだけ届きます。ここでビルドした Debug APK は署名が異なるため、実機の Echo Muse には上書きできません。
 

@@ -66,7 +66,7 @@ new file mode 100644
 index 000000000..50b13fb90
 --- /dev/null
 +++ b/arch/um/kernel/mmap32.c
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,42 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * MAP_32BIT for User-mode Linux.
@@ -80,7 +80,6 @@ index 000000000..50b13fb90
 +#include <linux/mm.h>
 +#include <linux/mman.h>
 +#include <linux/sched/mm.h>
-+#include <linux/err.h>
 +
 +/* arch/x86/include/uapi/asm/mman.h; ARCH=um uses x86 uapi headers. */
 +#ifndef MAP_32BIT
@@ -94,18 +93,17 @@ index 000000000..50b13fb90
 +				     unsigned long len, unsigned long pgoff,
 +				     unsigned long flags, vm_flags_t vm_flags)
 +{
-+	if ((flags & MAP_32BIT) && !(flags & MAP_FIXED) &&
-+	    len <= UM_MAP32_HIGH - UM_MAP32_LOW) {
++	/*
++	 * Never fall back to a high mapping: the caller could not address it.
++	 * vm_unmapped_area() returns -ENOMEM when len does not fit the window.
++	 */
++	if ((flags & MAP_32BIT) && !(flags & MAP_FIXED)) {
 +		struct vm_unmapped_area_info info = {};
-+		unsigned long got;
 +
 +		info.length = len;
 +		info.low_limit = UM_MAP32_LOW;
 +		info.high_limit = UM_MAP32_HIGH;
-+		got = vm_unmapped_area(&info);
-+		if (!IS_ERR_VALUE(got))
-+			return got;
-+		/* No room down there. A high mapping beats a failure. */
++		return vm_unmapped_area(&info);
 +	}
 +
 +	return generic_get_unmapped_area(filp, addr, len, pgoff, flags,
