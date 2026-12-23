@@ -195,6 +195,7 @@ os.makedirs(PARTS)
 rootfs.ROOT = REDROID
 with ThreadPoolExecutor() as pool:
     downloads = [pool.submit(fetch, name) for name in IMAGES]
+    audio_hal = pool.submit(rootfs.fetch_audio_hal)
     symlinks, metadata = pool.submit(rootfs.unpack).result()
     for download in downloads:
         download.result()
@@ -207,7 +208,7 @@ rootfs.IMAGE = f"{WORK}/lineage.ext4"
 symlinks = take_from_redroid(symlinks, metadata)
 adapt()
 rootfs.make_64bit_only()
-rootfs.replace_audio_hal()
+rootfs.replace_audio_hal(audio_hal.result())
 rootfs.add_settings()
 rootfs.build_image(symlinks, attributes)
 for directory in (ROOT, PARTS):

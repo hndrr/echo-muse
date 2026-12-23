@@ -93,7 +93,7 @@ for scheme in ("http", "https"):
 PY
   )
   export GRADLE_OPTS="${GRADLE_OPTS:-} -Duser.home=$HOME ${proxy//$'\n'/ }"
-  ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
+  exec ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
 }
 
 # イメージが古いまま動かないよう、手元のソースから作られたものか確かめてから使う。
@@ -131,8 +131,16 @@ select_device() {
 
 setup() {
   [[ $# == 0 ]] || { echo "使い方: echo-uml setup [redroid|lineage]" >&2; exit 2; }
+  tools
+  image
+}
+
+tools() {
   [[ -n $P ]] || compile
   sdk >"$W/sdk.log" 2>&1
+}
+
+image() {
   if [[ ! -f $READY || ! -f $IMAGE ]]; then
     python3 -I "$HERE/$SCRIPT" "$W" >"$W/image.log" 2>&1
     touch "$READY"
@@ -189,10 +197,26 @@ clear_proxy() {
     fi' && rm -f "$PROXY_MARK"
 }
 
+build_pid= # smoke が始めたビルド。環境変数の値は使わない
+stop_build() {
+  [[ -n $build_pid ]] || return 0
+  # Gradle は別のプロセスでビルドするので、その終了も待ってからロックを放す
+  local pid workers
+  workers=$(pgrep -P "$build_pid" || true)
+  kill "$build_pid" 2>/dev/null || true
+  wait "$build_pid" || true
+  for pid in $workers; do
+    for _ in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    kill -9 "$pid" 2>/dev/null || true
+  done
+  build_pid=
+}
+
 cleanup() {
   trap - EXIT INT TERM
   set +e
   rm -f booted
+  stop_build
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
     if kill -0 "$server" 2>/dev/null; then
       clear_proxy
@@ -293,11 +317,19 @@ run() {
 # 1 つのシェルで初回セットアップから停止まで確認する。既存の端末には接続しない。
 smoke() {
   [[ $# == 0 ]] || { echo "使い方: echo-uml smoke [redroid|lineage]" >&2; exit 2; }
-  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt
+  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt built=0
   [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
-  setup
-  (gradle :app:assembleDebug)
+  tools
+  # 端末の準備と起動を待つ間にビルドする
+  gradle :app:assembleDebug >"$W/gradle.log" 2>&1 &
+  build_pid=$!
+  trap stop_build EXIT
+  image
   boot
+  wait "$build_pid" || built=$?
+  build_pid=
+  cat "$W/gradle.log"
+  [[ $built == 0 ]] || { echo "ビルドに失敗しました: $W/gradle.log" >&2; exit 1; }
   sdk=$(device shell getprop ro.build.version.sdk)
   [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
   timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
