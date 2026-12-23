@@ -195,10 +195,25 @@ clear_proxy() {
     fi' && rm -f "$PROXY_MARK"
 }
 
+build_pid= # smoke が始めたビルド。環境変数の値は使わない
+stop_build() {
+  [[ -n $build_pid ]] || return 0
+  # Gradle は別のプロセスでビルドするので、その終了も待ってからロックを放す
+  local pid workers
+  workers=$(pgrep -P "$build_pid" || true)
+  kill "$build_pid" 2>/dev/null || true
+  wait "$build_pid" || true
+  for pid in $workers; do
+    for _ in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    kill -9 "$pid" 2>/dev/null || true
+  done
+  build_pid=
+}
+
 cleanup() {
   trap - EXIT INT TERM
   set +e
-  if [[ -n ${build:-} ]]; then kill "$build" 2>/dev/null; fi
+  stop_build
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
     if kill -0 "$server" 2>/dev/null; then
       clear_proxy
@@ -293,12 +308,12 @@ smoke() {
   tools
   # 端末の準備と起動を待つ間にビルドする
   gradle :app:assembleDebug >"$W/gradle.log" 2>&1 &
-  build=$!
-  trap 'kill "$build" 2>/dev/null' EXIT
+  build_pid=$!
+  trap stop_build EXIT
   image
   boot
-  wait "$build" || built=$?
-  build=
+  wait "$build_pid" || built=$?
+  build_pid=
   cat "$W/gradle.log"
   [[ $built == 0 ]] || { echo "ビルドに失敗しました: $W/gradle.log" >&2; exit 1; }
   sdk=$(device shell getprop ro.build.version.sdk)
