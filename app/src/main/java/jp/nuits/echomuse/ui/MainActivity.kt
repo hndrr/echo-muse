@@ -324,7 +324,10 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var modeButtons: List<TextView>
+    private lateinit var tapAreaButtons: List<TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
+
+    private var talkButtonOnly = true
 
     private var userScrolledUp = false
     private var lastAutoScrollResetJob: Job? = null
@@ -602,6 +605,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildLayout() {
+        talkButtonOnly = getPreferences(MODE_PRIVATE).getBoolean("talkButtonOnly", true)
         rootFrame = FrameLayout(this).apply {
             setBackgroundColor(0xFF11172E.toInt())
         }
@@ -769,7 +773,6 @@ class MainActivity : Activity() {
             background = roundedBg(Color.WHITE, 210f)
             outlineProvider = roundedOutline(210f)
             clipToOutline = true
-            contentDescription = "Muse と話す"
         }
         portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -783,7 +786,6 @@ class MainActivity : Activity() {
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
         talk = label("", 25, true).apply {
             setTextColor(ink)
-            setOnClickListener { standbyPrimaryCard.performClick() }
         }
         panel.place(talk, 40, 372, 438, 74)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand))
@@ -1011,8 +1013,8 @@ class MainActivity : Activity() {
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
         fun row(title: String, y: Int): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 70, 1f))
-            place(line, 40, y, 880, 74)
+            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 60, 1f))
+            place(line, 40, y, 880, 62)
             if (y > 82) place(View(context).apply { setBackgroundColor(0x21FFFFFF) }, 40, y, 880, 1)
             return line
         }
@@ -1031,6 +1033,14 @@ class MainActivity : Activity() {
                 if (EchoMuseRuntime.state.value.videoCallEnabled != (index == 1)) EchoMuseRuntime.toggleVideoCallMode()
             }
         }
+        val tapArea = row("タップで話す範囲", 144)
+        tapAreaButtons = listOf("ボタンのみ", "ボタン＋キャラ").mapIndexed { index, name ->
+            tapArea.option(name) {
+                talkButtonOnly = index == 0
+                getPreferences(MODE_PRIVATE).edit().putBoolean("talkButtonOnly", talkButtonOnly).apply()
+                renderState(EchoMuseRuntime.state.value)
+            }
+        }
         wakeSwitch = android.widget.Switch(context).apply {
             contentDescription = "Hey Muse の音声待受"
             thumbTintList = android.content.res.ColorStateList(
@@ -1038,20 +1048,20 @@ class MainActivity : Activity() {
             switchMinWidth = 70
             setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
-        row("「Hey Muse」で呼び出す", 156).addView(wakeSwitch, 80, 60)
-        val sensitivity = row("Hey Muse の感度", 230)
+        row("「Hey Muse」で呼び出す", 206).addView(wakeSwitch, 80, 60)
+        val sensitivity = row("Hey Muse の感度", 268)
         sensitivityButtons = mapOf(WakeSensitivity.LOW to "低", WakeSensitivity.DEFAULT to "標準",
             WakeSensitivity.HIGH to "高").mapValues { (level, name) ->
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
-        val pairing = row("Bluetooth ペアリング", 304)
+        val pairing = row("Bluetooth ペアリング", 330)
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
         pairing.option("再ペアリング") {
             overlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
-        val token = row("SDKトークン", 378)
+        val token = row("SDKトークン", 392)
         tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         token.addView(tokenStatus)
         token.option("変更") {
@@ -1242,6 +1252,26 @@ class MainActivity : Activity() {
             standbyNightBtn.icon(if (st.nightDimEnabled) R.drawable.ic_sun else R.drawable.ic_moon, 26)
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) "通常の明るさ" else "夜間モード"
         }
+        val onTap = View.OnClickListener {
+            when (st.errorSeverity) {
+                ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
+                ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
+                else -> EchoMuseRuntime.startVoiceCall()
+            }
+        }
+        talk.setOnClickListener(onTap)
+        // Errors keep the portrait's tap and long press whatever the setting is.
+        val portraitTaps = !talkButtonOnly || st.errorSeverity != ErrorSeverity.NONE
+        val networkError = st.errorSeverity == ErrorSeverity.NETWORK_WARNING
+        standbyPrimaryCard.setOnClickListener(if (portraitTaps) onTap else null)
+        standbyPrimaryCard.setOnLongClickListener(if (networkError) View.OnLongClickListener {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            true
+        } else null)
+        // Setting a listener, even null, makes the view clickable.
+        standbyPrimaryCard.isClickable = portraitTaps
+        standbyPrimaryCard.isLongClickable = networkError
+        standbyPrimaryCard.contentDescription = if (portraitTaps) "Muse と話す" else null
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
@@ -1253,30 +1283,12 @@ class MainActivity : Activity() {
                 standbyAvatarImage.visibility = View.GONE
             }
             showClip(standbyAvatarVideo, st.avatarAssets.idleClip, st.avatarAssets)
-            standbyPrimaryCard.setOnClickListener {
-                EchoMuseRuntime.startVoiceCall()
-            }
-            standbyPrimaryCard.setOnLongClickListener(null)
         } else {
             releaseClip()
             standbyAvatarVideo.visibility = View.GONE
             standbyAvatarImage.visibility = View.GONE
             standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName } +
                 if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) "\n長押しでWi-Fi設定" else ""
-            standbyPrimaryCard.setOnClickListener {
-                when (st.errorSeverity) {
-                    ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
-                    ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
-                    else -> EchoMuseRuntime.startVoiceCall()
-                }
-            }
-            standbyPrimaryCard.setOnLongClickListener(null)
-            if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) {
-                standbyPrimaryCard.setOnLongClickListener {
-                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                    true
-                }
-            }
         }
     }
 
@@ -1418,6 +1430,7 @@ class MainActivity : Activity() {
         wakeSwitch.isChecked = st.wakeWordEnabled
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
+        tapAreaButtons.forEachIndexed { i, button -> button.selectOption((i == 0) == talkButtonOnly) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"
         pairStatus.text = st.bleName + " ・ " + if (st.isPaired) st.linkStatusText else "未接続"
     }
