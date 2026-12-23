@@ -11,11 +11,11 @@ HTTPS_PROXY のプロキシへつなぐ。プロキシが未設定なら、--dir
 import asyncio
 import base64
 import json
+import os
 import ssl
 import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
-from urllib.request import getproxies
 
 WORK, LISTEN = sys.argv[1:3]
 DIRECT = sys.argv[3:] == ["--direct"]
@@ -23,7 +23,8 @@ FORECAST_HOST = "api.open-meteo.com"
 
 
 def upstream():
-    url = getproxies().get("https", "")
+    # getproxies() は https_proxy が空だと HTTPS_PROXY まで無視するので、使わない
+    url = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
     if not url:
         if DIRECT:
             return None
