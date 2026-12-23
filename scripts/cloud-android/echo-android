@@ -1,0 +1,43 @@
+#!/bin/bash
+# Android 11 仮想端末を起動し、adb で操作できるまで待つ。
+#   echo-android        起動（起動済みなら接続だけ）
+#   echo-android stop   停止
+W=/opt/echo-android
+D=192.168.100.50:5555
+running() { pgrep -f "^$W/linux " >/dev/null; }
+
+if [ "${1:-}" = stop ]; then
+  timeout 10 adb -s $D shell sync
+  adb disconnect $D
+  pkill -f "^$W/linux "
+  exit 0
+fi
+
+if ! running; then
+  ip link show tap0 >/dev/null 2>&1 || {
+    ip tuntap add dev tap0 mode tap
+    ip addr add 192.168.100.1/24 dev tap0
+  }
+  ip link set tap0 up
+  setsid nohup $W/linux ubd0=$W/android.ext4 root=/dev/ubda rw init=/init mem=4096M seccomp=on \
+    con0=fd:0,fd:1 con=null printk.devkmsg=on vec0:transport=tap,ifname=tap0,depth=128,gro=1 \
+    ip=192.168.100.50::192.168.100.1:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
+    androidboot.selinux=permissive androidboot.redroid_gpu_mode=guest </dev/null >$W/boot.log 2>&1 &
+  sleep 1
+fi
+
+for _ in $(seq 60); do
+  running || { echo "起動に失敗しました: $W/boot.log" >&2; exit 1; }
+  timeout 5 adb connect $D >/dev/null 2>&1
+  if [ "$(timeout 8 adb -s $D shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
+    adb -s $D shell 'settings put secure immersive_mode_confirmations confirmed
+      for s in window_animation transition_animation animator_duration; do settings put global ${s}_scale 0; done
+      settings put global hide_error_dialogs 1
+      settings put system screen_off_timeout 86400000'
+    echo "起動しました: adb -s $D"
+    exit 0
+  fi
+  sleep 3
+done
+echo "時間内に起動しませんでした: $W/boot.log" >&2
+exit 1

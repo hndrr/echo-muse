@@ -1,0 +1,128 @@
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 8415d39b0..b34cbbf54 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -20,6 +20,8 @@ config UML
+ 	select HAVE_ARCH_KASAN if X86_64
+ 	select HAVE_ARCH_KASAN_VMALLOC if HAVE_ARCH_KASAN
+ 	select HAVE_ARCH_SECCOMP_FILTER
++	select HAVE_ARCH_MMAP_RND_BITS
++	select HAVE_ARCH_MMAP_RND_COMPAT_BITS
+ 	select HAVE_ASM_MODVERSIONS
+ 	select HAVE_UID16
+ 	select HAVE_DEBUG_KMEMLEAK
+@@ -301,3 +303,15 @@ menu "Power management options"
+ source "kernel/power/Kconfig"
+ 
+ endmenu
++
++config ARCH_MMAP_RND_BITS_MIN
++	default 28
++
++config ARCH_MMAP_RND_BITS_MAX
++	default 32
++
++config ARCH_MMAP_RND_COMPAT_BITS_MIN
++	default 8
++
++config ARCH_MMAP_RND_COMPAT_BITS_MAX
++	default 16
+diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
+index 3b42b0f45..4f0f432c7 100644
+--- a/arch/um/include/asm/pgtable.h
++++ b/arch/um/include/asm/pgtable.h
+@@ -1,3 +1,4 @@
++#define HAVE_ARCH_UNMAPPED_AREA
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /*
+  * Copyright (C) 2000 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+diff --git a/arch/um/include/asm/processor-generic.h b/arch/um/include/asm/processor-generic.h
+index 7854d51b6..1ae97d2fb 100644
+--- a/arch/um/include/asm/processor-generic.h
++++ b/arch/um/include/asm/processor-generic.h
+@@ -64,7 +64,7 @@ extern unsigned long stacksizelim;
+ /* This decides where the kernel will search for a free chunk of vm
+  * space during mmap's.
+  */
+-#define TASK_UNMAPPED_BASE	(0x40000000)
++#define TASK_UNMAPPED_BASE	(0x200000000UL)
+ 
+ extern void start_thread(struct pt_regs *regs, unsigned long entry, 
+ 			 unsigned long stack);
+diff --git a/arch/um/kernel/Makefile b/arch/um/kernel/Makefile
+index be60bc451..ea0e630fc 100644
+--- a/arch/um/kernel/Makefile
++++ b/arch/um/kernel/Makefile
+@@ -19,6 +19,7 @@ obj-y = config.o exec.o exitcode.o irq.o ksyms.o mem.o \
+ 	signal.o sysrq.o time.o tlb.o trap.o \
+ 	um_arch.o umid.o kmsg_dump.o capflags.o skas/
+ obj-y += load_file.o
++obj-y += mmap32.o
+ 
+ obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
+ obj-$(CONFIG_GPROF)	+= gprof_syms.o
+diff --git a/arch/um/kernel/mmap32.c b/arch/um/kernel/mmap32.c
+new file mode 100644
+index 000000000..50b13fb90
+--- /dev/null
++++ b/arch/um/kernel/mmap32.c
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MAP_32BIT for User-mode Linux.
++ *
++ * ARCH=um does not compile arch/x86/kernel/sys_x86_64.c, so it inherits the
++ * generic arch_get_unmapped_area, which has never heard of MAP_32BIT and
++ * silently ignores it. Anything that trusts the flag to bound an allocation
++ * below 4GB - the Android runtime does, for its compressed object
++ * references - gets memory it cannot address and corrupts itself.
++ */
++#include <linux/mm.h>
++#include <linux/mman.h>
++#include <linux/sched/mm.h>
++#include <linux/err.h>
++
++/* arch/x86/include/uapi/asm/mman.h; ARCH=um uses x86 uapi headers. */
++#ifndef MAP_32BIT
++#define MAP_32BIT 0x40
++#endif
++
++#define UM_MAP32_LOW   0x40000000UL
++#define UM_MAP32_HIGH  0x100000000UL
++
++unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
++				     unsigned long len, unsigned long pgoff,
++				     unsigned long flags, vm_flags_t vm_flags)
++{
++	if ((flags & MAP_32BIT) && !(flags & MAP_FIXED) &&
++	    len <= UM_MAP32_HIGH - UM_MAP32_LOW) {
++		struct vm_unmapped_area_info info = {};
++		unsigned long got;
++
++		info.length = len;
++		info.low_limit = UM_MAP32_LOW;
++		info.high_limit = UM_MAP32_HIGH;
++		got = vm_unmapped_area(&info);
++		if (!IS_ERR_VALUE(got))
++			return got;
++		/* No room down there. A high mapping beats a failure. */
++	}
++
++	return generic_get_unmapped_area(filp, addr, len, pgoff, flags,
++					 vm_flags);
++}
+diff --git a/drivers/char/hw_random/core.c b/drivers/char/hw_random/core.c
+index aba92d777..33ab9b42d 100644
+--- a/drivers/char/hw_random/core.c
++++ b/drivers/char/hw_random/core.c
+@@ -330,7 +330,9 @@ static const struct attribute_group *rng_dev_groups[];
+ static struct miscdevice rng_miscdev = {
+ 	.minor		= HWRNG_MINOR,
+ 	.name		= RNG_MODULE_NAME,
+-	.nodename	= "hwrng",
++	.nodename	= "hw_random",	/* Android opens this, not "hwrng" */
++	.mode		= 0666,		/* and devtmpfs defaults to 0600 root:root, which
++					 * prng_seeder reports as Permission denied */
+ 	.fops		= &rng_chrdev_ops,
+ 	.groups		= rng_dev_groups,
+ };
