@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 保存するのは画面とログだけにする
+  DOCKER_BUILD_RECORD_UPLOAD: false
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
