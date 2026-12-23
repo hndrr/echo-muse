@@ -42,9 +42,11 @@ internal class WeatherSource(private val context: Context) {
 
     // Only while the activity is visible. Never save the device's coordinates.
     suspend fun locate(): Place? {
-        val provider = manager ?: return null
         if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) !=
-            PackageManager.PERMISSION_GRANTED) return null
+            PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("Location permission required")
+        }
+        val provider = manager ?: return null
         val name = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
             .firstOrNull { provider.isProviderEnabled(it) } ?: return null
         val last = provider.getLastKnownLocation(name)
