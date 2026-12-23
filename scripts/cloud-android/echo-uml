@@ -1,0 +1,311 @@
+#!/bin/bash
+# Codex Cloud (Debian 13 amd64) の一般ユーザー向け。システムにはインストールしない。
+set -euo pipefail
+umask 077
+HERE=$(cd "$(dirname "$0")" && pwd)
+W=${ECHO_UML_HOME:-$HOME/.local/share/echo-uml}
+[[ $W = /* && $W != *[[:space:]]* && $W != *,* && $EUID != 0 ]] ||
+  { echo "一般ユーザーで、空白やカンマのない絶対パスを指定してください" >&2; exit 1; }
+if [[ -d $W && ! -f $W/.echo-uml && -n $(ls -A "$W") ]]; then
+  echo "作業専用の空ディレクトリを指定してください: $W" >&2
+  exit 1
+fi
+L=$W/local/usr
+export HOME=$W/home ANDROID_HOME=$W/sdk JAVA_HOME=$L/lib/jvm/java-21-openjdk-amd64
+export GRADLE_USER_HOME=$HOME/.gradle ANDROID_USER_HOME=$HOME/.android
+export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$L/bin:$L/sbin:$PATH
+export LD_LIBRARY_PATH=$L/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+mkdir -p "$HOME" "$W/tmp"
+touch "$W/.echo-uml"
+export TMPDIR=$W/tmp
+
+packages() (
+  mkdir -p "$W/packages/lists"
+  cd "$W/packages"
+  echo 'deb https://deb.debian.org/debian trixie main' > sources.list
+  apt=(apt-get -o Dir::Etc::sourcelist="$PWD/sources.list" -o Dir::Etc::sourceparts=-
+       -o Dir::State::lists="$PWD/lists" -o Dir::Cache="$PWD" -o Acquire::Languages=none)
+  "${apt[@]}" update --error-on=any
+  "${apt[@]}" download flex bison m4 bc libelf-dev libelf1t64 libslirp-dev libslirp0 \
+    e2fsprogs libext2fs2t64 libcom-err2 libss2 openjdk-21-jdk-headless
+  for pkg in *.deb; do dpkg-deb -x "$pkg" "$W/local"; done
+  # Cloud イメージにある JRE の設定とランタイムを補う。
+  cp -rn /usr/lib/jvm/java-21-openjdk-amd64/. "$JAVA_HOME/"
+  javac -version
+)
+
+kernel() (
+  cd "$W"
+  version=6.19.14
+  curl -fsSL --retry 2 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz" -o linux.tar.xz
+  echo 'cde8bf6739be4a0777fedbbba5330b8188c55680c45a922a4dfa289cbec6f185  linux.tar.xz' | sha256sum -c -
+  src=$(mktemp -d "$W/tmp/linux.XXXXXXXX")
+  trap 'rm -rf "$src"' EXIT
+  tar -xf linux.tar.xz --strip-components=1 -C "$src"
+  cd "$src"
+  patch -p1 < "$HERE/kernel.patch"
+  cp "$HERE/kernel.config" .config
+  export M4=$L/bin/m4 BISON_PKGDATADIR=$L/share/bison
+  export C_INCLUDE_PATH=$L/include LIBRARY_PATH=$L/lib/x86_64-linux-gnu
+  make ARCH=um olddefconfig
+  make ARCH=um -j"$(nproc)" linux
+  strip -o "$src/linux.stripped" linux
+  mv "$src/linux.stripped" "$W/linux"
+)
+
+sdk() (
+  mkdir -p "$ANDROID_HOME"/{platforms,build-tools}
+  cd "$ANDROID_HOME"
+  component() {
+    local zip=$1 sha=$2 source=$3 target=$4
+    [ ! -d "$target" ] || return 0
+    curl -fsSL --retry 2 "https://dl.google.com/android/repository/$zip" -o "$zip"
+    echo "$sha  $zip" | sha256sum -c -
+    local tmp
+    tmp=$(mktemp -d)
+    unzip -q "$zip" -d "$tmp"
+    mv "$tmp/$source" "$target"
+    rmdir "$tmp"
+  }
+  component platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0 android-35 platforms/android-35
+  component build-tools_r36_linux.zip 5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b android-16 build-tools/36.0.0
+  component platform-tools_r37.0.4-linux.zip dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8 platform-tools platform-tools
+)
+
+gradle() {
+  # Gradle Wrapper は HTTPS_PROXY を自動では参照しない。認証情報は渡さない。
+  local proxy
+  proxy=$(python3 -I - <<'PY'
+from urllib.parse import urlsplit
+from urllib.request import getproxies
+for scheme in ("http", "https"):
+    url = urlsplit(getproxies().get(scheme, ""))
+    if url.hostname:
+        print(f"-D{scheme}.proxyHost={url.hostname} -D{scheme}.proxyPort={url.port or 80}")
+PY
+  )
+  export GRADLE_OPTS="${GRADLE_OPTS:-} -Duser.home=$HOME ${proxy//$'\n'/ }"
+  ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
+}
+
+setup() {
+  if [[ ! -e $W/.packages-ready ]]; then
+    packages >"$W/packages.log" 2>&1
+    touch "$W/.packages-ready"
+  fi
+  sdk >"$W/sdk.log" 2>&1
+  gcc -Wall -O2 -I"$L/include" -L"$L/lib/x86_64-linux-gnu" \
+    "$HERE/uml-slirp.c" -lslirp -o "$W/uml-slirp"
+  if [[ ! -x $W/linux ]]; then
+    kernel >"$W/kernel.log" 2>&1
+  fi
+  if [[ ! -f $W/.image-ready || ! -f $W/android.ext4 ]]; then
+    export MKE2FS_CONFIG=$W/local/etc/mke2fs.conf
+    python3 -I "$HERE/rootfs.py" "$W" >"$W/image.log" 2>&1
+    touch "$W/.image-ready"
+  fi
+  echo "準備完了: $W"
+}
+
+serial=127.0.0.1:15555
+adb_cmd=("$ANDROID_HOME/platform-tools/adb" -L "localfilesystem:$W/adb.sock")
+
+device() {
+  timeout 15 "${adb_cmd[@]}" -s "$serial" "$@"
+}
+
+enable_proxy() {
+  local ca=/usr/local/share/ca-certificates/environment-proxy-ca.crt hash
+  local existing
+  existing=$(device shell 'settings list global | grep -E "^(http_proxy|global_http_proxy_host|global_proxy_pac_url)=.+" || true')
+  if [[ -n $existing ]]; then
+    echo "端末の既存プロキシ設定を上書きできません" >&2
+    return 1
+  fi
+
+  # Android の /dev は tmpfs。システム CA はゲストの起動中だけ追加する。
+  if [[ -f $ca ]]; then
+    hash=$(openssl x509 -in "$ca" -noout -subject_hash_old)
+    [[ $hash =~ ^[0-9a-f]{8}$ ]]
+    openssl x509 -in "$ca" | device shell -T "su 0 sh -ec '
+      dir=/system/etc/security/cacerts
+      cp -R \"\$dir\" /dev/echo-ca
+      file=/dev/echo-ca/$hash.0
+      test ! -e \"\$file\"
+      cat > \"\$file\"
+      chmod 755 /dev/echo-ca
+      chmod 644 \"\$file\"
+      mount -o bind /dev/echo-ca \"\$dir\"
+    '"
+  fi
+
+  device reverse --no-rebind tcp:3128 "localfilesystem:$W/proxy.sock" >/dev/null
+  touch "$W/.proxy-enabled"
+  device shell settings put global http_proxy 127.0.0.1:3128
+  [[ $(device shell settings get global http_proxy) == 127.0.0.1:3128 ]]
+}
+
+clear_proxy() {
+  [[ -f $W/.proxy-enabled ]] || return 0
+  device shell '
+    if [ "$(settings get global http_proxy)" = 127.0.0.1:3128 ]; then
+      settings put global http_proxy :0
+      for key in http_proxy global_http_proxy_host global_http_proxy_port global_http_proxy_exclusion_list global_proxy_pac_url; do
+        settings delete global "$key" >/dev/null
+      done
+    fi' && rm -f "$W/.proxy-enabled"
+}
+
+cleanup() {
+  trap - EXIT INT TERM
+  set +e
+  if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
+    if kill -0 "$server" 2>/dev/null; then
+      clear_proxy
+      timeout 5 "${adb_cmd[@]}" -s "$serial" shell reboot -p >/dev/null 2>&1
+      for _ in {1..30}; do kill -0 "$guest" 2>/dev/null || break; sleep .2; done
+    fi
+    kill "$guest" 2>/dev/null
+  fi
+  if [[ -n $relay ]]; then kill "$relay" 2>/dev/null; fi
+  kill "$bridge" 2>/dev/null
+  if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null; fi
+  wait
+  rm -f net.sock proxy.sock adb.sock
+}
+
+boot() {
+  [[ $# == 0 || ( $# == 1 && $1 == --proxy ) ]] || { echo "使い方: echo-uml run [--proxy]" >&2; exit 2; }
+  guest= server= relay=
+  cd "$W"
+  [[ -x ./linux && -x ./uml-slirp && -f .image-ready && -f android.ext4 ]] ||
+    { echo "先に echo-uml setup を実行してください" >&2; exit 1; }
+  [[ $(printf %s "$W" | wc -c) -le 95 ]] || { echo "ECHO_UML_HOME のパスが長すぎます" >&2; exit 1; }
+  rm -f net.sock adb.sock
+  ./uml-slirp >net.log 2>&1 &
+  bridge=$!
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM
+  for _ in {1..50}; do [[ -S net.sock ]] && break; sleep .1; done
+  [[ -S net.sock ]] || { cat net.log >&2; exit 1; }
+
+  if [[ ${1:-} == --proxy ]]; then
+    rm -f proxy.sock
+    python3 -I "$HERE/uml-proxy.py" >proxy.log 2>&1 &
+    relay=$!
+    for _ in {1..50}; do
+      [[ -S proxy.sock ]] && break
+      kill -0 "$relay" 2>/dev/null || break
+      sleep .1
+    done
+    [[ -S proxy.sock ]] || { cat proxy.log >&2; exit 1; }
+  fi
+
+  # PID 1 が子を回収しない VM でも終了を待てるよう、ADB を直接の子にする。
+  "${adb_cmd[@]}" server nodaemon >adb.log 2>&1 &
+  server=$!
+  for _ in {1..100}; do
+    [[ -S adb.sock ]] && break
+    kill -0 "$server" 2>/dev/null || break
+    sleep .1
+  done
+  if [[ ! -S adb.sock ]] || ! kill -0 "$server" 2>/dev/null; then
+    echo "ADB を起動できません: $W/adb.log" >&2
+    exit 1
+  fi
+
+  env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin \
+    "$W/linux" ubd0="$W/android.ext4" root=/dev/ubda rw init=/init mem=4096M seccomp=on \
+    con0=fd:0,fd:1 con=null printk.devkmsg=on "vec0:transport=bess,dst=$W/net.sock,depth=128" \
+    ip=192.168.100.50::192.168.100.1:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
+    androidboot.selinux=permissive androidboot.redroid_gpu_mode=guest </dev/null >boot.log 2>&1 &
+  guest=$!
+  for _ in {1..120}; do
+    kill -0 "$guest" 2>/dev/null && kill -0 "$bridge" 2>/dev/null && kill -0 "$server" 2>/dev/null || break
+    timeout 4 "${adb_cmd[@]}" connect "$serial" >/dev/null 2>&1 || true
+    if [[ $(timeout 6 "${adb_cmd[@]}" -s "$serial" shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; then
+      # 強制終了などで残った自分の設定も回収する。
+      clear_proxy
+      if [[ -n $relay ]]; then
+        kill -0 "$relay"
+        enable_proxy
+        echo "Android の HTTP プロキシを有効にしました"
+      fi
+      echo "起動完了: $serial"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "起動失敗: $W/boot.log と $W/net.log、$W/adb.log を確認してください" >&2
+  exit 1
+}
+
+run() {
+  boot "$@"
+  wait "$guest"
+}
+
+# 1 つのシェルで初回セットアップから停止まで確認する。既存の端末には接続しない。
+smoke() {
+  [[ $# == 0 ]] || { echo "使い方: echo-uml smoke" >&2; exit 2; }
+  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk
+  [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
+  setup
+  (gradle :app:assembleDebug)
+  boot
+  sdk=$(device shell getprop ro.build.version.sdk)
+  [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
+  timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
+  timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n jp.nuits.echomuse/.ui.MainActivity |
+    grep -F 'Status: ok' ||
+    { echo "MainActivity を起動できませんでした" >&2; exit 1; }
+  # am start -W が成功しても、最初のフレームはまだ空のことがある。
+  for attempt in {1..10}; do
+    device exec-out screencap -p > "$W/tmp/smoke.png"
+    if java -Djava.awt.headless=true "$HERE/CheckScreen.java" "$W/tmp/smoke.png"; then
+      break
+    elif [[ $? != 2 || $attempt == 10 ]]; then
+      echo "アプリの描画を確認できません: $W/tmp/smoke.png" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' ||
+    { echo "MainActivity が前面にありません" >&2; exit 1; }
+
+  device shell reboot -p || true
+  for _ in {1..100}; do kill -0 "$guest" 2>/dev/null || break; sleep .2; done
+  if kill -0 "$guest" 2>/dev/null || ! grep -q 'reboot: Power down' boot.log; then
+    echo "停止を確認できません: $W/boot.log" >&2
+    exit 1
+  fi
+  mv "$W/tmp/smoke.png" "$W/smoke.png"
+  echo "確認完了: SDK ${sdk}、MainActivity、960×480、端末停止 ($W/smoke.png)"
+}
+
+case ${1:-} in
+  setup|run|smoke)
+    exec 9>"$W/lock"
+    flock -n 9 || { echo "準備中または起動中です" >&2; exit 1; }
+    echo "ログ: $W/*.log"
+    "$@" 9>&- ;;
+  gradle) shift; gradle "$@" ;;
+  adb|stop)
+    if [[ ! -S $W/adb.sock ]] || flock -n "$W/lock" true; then
+      echo "端末が起動していません" >&2; exit 1
+    fi
+    if [[ $1 == stop ]]; then
+      clear_proxy || echo "プロキシ設定は次回起動時に解除します" >&2
+      # 電源断により adb が終了コードを受け取る前に切断されることがある。
+      timeout 10 "${adb_cmd[@]}" -s "$serial" shell reboot -p || true
+      if ! flock -w 20 "$W/lock" true || ! grep -q 'reboot: Power down' "$W/boot.log"; then
+        echo "停止を確認できません: $W/boot.log" >&2
+        exit 1
+      fi
+    else
+      shift
+      "${adb_cmd[@]}" -s "$serial" "$@"
+    fi ;;
+
+  *) echo "使い方: echo-uml {setup|run [--proxy]|smoke|gradle ...|adb ...|stop}" >&2; exit 2 ;;
+esac

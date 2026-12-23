@@ -2,7 +2,62 @@
 
 KVM のないクラウドコンテナ（Claude Code on the web など）で、Echo Muse をビルドして Android 11 上で動かすための一式です。アプリのコードやビルド設定は変更しないため、実機向けの手順はそのまま使えます。
 
-## 使い方
+## Codex Cloud で一般ユーザーとして使う
+
+Debian 13（amd64、OpenJDK 21 の JRE、GCC、make、patch、Python 3.13、curl、unzip、apt がある環境）向けです。root、KVM、TAP は不要です。UML が子プロセスに対して ptrace を使える必要があります。
+
+リポジトリのルートで実行します。SDK の利用条件を確認のうえ、初回は依存パッケージ、Linux ソース、Android SDK、redroid 11 と音声 HAL 用の 12 をダウンロードします。
+
+### 1 コマンドで起動確認する
+
+```bash
+scripts/cloud-android/echo-uml smoke
+```
+
+初回の準備、Debug APK のビルド、仮想端末の起動、APK のインストールを順番に行います。Android 11（SDK 30）で Echo Muse の `MainActivity` が前面にあること、960×480 の画面でシステムバーを除く領域に明暗差があること、端末が停止したことを確認します。成功すると `~/.local/share/echo-uml/smoke.png` に画面を保存します。
+
+Codex Cloud の Debian 13（5 コア）では、初回の準備に約 8 分、APK のビルドに約 4 分、端末の初回起動に約 80 秒かかりました。キャッシュの使用量は約 3.8 GiB で、ビルド中は追加の作業領域が必要です。
+
+再実行時は同じ端末データとビルドキャッシュを使います。起動中の端末がある場合は先に `scripts/cloud-android/echo-uml stop` で停止してください。新規端末で試す場合は `ECHO_UML_HOME` に専用の空ディレクトリを指定します。ゲストの外部通信は無効で、トークン登録は不要です。
+
+### 手動で起動して操作する
+
+```bash
+scripts/cloud-android/echo-uml setup
+scripts/cloud-android/echo-uml run
+```
+
+`起動完了` と表示されたら、同じ VM の別のシェルで実行します。`run` は端末が停止するまでフォアグラウンドで動きます。
+
+```bash
+uml=scripts/cloud-android/echo-uml
+"$uml" adb shell getprop sys.boot_completed  # 1
+"$uml" adb shell getprop ro.build.version.sdk  # 30
+"$uml" gradle :app:assembleDebug
+"$uml" adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+"$uml" adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity
+"$uml" adb exec-out screencap -p > screen.png
+"$uml" stop
+```
+
+- 作業先は `~/.local/share/echo-uml` です。変更する場合は両方のシェルで `ECHO_UML_HOME` に専用の短い絶対パスを指定します。設定や端末データを分けたい場合も別の空ディレクトリを使ってください。
+- `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log`、`adb.log` を確認してください。
+- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。既定ではゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
+
+### ゲストから HTTPS に接続する
+
+起動時に `--proxy` を指定すると、Android のシステムプロキシに対応したアプリから VM の標準プロキシ経由で HTTP/HTTPS を利用できます。既に起動中なら先に `scripts/cloud-android/echo-uml stop` で停止してください。
+
+```bash
+scripts/cloud-android/echo-uml run --proxy
+```
+
+- VM の `HTTPS_PROXY` または `https_proxy` に認証不要の `http://` プロキシが必要です。設定がない場合は起動を中止します。直接接続への切り替えはありません。
+- ゲストの `127.0.0.1:3128` を `adb reverse` と専用 Unix ソケットで中継します。ゲストのアプリは VM のプロキシで許可された宛先に接続できます。独自の通信経路を使うアプリ、UDP、任意の TCP 接続は対象外です。
+- Codex Cloud の公開 CA（`/usr/local/share/ca-certificates/environment-proxy-ca.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
+- `起動完了` の後にアプリを起動します。別シェルで `scripts/cloud-android/echo-uml adb shell settings get global http_proxy` が `127.0.0.1:3128` を返すことを確認できます。`stop` で設定を解除し、CA は電源断で消えます。中継のエラーは作業先の `proxy.log` に記録されます。
+
+## root と TAP を使える環境での使い方
 
 ```bash
 # 初回のみ。/opt/android-sdk と /opt/echo-android を作成します
