@@ -87,6 +87,7 @@ E
       "
   done
   root "mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+    rm -rf $files/accounts/demo[2-9] # 前回のダミーだけを消す。実際のアカウントのフォルダ名は UUID
     $extra
     chmod 600 $files/musegadget/*; chown -R $owner $files; rm pairing.json sdk_token"
   device shell 'sh /data/local/tmp/calendar.sh; rm /data/local/tmp/calendar.sh'
