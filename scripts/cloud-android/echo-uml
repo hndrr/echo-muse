@@ -259,20 +259,19 @@ smoke() {
   timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n jp.nuits.echomuse/.ui.MainActivity |
     grep -F 'Status: ok' ||
     { echo "MainActivity を起動できませんでした" >&2; exit 1; }
+  # am start -W が成功しても、最初のフレームはまだ空のことがある。
+  for attempt in {1..10}; do
+    device exec-out screencap -p > "$W/tmp/smoke.png"
+    if java -Djava.awt.headless=true "$HERE/CheckScreen.java" "$W/tmp/smoke.png"; then
+      break
+    elif [[ $? != 2 || $attempt == 10 ]]; then
+      echo "アプリの描画を確認できません: $W/tmp/smoke.png" >&2
+      exit 1
+    fi
+    sleep 1
+  done
   device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' ||
     { echo "MainActivity が前面にありません" >&2; exit 1; }
-
-  device exec-out screencap -p > "$W/tmp/smoke.png"
-  python3 -I - "$W/tmp/smoke.png" <<'PYTHON'
-import struct
-import sys
-from pathlib import Path
-
-png = Path(sys.argv[1]).read_bytes()
-if (not png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 960, 480))
-        or not png.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")):
-    raise SystemExit("960×480 の PNG を取得できませんでした")
-PYTHON
 
   device shell reboot -p || true
   for _ in {1..100}; do kill -0 "$guest" 2>/dev/null || break; sleep .2; done

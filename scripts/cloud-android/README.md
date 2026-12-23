@@ -14,7 +14,7 @@ Debian 13（amd64、OpenJDK 21 の JRE、GCC、make、patch、Python 3.13、curl
 scripts/cloud-android/echo-uml smoke
 ```
 
-初回の準備、Debug APK のビルド、仮想端末の起動、APK のインストールを順番に行います。Android 11（SDK 30）で Echo Muse の `MainActivity` が前面にあること、960×480 の画面を取得できること、端末が停止したことを確認します。成功すると `~/.local/share/echo-uml/smoke.png` に画面を保存します。
+初回の準備、Debug APK のビルド、仮想端末の起動、APK のインストールを順番に行います。Android 11（SDK 30）で Echo Muse の `MainActivity` が前面にあること、960×480 の画面でシステムバーを除く領域に明暗差があること、端末が停止したことを確認します。成功すると `~/.local/share/echo-uml/smoke.png` に画面を保存します。
 
 Codex Cloud の Debian 13（5 コア）では、初回の準備に約 8 分、APK のビルドに約 4 分、端末の初回起動に約 80 秒かかりました。キャッシュの使用量は約 3.8 GiB で、ビルド中は追加の作業領域が必要です。
 
