@@ -143,6 +143,8 @@ data class EchoMuseUiState(
     /** Changes when an account is added or found to be no longer paired. */
     val accountsRevision: Int = 0,
     val accountMessage: String = "",
+    /** Tells a new message from an earlier one with the same text. */
+    val accountMessageId: Long = 0L,
     val wakeWordEnabled: Boolean = true,
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val wakeListeningActive: Boolean = false,
@@ -264,7 +266,11 @@ object EchoMuseRuntime {
     private val accountCheckRequests = Channel<Unit>(Channel.CONFLATED)
     private var accountCheckLoopJob: Job? = null
     private var pendingSwitch: PairingAccount? = null
-    private var pendingSwitchJob: Job? = null
+    @Volatile
+    internal var pendingSwitchJob: Job? = null
+        private set
+    @Volatile
+    private var selectionChanges = 0
     private var pendingSwitchMessage = ""
     private val pairingAttempt = AtomicLong()
     @Volatile
@@ -530,6 +536,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         initialState: EchoMuseUiState = EchoMuseUiState(),
     ) {
         cancelSwitch()
+        accountCheckLoopJob?.cancel()
+        accountCheckLoopJob = null
         loadedAccounts = testAccounts
         accountCheck = check
         onlineForTest = online
@@ -554,8 +562,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             startBlePairing()
         } catch (_: Exception) {
             accounts.cancel()
-            _state.update { it.copy(addingAccount = false, setupOverrideStep = null,
-                accountMessage = "アカウントの追加を開始できませんでした") }
+            _state.update { it.copy(addingAccount = false, setupOverrideStep = null) }
+            showAccountMessage("アカウントの追加を開始できませんでした")
         }
     }
 
@@ -570,7 +578,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (pendingSwitch === account) return false
         cancelSwitch()
         _state.update { it.copy(accountMessage = "") }
-        if (_state.value.accountReach[account.id] == AccountReach.READY && isNetworkOnline()) return useAccount(account)
+        // A preview only shows made-up states, so check for real.
+        if (_state.value.accountReach[account.id] == AccountReach.READY && isNetworkOnline() && !previewing) {
+            return useAccount(account)
+        }
         setReach(account, AccountReach.UNKNOWN)
         showPendingMessage("${account.label()} につながるか確認しています")
         pendingSwitch = account
@@ -597,8 +608,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             !isNetworkOnline() -> "Wi-Fiが切断されているため、切り替えられません"
             else -> "${account.label()} に接続できないため、切り替えませんでした"
         }
-        _state.update { it.copy(accountMessage = message) }
+        showAccountMessage(message)
     }
+
+    private fun showAccountMessage(message: String) =
+        _state.update { it.copy(accountMessage = message, accountMessageId = it.accountMessageId + 1) }
 
     /** Keeps the current account even if the one being checked answers later. */
     @Synchronized
@@ -611,7 +625,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     private fun showPendingMessage(message: String) {
         pendingSwitchMessage = message
-        _state.update { it.copy(accountMessage = message) }
+        showAccountMessage(message)
     }
 
     /** Also takes back the message about the check, but not any other message. */
@@ -629,9 +643,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             else -> AccountReach.UNKNOWN
         }
         if (!accounts.select(account)) {
-            _state.update { it.copy(accountMessage = "選択を保存できなかったため、切り替えませんでした") }
+            showAccountMessage("選択を保存できなかったため、切り替えませんでした")
             return false
         }
+        selectionChanges++
         stopBlePairing()
         linkLoopJob?.cancel()
         activeControlLink.set(null)
@@ -672,8 +687,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             setReach(account, reach)
         } else {
             _state.update { it.copy(accountReach = it.accountReach - account.id,
-                accountsRevision = it.accountsRevision + 1,
-                accountMessage = "${account.label()} の登録が無効になりました。もう一度追加してください") }
+                accountsRevision = it.accountsRevision + 1) }
+            showAccountMessage("${account.label()} の登録が無効になりました。もう一度追加してください")
         }
         return paired
     }
@@ -687,18 +702,22 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     @Synchronized
-    private fun ensureAccountCheckLoop() {
+    internal fun ensureAccountCheckLoop() {
         if (accountCheckLoopJob?.isActive == true) return
         accountCheckLoopJob = scope.launch {
             while (isActive) {
                 val online = isNetworkOnline()
                 if (!previewing && !isCallActive) {
+                    val owners = accounts
+                    val selection = selectionChanges
                     coroutineScope {
-                        for (account in accounts.others()) launch {
+                        for (account in owners.others()) launch {
                             if (pendingSwitch === account) return@launch
                             val reach = if (online) accountCheck.run(account.store) else AccountReach.UNREACHABLE
                             synchronized(this@EchoMuseRuntime) {
-                                if (!previewing && pendingSwitch !== account) recordCheck(account, reach)
+                                // An answer from before a switch may be out of date by now.
+                                if (selection != selectionChanges) recordLostPairing(owners, account)
+                                else if (!previewing && pendingSwitch !== account) recordCheck(account, reach)
                             }
                         }
                     }

@@ -276,7 +276,7 @@ class MainActivity : Activity() {
     private var accountsShownFor = ""
     private var accountsShownRevision = 0
     private var showReaches = emptyList<(EchoMuseUiState) -> Unit>()
-    private var accountMessage = ""
+    private var shownAccountMessage = 0L to ""
 
     // Standby views
     private lateinit var micState: TextView
@@ -1276,10 +1276,11 @@ class MainActivity : Activity() {
             else if (accountsShownRevision != st.accountsRevision) showAccounts()
             else showReaches.forEach { it(st) }
         }
-        if (accountMessage != st.accountMessage) {
-            accountMessage = st.accountMessage
-            if (accountMessage.isNotBlank()) {
-                showCommandResult(accountMessage)
+        val message = st.accountMessageId to st.accountMessage
+        if (shownAccountMessage != message) {
+            shownAccountMessage = message
+            if (st.accountMessage.isNotBlank()) {
+                showCommandResult(st.accountMessage)
                 accountBanner = commandBanner
             } else if (accountBanner != null && commandBanner === accountBanner) {
                 rootFrame.removeView(accountBanner)

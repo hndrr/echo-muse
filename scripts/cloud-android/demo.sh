@@ -103,7 +103,7 @@ E
       sed s/\\\"pairing_id\\\":\\\"demo/\&$i/ pairing.json > \$d/pairing.json
       "
   done
-  root "mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+  root "set -e; mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
     rm -rf $files/accounts/demo[2-9] # 前回のダミーだけを消す。実際のアカウントのフォルダ名は UUID
     $extra
     chmod 600 $files/musegadget/*; chown -R $owner $files; rm pairing.json sdk_token"

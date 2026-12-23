@@ -2,6 +2,8 @@ package jp.nuits.echomuse.service
 
 import jp.nuits.muse.protocol.MuseVmEntry
 import jp.nuits.muse.protocol.SavedPairing
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -10,6 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Switching between two accounts while the check of the second one is still running. */
 class AccountSwitchTest {
@@ -94,11 +97,14 @@ class AccountSwitchTest {
         assertSame("the current account stays in use while checking", a, accounts.selected)
     }
 
-    /** Lets the check succeed and gives a wrong switch time to happen. */
-    private fun assertStaysAfterTheAnswer() {
+    /** Lets the check succeed after [cancel], and waits until the switch has ended either way. */
+    private fun assertStaysAfterTheAnswer(cancel: () -> Unit) {
+        startSwitching()
+        val switch = runtime.pendingSwitchJob!!
+        cancel()
         answer.countDown()
-        answered.await(500, TimeUnit.MILLISECONDS)
-        Thread.sleep(300)
+        assertTrue(answered.await(5, TimeUnit.SECONDS))
+        runBlocking { withTimeout(5_000) { switch.join() } }
         assertSame(a, accounts.selected)
         assertEquals("A", state.museName)
     }
@@ -116,6 +122,49 @@ class AccountSwitchTest {
         assertFalse(runtime.switchAccount(b))
         waitUntil { state.accountReach[b.id] == AccountReach.UNREACHABLE }
         assertSame(a, accounts.selected)
+        // Trying again gives the same message, which must count as a new one.
+        waitUntil { "Wi-Fi" in state.accountMessage }
+        val first = state
+        assertFalse(runtime.switchAccount(b))
+        waitUntil { state.accountMessage == first.accountMessage }
+        assertNotEquals(first.accountMessageId, state.accountMessageId)
+    }
+
+    @Test fun periodicAnswerFromBeforeASwitchIsIgnored() {
+        val bChecks = AtomicInteger()
+        val checkedAgain = CountDownLatch(1)
+        runtime.attachAccountsForTest(accounts, AccountCheck(
+            fetchVms = {
+                if (it.username == "B") {
+                    if (bChecks.incrementAndGet() == 1) {
+                        checking.countDown()
+                        answer.await(5, TimeUnit.SECONDS)
+                    } else {
+                        checkedAgain.countDown()
+                        refused.await(5, TimeUnit.SECONDS)
+                    }
+                }
+                listOf(vm) to 200
+            },
+            session = { store, pairing, _ -> muse.session { store.pairingMatchesOwner(pairing.pairingId) } },
+        ), online = true, EchoMuseUiState(accountReach = mapOf(b.id to AccountReach.READY)))
+        runtime.ensureAccountCheckLoop()
+        assertTrue(checking.await(5, TimeUnit.SECONDS))
+        assertTrue(runtime.switchAccount(b))
+        runtime.switchAccount(a)
+        waitUntil { state.museName == "A" }
+        answer.countDown()
+        // The next round starts only after every answer of the first one has been handled.
+        assertTrue(checkedAgain.await(5, TimeUnit.SECONDS))
+        assertEquals(AccountReach.UNKNOWN, state.accountReach[b.id])
+    }
+
+    @Test fun previewedReadyIsCheckedForReal() {
+        assertTrue(runtime.applyUiPreview("accounts"))
+        assertEquals(AccountReach.READY, state.accountReach[b.id])
+        startSwitching()
+        answer.countDown()
+        waitUntil { state.museName == "B" }
     }
 
     @Test fun uncheckedAccountIsUsedOnceItAnswers() {
@@ -127,20 +176,20 @@ class AccountSwitchTest {
     }
 
     @Test fun cancelledSwitchIgnoresTheAnswer() {
-        startSwitching()
-        assertNotEquals("", state.accountMessage)
-        runtime.cancelSwitch()
-        assertEquals("", state.accountMessage)
-        assertStaysAfterTheAnswer()
+        assertStaysAfterTheAnswer {
+            assertNotEquals("", state.accountMessage)
+            runtime.cancelSwitch()
+            assertEquals("", state.accountMessage)
+        }
     }
 
     @Test fun startingACallCancelsTheSwitchEvenIfItEndsFirst() {
         runtime.attachAccountsForTest(accounts, check, online = true, EchoMuseUiState(hasMicPermission = true))
-        startSwitching()
-        runtime.startVoiceCall()
-        assertNotEquals(CallPhase.IDLE, state.callPhase)
-        runtime.hangupCall("test")
-        assertStaysAfterTheAnswer()
+        assertStaysAfterTheAnswer {
+            runtime.startVoiceCall()
+            assertNotEquals(CallPhase.IDLE, state.callPhase)
+            runtime.hangupCall("test")
+        }
     }
 
     @Test fun pairingRefusedAfterTheCheckEndedChangesTheList() {
@@ -160,19 +209,15 @@ class AccountSwitchTest {
     }
 
     @Test fun enteringATokenCancelsTheSwitch() {
-        startSwitching()
-        val target = runtime.beginTokenInput()
-        assertSame(a.store, target)
-        assertStaysAfterTheAnswer()
+        val target = a.store
+        assertStaysAfterTheAnswer { assertSame(target, runtime.beginTokenInput()) }
         assertTrue(runtime.setSdkToken(token('E'), target).isSuccess)
         assertEquals(token('E'), a.store.loadSdkToken())
         assertEquals(token('A'), b.store.loadSdkToken())
     }
 
     @Test fun openingPairingCancelsTheSwitch() {
-        startSwitching()
-        runtime.openSetupStep(2)
-        assertStaysAfterTheAnswer()
+        assertStaysAfterTheAnswer { runtime.openSetupStep(2) }
     }
 
     @Test fun tokenIsNotSavedToAnotherAccount() {
