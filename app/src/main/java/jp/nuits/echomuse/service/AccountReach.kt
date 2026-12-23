@@ -54,8 +54,16 @@ internal class AccountCheck(
         AccountReach.UNREACHABLE // For example, unreadable saved data.
     }
 
-    /** Retries until the account answers, but always returns within [limitMs]. */
-    suspend fun retry(store: GadgetStateStore, limitMs: Long, isOnline: () -> Boolean): AccountReach {
+    /**
+     * Retries until the account answers, but always returns within [limitMs].
+     * [onLateEnd] runs if a request left behind ends afterwards, as it may have removed the pairing.
+     */
+    suspend fun retry(
+        store: GadgetStateStore,
+        limitMs: Long,
+        onLateEnd: () -> Unit = {},
+        isOnline: () -> Boolean,
+    ): AccountReach {
         // A blocked request cannot be cancelled, so leave it behind and ignore its late answer.
         val attempts = CoroutineScope(Dispatchers.IO).async {
             var reach = AccountReach.UNREACHABLE
@@ -67,10 +75,14 @@ internal class AccountCheck(
             }
             reach
         }
+        var answered = false
         return try {
-            withTimeoutOrNull(limitMs) { attempts.await() } ?: AccountReach.UNREACHABLE
+            val reach = withTimeoutOrNull(limitMs) { attempts.await() }
+            answered = reach != null
+            reach ?: AccountReach.UNREACHABLE
         } finally {
             attempts.cancel()
+            if (!answered) attempts.invokeOnCompletion { onLateEnd() }
         }
     }
 

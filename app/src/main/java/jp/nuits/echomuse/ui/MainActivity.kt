@@ -256,6 +256,7 @@ class MainActivity : Activity() {
 
     private lateinit var rootFrame: FrameLayout
     private var commandBanner: TextView? = null
+    private var accountBanner: TextView? = null
     private lateinit var perimeterView: PerimeterFrameView
     private lateinit var dimScrimView: View
 
@@ -692,8 +693,7 @@ class MainActivity : Activity() {
         addView(View(context).apply { setBackgroundColor(0xB509152D.toInt()) }, MATCH_PARENT, MATCH_PARENT)
         place(label("Echo Muse", 24, true).apply { icon(R.drawable.ic_wave, 34, mint) }, 36, 24, 180, 54)
         place(roundButton(R.drawable.ic_gear, "設定") {
-            renderSettings(EchoMuseRuntime.state.value)
-            settingsOverlay.visibility = View.VISIBLE
+            openSettings()
         }, 866, 24, 54, 54)
         place(label("Muse は休止中です", 46, true), 0, 91, 960, 66)
         place(label("スマートフォンか PC で公式サイトを開いてください", 30), 0, 170, 960, 54)
@@ -737,8 +737,7 @@ class MainActivity : Activity() {
         panel.place(standbyNightBtn, 356, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, "設定") {
             walk.stop()
-            renderSettings(EchoMuseRuntime.state.value)
-            settingsOverlay.visibility = View.VISIBLE
+            openSettings()
         }
         panel.place(gear, 424, 28, 54, 54)
         val clock = FrameLayout(context).apply {
@@ -799,7 +798,7 @@ class MainActivity : Activity() {
         }
         standbyPrimaryCard.content.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
         // The badges sit in the corners outside the circle, on the outer side of the screen.
-        standbyAccounts = FrameLayout(context)
+        standbyAccounts = RoundButtons(context)
         portrait.addView(standbyAccounts, MATCH_PARENT, MATCH_PARENT)
         talk = label("", 25, true).apply {
             setTextColor(ink)
@@ -1106,6 +1105,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openSettings() {
+        // The settings belong to the current account, so it must not change behind them.
+        EchoMuseRuntime.cancelSwitch()
+        renderSettings(EchoMuseRuntime.state.value)
+        settingsOverlay.visibility = View.VISIBLE
+    }
+
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
         val overlay = this
         setBackgroundColor(0xFF11172E.toInt())
@@ -1267,7 +1273,13 @@ class MainActivity : Activity() {
         }
         if (accountMessage != st.accountMessage) {
             accountMessage = st.accountMessage
-            if (accountMessage.isNotBlank()) showCommandResult(accountMessage)
+            if (accountMessage.isNotBlank()) {
+                showCommandResult(accountMessage)
+                accountBanner = commandBanner
+            } else if (accountBanner != null && commandBanner === accountBanner) {
+                rootFrame.removeView(accountBanner)
+                commandBanner = null
+            }
         }
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage

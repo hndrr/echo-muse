@@ -85,6 +85,8 @@ internal class StandbyMotion(
             // Change corners while faded out, so that they never cross the face.
             badges.translationX = if (x < .5f) 0f else -332f
             badges.alpha = (abs(x - .5f) * 4 - 1).coerceIn(0f, 1f)
+            // A transparent view still takes taps.
+            badges.visibility = if (badges.alpha > 0f) View.VISIBLE else View.INVISIBLE
             clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
             talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
             order.forEachIndexed { i, icon ->

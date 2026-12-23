@@ -11,6 +11,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Checks accounts over a real encrypted link to a local fake Muse. */
 class AccountCheckTest {
@@ -82,6 +84,10 @@ class AccountCheckTest {
         val started = System.nanoTime()
         assertEquals(AccountReach.UNREACHABLE, runBlocking { slow.retry(store, 200) { true } })
         assertTrue((System.nanoTime() - started) / 1_000_000 < 1_200)
+        val ended = CountDownLatch(1)
+        runBlocking { slow.retry(store, 200, ended::countDown) { true } }
+        assertEquals("still waiting for the request", 1, ended.count)
+        assertTrue(ended.await(5, TimeUnit.SECONDS))
         assertEquals(AccountReach.READY, runBlocking { check.retry(store, 5_000) { true } })
         assertEquals(AccountReach.UNREACHABLE, runBlocking { check.retry(store, 5_000) { false } })
     }

@@ -54,6 +54,23 @@ demo() { # [アカウントの数。省略時は1]
     other) echo "登録済みの SDK トークンがあるため中止しました" >&2; exit 1 ;;
     *) echo "SDK トークンを確認できないため中止しました" >&2; exit 1 ;;
   esac
+  # 前回のダミーを選んで、トークンの変更や再ペアリングをしていることがある
+  registered=$(root "for d in $files/accounts/demo[2-9]; do
+      [ -e \$d ] || continue
+      if [ -e \$d/pairing.json ]; then
+        p=\$(cat \$d/pairing.json) || exit 1
+        case \$p in *\\\"pairing_id\\\":\\\"\${d##*/}\\\"*) ;; *) echo other; exit ;; esac
+      fi
+      if [ -e \$d/sdk_token ]; then
+        t=\$(cat \$d/sdk_token) || exit 1
+        [ \"\$t\" = $token ] || { echo other; exit; }
+      fi
+    done; echo demo") || registered=
+  case "${registered%$'\r'}" in
+    demo) ;;
+    other) echo "追加したダミーのアカウントに別の登録やトークンがあるため中止しました" >&2; exit 1 ;;
+    *) echo "追加したダミーのアカウントを確認できないため中止しました" >&2; exit 1 ;;
+  esac
   tmp=$(mktemp -d)
   # 接続先は存在しない .invalid なので、Muse には接続しない
   cat > "$tmp/pairing.json" <<'E'

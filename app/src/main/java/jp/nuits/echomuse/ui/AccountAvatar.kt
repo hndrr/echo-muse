@@ -107,6 +107,18 @@ internal class AccountAvatar(context: Context, private val size: Int) : FrameLay
     }
 }
 
+// Holds round views only, and leaves taps beside them to whatever is behind.
+internal class RoundButtons(context: Context) : FrameLayout(context) {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && (0 until childCount).none {
+                val child = getChildAt(it)
+                val radius = child.width / 2f
+                hypot(event.x - child.left - radius, event.y - child.top - radius) <= radius
+            }) return false
+        return super.dispatchTouchEvent(event)
+    }
+}
+
 internal fun reachColor(reach: AccountReach) = when (reach) {
     AccountReach.READY -> mint
     AccountReach.UNKNOWN -> 0xFFD5DCEC.toInt()

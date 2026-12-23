@@ -265,6 +265,7 @@ object EchoMuseRuntime {
     private var accountCheckLoopJob: Job? = null
     private var pendingSwitch: PairingAccount? = null
     private var pendingSwitchJob: Job? = null
+    private var pendingSwitchMessage = ""
     private val pairingAttempt = AtomicLong()
     @Volatile
     private var store: GadgetStateStore? = null
@@ -571,10 +572,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(accountMessage = "") }
         if (_state.value.accountReach[account.id] == AccountReach.READY && isNetworkOnline()) return useAccount(account)
         setReach(account, AccountReach.UNKNOWN)
-        _state.update { it.copy(accountMessage = "${account.label()} につながるか確認しています") }
+        showPendingMessage("${account.label()} につながるか確認しています")
         pendingSwitch = account
+        val owners = accounts
         pendingSwitchJob = scope.launch {
-            val reach = accountCheck.retry(account.store, SWITCH_CHECK_MS, ::isNetworkOnline)
+            val reach = accountCheck.retry(account.store, SWITCH_CHECK_MS,
+                onLateEnd = { scope.launch { recordLostPairing(owners, account) } }, isOnline = ::isNetworkOnline)
             finishPendingSwitch(account, reach, currentCoroutineContext()[Job])
         }
         return false
@@ -583,8 +586,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     @Synchronized
     private fun finishPendingSwitch(account: PairingAccount, reach: AccountReach, job: Job?) {
         if (pendingSwitchJob !== job) return
-        pendingSwitch = null
-        pendingSwitchJob = null
+        endPendingSwitch()
         if (!recordCheck(account, reach) || isCallActive || accounts.adding != null) return
         val message = when {
             reach == AccountReach.READY -> {
@@ -603,9 +605,20 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     fun cancelSwitch() {
         if (pendingSwitch == null) return
         pendingSwitchJob?.cancel()
+        endPendingSwitch()
+        requestAccountChecks()
+    }
+
+    private fun showPendingMessage(message: String) {
+        pendingSwitchMessage = message
+        _state.update { it.copy(accountMessage = message) }
+    }
+
+    /** Also takes back the message about the check, but not any other message. */
+    private fun endPendingSwitch() {
         pendingSwitch = null
         pendingSwitchJob = null
-        requestAccountChecks()
+        _state.update { if (it.accountMessage == pendingSwitchMessage) it.copy(accountMessage = "") else it }
     }
 
     private fun useAccount(account: PairingAccount): Boolean {
@@ -665,6 +678,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return paired
     }
 
+    /** A refresh that is refused after its check was given up still removes the pairing. */
+    @Synchronized
+    private fun recordLostPairing(owners: PairingAccounts, account: PairingAccount) {
+        if (loadedAccounts === owners && account.store.loadPairing() == null) {
+            recordCheck(account, AccountReach.UNREACHABLE)
+        }
+    }
+
     @Synchronized
     private fun ensureAccountCheckLoop() {
         if (accountCheckLoopJob?.isActive == true) return
@@ -702,7 +723,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(addingAccount = false, setupOverrideStep = null,
             accountsRevision = it.accountsRevision + 1) }
         switchAccount(account)
-        _state.update { it.copy(accountMessage = "追加しました。接続を確認できたら切り替えます") }
+        showPendingMessage("追加しました。接続を確認できたら切り替えます")
     }
 
     internal fun refreshStateFromDiskInternal(
@@ -1162,6 +1183,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             activeCallOwnerKey = pairing.pairingId
         }
 
+        cancelSwitch()
         closeSoundPlayer()
 
         // Discard pre-wake audio so the spoken "Hey Muse" wake phrase (and local wake chime)
