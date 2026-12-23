@@ -77,4 +77,47 @@ class PairingAccountsTest {
         assertEquals(a, accounts.selected.store.loadPairing())
         assertEquals(listOf("A"), PairingAccounts(files.root).available().map { it.label() })
     }
+
+    private fun saveAvatar(account: PairingAccount, owner: String) = account.directory.resolve("avatar").run {
+        mkdirs()
+        resolve("manifest.json").writeText("""{"owner_key":"$owner","has_still":true}""")
+        resolve("still.bin").apply { writeText("image") }
+    }
+
+    @Test fun eachAccountReadsOnlyItsOwnAvatar() {
+        val accounts = PairingAccounts(files.root)
+        val a = accounts.selected
+        assertFalse(a.avatar().hasAnyMedia)
+        val savedA = pair(a, "A")
+        assertFalse(a.avatar().hasAnyMedia)
+        val b = accounts.begin()
+        val savedB = pair(b, "B")
+        val stillA = saveAvatar(a, savedA.pairingId)
+        val stillB = saveAvatar(b, savedB.pairingId)
+        assertEquals(stillA, a.avatar().stillFile)
+        assertEquals(stillB, b.avatar().stillFile)
+
+        // A cache left by an earlier pairing is neither shown nor deleted here.
+        saveAvatar(b, savedA.pairingId)
+        assertFalse(b.avatar().hasAnyMedia)
+        assertTrue(stillB.isFile)
+    }
+
+    @Test fun otherAccountsStartAfterTheSelectedOne() {
+        val accounts = PairingAccounts(files.root)
+        pair(accounts.selected, "A")
+        assertEquals(emptyList<String>(), accounts.others().map { it.label() })
+        for (name in listOf("B", "C")) {
+            val candidate = accounts.begin()
+            assertTrue(accounts.register(candidate, pair(candidate, name).pairingId))
+        }
+        fun select(name: String) = assertTrue(accounts.select(accounts.available().first { it.label() == name }))
+        assertEquals(listOf("B", "C"), accounts.others().map { it.label() })
+        select("B")
+        assertEquals(listOf("C", "A"), accounts.others().map { it.label() })
+        select("C")
+        assertEquals(listOf("A", "B"), accounts.others().map { it.label() })
+        accounts.available().first { it.label() == "A" }.store.unpair()
+        assertEquals(listOf("B"), accounts.others().map { it.label() })
+    }
 }

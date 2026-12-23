@@ -73,7 +73,7 @@ internal class StandbyMotion(
             clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
             talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
             order.forEachIndexed { i, icon ->
-                val u = ((t - .045f * i) / .91f).coerceIn(0f, 1f)
+                val u = ((t - .045f * i) / (1 - .045f * order.lastIndex)).coerceIn(0f, 1f)
                 icon.move(442 * (if (left) u else 1 - u), -14 * lift + 5 * hop,
                     1 - .2f * lift, 6 * hop)
             }
