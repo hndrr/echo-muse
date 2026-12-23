@@ -324,7 +324,10 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var modeButtons: List<TextView>
+    private lateinit var tapAreaButtons: List<TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
+
+    private var talkButtonOnly = true
 
     private var userScrolledUp = false
     private var lastAutoScrollResetJob: Job? = null
@@ -602,6 +605,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildLayout() {
+        talkButtonOnly = getPreferences(MODE_PRIVATE).getBoolean("talkButtonOnly", true)
         rootFrame = FrameLayout(this).apply {
             setBackgroundColor(0xFF11172E.toInt())
         }
@@ -761,8 +765,11 @@ class MainActivity : Activity() {
         portrait.place(rim, 10, 10, 428, 428)
         standbyPrimaryCard = object : FrameLayout(context) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN &&
-                    kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    if (kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
+                    // Errors keep the portrait's tap (reconnect) and long press (Wi-Fi settings).
+                    if (talkButtonOnly && EchoMuseRuntime.state.value.errorSeverity == ErrorSeverity.NONE) return false
+                }
                 return super.dispatchTouchEvent(event)
             }
         }.apply {
@@ -1011,8 +1018,8 @@ class MainActivity : Activity() {
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
         fun row(title: String, y: Int): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 70, 1f))
-            place(line, 40, y, 880, 74)
+            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 60, 1f))
+            place(line, 40, y, 880, 62)
             if (y > 82) place(View(context).apply { setBackgroundColor(0x21FFFFFF) }, 40, y, 880, 1)
             return line
         }
@@ -1031,6 +1038,14 @@ class MainActivity : Activity() {
                 if (EchoMuseRuntime.state.value.videoCallEnabled != (index == 1)) EchoMuseRuntime.toggleVideoCallMode()
             }
         }
+        val tapArea = row("タップで話す範囲", 144)
+        tapAreaButtons = listOf("ボタンのみ", "キャラクターも").mapIndexed { index, name ->
+            tapArea.option(name) {
+                talkButtonOnly = index == 0
+                getPreferences(MODE_PRIVATE).edit().putBoolean("talkButtonOnly", talkButtonOnly).apply()
+                renderSettings(EchoMuseRuntime.state.value)
+            }
+        }
         wakeSwitch = android.widget.Switch(context).apply {
             contentDescription = "Hey Muse の音声待受"
             thumbTintList = android.content.res.ColorStateList(
@@ -1038,20 +1053,20 @@ class MainActivity : Activity() {
             switchMinWidth = 70
             setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
-        row("「Hey Muse」で呼び出す", 156).addView(wakeSwitch, 80, 60)
-        val sensitivity = row("Hey Muse の感度", 230)
+        row("「Hey Muse」で呼び出す", 206).addView(wakeSwitch, 80, 60)
+        val sensitivity = row("Hey Muse の感度", 268)
         sensitivityButtons = mapOf(WakeSensitivity.LOW to "低", WakeSensitivity.DEFAULT to "標準",
             WakeSensitivity.HIGH to "高").mapValues { (level, name) ->
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
-        val pairing = row("Bluetooth ペアリング", 304)
+        val pairing = row("Bluetooth ペアリング", 330)
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
         pairing.option("再ペアリング") {
             overlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
-        val token = row("SDKトークン", 378)
+        val token = row("SDKトークン", 392)
         tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         token.addView(tokenStatus)
         token.option("変更") {
@@ -1418,6 +1433,7 @@ class MainActivity : Activity() {
         wakeSwitch.isChecked = st.wakeWordEnabled
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
+        tapAreaButtons.forEachIndexed { i, button -> button.selectOption((i == 0) == talkButtonOnly) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"
         pairStatus.text = st.bleName + " ・ " + if (st.isPaired) st.linkStatusText else "未接続"
     }
