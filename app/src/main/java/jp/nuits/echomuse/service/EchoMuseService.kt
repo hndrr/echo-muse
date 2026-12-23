@@ -50,7 +50,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.alarm.AlarmCommands
+import jp.nuits.echomuse.alarm.AlarmVolume
 import jp.nuits.echomuse.alarm.DeviceAlarms
+import jp.nuits.echomuse.alarm.nextAutoStop
 import jp.nuits.echomuse.alarm.ringId
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
 import jp.nuits.echomuse.audio.EarconPlayer
@@ -367,6 +369,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     private fun observeAlarms(context: Context) {
         val device = DeviceAlarms.get(context)
         device.refresh()
+        // Keep the active player bounded even if Android delays a wakeup or
+        // exact-alarm permission is lost. Call transitions must not reset it.
+        scope.launch(Dispatchers.Main.immediate) {
+            device.alarms.map { it.nextAutoStop() }.distinctUntilChanged().collectLatest { stop ->
+                if (stop == null) return@collectLatest
+                delay(stop - System.currentTimeMillis())
+                device.refresh()
+            }
+        }
         scope.launch(Dispatchers.Main.immediate) {
             var previousRing: String? = null
             val inCall = state.map { it.callPhase != CallPhase.IDLE }.distinctUntilChanged()
@@ -382,16 +393,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     device.play(context, false, quiet = false)
                     return@collectLatest
                 }
-                if (talking) {
-                    device.play(context, true, quiet = true)
-                    delay(12_000L)
-                }
-                // Periodically leave room for the wake word over the built-in speaker.
-                while (isActive) {
-                    device.play(context, true, quiet = false)
-                    delay(4_000L)
-                    device.play(context, true, quiet = true)
-                    delay(2_500L)
+                AlarmVolume.quietLevels(talking).collect { quiet ->
+                    device.play(context, true, quiet)
                 }
             }
         }

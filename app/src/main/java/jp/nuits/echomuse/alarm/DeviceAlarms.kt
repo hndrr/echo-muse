@@ -31,6 +31,10 @@ internal class DeviceAlarms private constructor(context: Context) : AlarmActions
         context, 0, Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.FIRE),
         PendingIntent.FLAG_IMMUTABLE,
     )
+    private val timeout = PendingIntent.getBroadcast(
+        context, 0, Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.TIMEOUT),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
     private val show = PendingIntent.getActivity(
         context, 0, Intent(context, MainActivity::class.java).setAction(SHOW_ALARMS),
         PendingIntent.FLAG_IMMUTABLE,
@@ -57,14 +61,21 @@ internal class DeviceAlarms private constructor(context: Context) : AlarmActions
 
     private fun schedule(list: List<Alarm>, allowRemoval: Boolean = false) {
         val next = list.mapNotNull { it.scheduledAt }.minOrNull()
+        val stop = list.nextAutoStop()
+        if ((next != null || stop != null) && !canSchedule()) {
+            if (allowRemoval) return
+            throw SecurityException("Exact alarms disabled")
+        }
         if (next == null) {
             manager.cancel(fire)
         } else {
-            if (!canSchedule()) {
-                if (allowRemoval) return
-                throw SecurityException("Exact alarms disabled")
-            }
             manager.setAlarmClock(AlarmManager.AlarmClockInfo(next, show), fire)
+        }
+        // A timeout must not replace the user's next alarm in the system UI.
+        if (stop == null) {
+            manager.cancel(timeout)
+        } else {
+            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, stop, timeout)
         }
     }
 
@@ -124,7 +135,8 @@ internal class DeviceAlarms private constructor(context: Context) : AlarmActions
             alarm.advance(now)
         }
         try {
-            commit(updated)
+            // Expired rings still have to be cleared if exact alarm access was revoked.
+            commit(updated, allowRemoval = true)
         } catch (e: Exception) {
             Log.e("EchoMuse", "Could not restore alarm schedule", e)
         }
@@ -199,5 +211,6 @@ class AlarmReceiver : BroadcastReceiver() {
 
     companion object {
         const val FIRE = "jp.nuits.echomuse.FIRE_ALARM"
+        const val TIMEOUT = "jp.nuits.echomuse.ALARM_TIMEOUT"
     }
 }

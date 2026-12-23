@@ -3,12 +3,15 @@ package jp.nuits.echomuse.alarm
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.UUID
 
 internal const val SNOOZE_MS = 5 * 60_000L
+private val LATE_GRACE = Duration.ofMinutes(10)
+private const val RING_LIMIT_MS = 10 * 60_000L
 
 internal data class Alarm(
     val id: String,
@@ -21,20 +24,30 @@ internal data class Alarm(
     val soundUri: String? = null,
 ) {
     val scheduledAt: Long? get() = listOfNotNull(nextAt, snoozeAt).minOrNull()
+    val autoStopAt: Long? get() = ringingSince?.plus(RING_LIMIT_MS)
     val enabled: Boolean get() = scheduledAt != null || ringingSince != null
 
     // Advance the calendar schedule independently of the current ring and snooze.
     fun advance(now: ZonedDateTime): Alarm {
         val millis = now.toInstant().toEpochMilli()
-        val due = scheduledAt ?: return this
-        if (due > millis) return this
-        val next = if (nextAt != null && nextAt <= millis) {
-            if (days.isEmpty()) null else nextOccurrence(time, days, now)
+        // Check the persisted ring even when no further alarm is scheduled.
+        val active = ringingSince?.takeIf { it <= millis && millis - it < RING_LIMIT_MS }
+        val cutoff = millis - LATE_GRACE.toMillis()
+        // After several days offline the stored repeat can be old, but today's
+        // occurrence may still fall inside the grace period.
+        val occurrence = if (nextAt != null && nextAt <= cutoff && days.isNotEmpty()) {
+            nextOccurrence(time, days, now.minus(LATE_GRACE))
         } else nextAt
+        val due = listOfNotNull(occurrence, snoozeAt).any { it > cutoff && it <= millis }
+        val next = when {
+            occurrence == null || occurrence > millis -> occurrence
+            days.isEmpty() -> null
+            else -> nextOccurrence(time, days, now)
+        }
         return copy(
             nextAt = next,
             snoozeAt = snoozeAt?.takeIf { it > millis },
-            ringingSince = millis,
+            ringingSince = if (due) millis else active,
         )
     }
 
@@ -108,6 +121,8 @@ internal data class Alarm(
         }
     }
 }
+
+internal fun List<Alarm>.nextAutoStop(): Long? = mapNotNull { it.autoStopAt }.minOrNull()
 
 // All alarms sounding together share the buttons. A delayed operation must never
 // stop a newer ring, even when the same alarm sounds again after five minutes.
