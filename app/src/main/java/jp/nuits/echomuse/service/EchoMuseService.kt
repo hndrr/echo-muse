@@ -449,6 +449,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     internal fun availableAccounts() = accounts.available()
 
+    internal fun otherAccounts() = accounts.others()
+
     @Synchronized
     fun addAccount() {
         if (switching != null || accounts.adding != null || isCallActive) return

@@ -48,6 +48,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -69,6 +70,7 @@ import jp.nuits.echomuse.service.EchoMuseService
 import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
+import jp.nuits.echomuse.service.PairingAccount
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -280,7 +282,10 @@ class MainActivity : Activity() {
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyNightBtn: TextView
-    private lateinit var standbyPrimaryCard: FrameLayout
+    private lateinit var standbyPrimaryCard: CharacterCard
+    private lateinit var standbyAccounts: FrameLayout
+    private var otherAccounts = emptyList<PairingAccount>()
+    private var shownAccountsKey: String? = null
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
     private lateinit var standbyPrimaryTitle: TextView
@@ -414,6 +419,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        shownAccountsKey = null
         renderState(EchoMuseRuntime.state.value)
         calendarPanel.refresh()
         applyImmersiveFullscreen()
@@ -759,12 +765,8 @@ class MainActivity : Activity() {
         panel.place(portrait, 496, 16, 448, 448)
         val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
         portrait.place(rim, 10, 10, 428, 428)
-        standbyPrimaryCard = object : FrameLayout(context) {
-            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN &&
-                    kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
-                return super.dispatchTouchEvent(event)
-            }
+        standbyPrimaryCard = CharacterCard(context, uiScope, ::neighborAccount) {
+            EchoMuseRuntime.switchAccount(it)
         }.apply {
             background = roundedBg(Color.WHITE, 210f)
             outlineProvider = roundedOutline(210f)
@@ -773,14 +775,17 @@ class MainActivity : Activity() {
         }
         portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        standbyPrimaryCard.place(standbyAvatarImage, 19, 38, 382, 382)
+        standbyPrimaryCard.content.place(standbyAvatarImage, 19, 38, 382, 382)
         standbyAvatarVideo = avatarVideo()
-        standbyPrimaryCard.place(standbyAvatarVideo, 19, 38, 382, 382)
+        standbyPrimaryCard.content.place(standbyAvatarVideo, 19, 38, 382, 382)
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
             setPadding(44, 0, 44, 0)
         }
-        standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        standbyPrimaryCard.content.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        // The badges sit in the corners outside the circle and move with it.
+        standbyAccounts = FrameLayout(context)
+        portrait.addView(standbyAccounts, MATCH_PARENT, MATCH_PARENT)
         talk = label("", 25, true).apply {
             setTextColor(ink)
             setOnClickListener { standbyPrimaryCard.performClick() }
@@ -974,30 +979,79 @@ class MainActivity : Activity() {
                 closeAccounts()
             }, 580, 28, 260, 54)
         }
-        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val list = LinearLayout(context).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        var selected: View? = null
         for (account in EchoMuseRuntime.availableAccounts()) {
             val active = account.store.loadPairing()?.pairingId == current.pairedOwnerKey
-            val row = FrameLayout(context).apply {
-                background = roundedBg(if (active) 0x199AF4E3 else 0x0FFFFFFF, 24f)
-                val name = account.label()
-                place(label(if (name == account.identity.bleName) "Muse" else name, 25, true).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    isSingleLine = true
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }, 28, 0, 468, 88)
-                place(label(account.identity.bleName, 17).apply { setTextColor(0xFFB4C1DF.toInt()) }, 502, 0, 204, 88)
-                place(label(if (active) "選択中" else "切り替える", 21, true).apply {
-                    setTextColor(mint)
-                }, 706, 0, 158, 88)
-                setOnClickListener {
-                    settingsOverlay.visibility = View.GONE
-                    if (!active) EchoMuseRuntime.switchAccount(account)
-                    if (EchoMuseRuntime.state.value.switchingTo.isEmpty()) closeAccounts()
-                }
-            }
-            list.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, 88).apply { bottomMargin = 12 })
+            val card = accountCard(account, active)
+            if (active) selected = card
+            list.addView(card, LinearLayout.LayoutParams(264, MATCH_PARENT).apply { setMargins(10, 0, 10, 0) })
         }
-        place(ScrollView(context).apply { addView(list) }, 40, 106, 880, 348)
+        val scroll = HorizontalScrollView(context).apply {
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(30, 0, 30, 0)
+            addView(list, MATCH_PARENT, MATCH_PARENT)
+        }
+        place(scroll, 0, 116, 960, 340)
+        scroll.post { selected?.let { scroll.scrollTo(it.left + it.width / 2 - 450, 0) } }
+    }
+
+    private fun accountCard(account: PairingAccount, active: Boolean) = FrameLayout(this).apply {
+        val name = account.label().let { if (it == account.identity.bleName) "Muse" else it }
+        contentDescription = if (active) "$name、選択中" else "$name に切り替える"
+        place(AccountAvatar(context, 240).apply {
+            makeRound(if (active) mint else 0x40FFFFFF, if (active) 8 else 2)
+            show(account, uiScope)
+        }, 12, 0, 240, 240)
+        if (active) {
+            place(label("選択中", 19, true).apply {
+                setTextColor(ink)
+                background = roundedBg(mint, 18f)
+            }, 82, 214, 100, 36)
+        }
+        place(label(name, 27, true).apply {
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, 0, 256, 264, 42)
+        place(label(account.identity.bleName, 17).apply { setTextColor(0xFFB4C1DF.toInt()) }, 0, 300, 264, 30)
+        setOnClickListener {
+            settingsOverlay.visibility = View.GONE
+            if (!active) EchoMuseRuntime.switchAccount(account)
+            if (EchoMuseRuntime.state.value.switchingTo.isEmpty()) closeAccounts()
+        }
+    }
+
+    // Swiping left brings in the next account, swiping right the previous one.
+    private fun neighborAccount(next: Boolean) = if (next) otherAccounts.firstOrNull() else otherAccounts.lastOrNull()
+
+    private fun renderAccountBadges(st: EchoMuseUiState) {
+        if (st.switchingTo.isNotEmpty()) {
+            shownAccountsKey = null
+            return
+        }
+        if (shownAccountsKey == st.pairedOwnerKey) return
+        shownAccountsKey = st.pairedOwnerKey
+        otherAccounts = EchoMuseRuntime.otherAccounts()
+        standbyAccounts.removeAllViews()
+        fun badge(account: PairingAccount, y: Int) {
+            standbyAccounts.place(AccountAvatar(this, 72).apply {
+                makeRound(mint, 3)
+                contentDescription = "${account.label()} に切り替える"
+                show(account, uiScope)
+                setOnClickListener { EchoMuseRuntime.switchAccount(account) }
+            }, 376, y, 72, 72)
+        }
+        otherAccounts.firstOrNull()?.let { badge(it, 376) }
+        if (otherAccounts.size == 2) badge(otherAccounts[1], 0)
+        if (otherAccounts.size > 2) {
+            standbyAccounts.place(label("+${otherAccounts.size - 1}", 25, true).apply {
+                background = roundedBg(0xB50B142C.toInt(), 36f, mint, 3)
+                contentDescription = "ほかのアカウントを選ぶ"
+                setOnClickListener { showAccounts() }
+            }, 376, 0, 72, 72)
+        }
     }
 
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
@@ -1210,6 +1264,7 @@ class MainActivity : Activity() {
 
     private fun renderStandby(st: EchoMuseUiState) {
         accountName.text = st.museName
+        renderAccountBadges(st)
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
