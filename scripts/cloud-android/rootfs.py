@@ -64,6 +64,7 @@ def edit(path, *subs):
 def unpack():
     """展開する。シンボリックリンクはホスト上に作らず、一覧だけ返す。"""
     links = []
+    metadata = {}
     shutil.rmtree(ROOT, ignore_errors=True)
     os.makedirs(ROOT)
     for url in layer_urls(ANDROID_11):
@@ -72,8 +73,15 @@ def unpack():
                 if member.issym():
                     links.append(member)
                 elif not member.isdev():
-                    tar.extract(member, ROOT, filter=keep_owner)
-    return links
+                    if os.geteuid() == 0:
+                        tar.extract(member, ROOT, filter=keep_owner)
+                    else:
+                        # ホストでは編集可能な状態で展開し、Android の属性は ext4 内で復元する。
+                        checked = tarfile.data_filter(member, ROOT)
+                        metadata[os.path.normpath(checked.name)] = member
+                        mode = 0o700 if member.isdir() else 0o600
+                        tar.extract(checked.replace(mode=mode), ROOT, filter="data")
+    return links, metadata
 
 
 def keep_owner(member, path):
@@ -124,11 +132,26 @@ def add_settings():
         f.write("on boot\n    setprop service.adb.tcp.port 5555\n    restart adbd\n")
 
 
-def build_image(links):
+def image_attributes(metadata):
+    """削除済みのエントリを除き、生成したファイルも root 所有にする。"""
+    for directory, dirs, files in os.walk(ROOT):
+        for name in dirs + files:
+            relative = os.path.relpath(os.path.join(directory, name), ROOT)
+            if re.search(r'[\s"]', relative):
+                raise SystemExit(f"unsupported image path: {relative}")
+            member = metadata.get(relative)
+            mode = member.mode if member else 0o644
+            kind = 0o040000 if name in dirs else 0o100000
+            yield f"sif /{relative} uid {member.uid if member else 0}"
+            yield f"sif /{relative} gid {member.gid if member else 0}"
+            yield f"sif /{relative} mode 0{kind | mode:o}"
+
+
+def build_image(links, metadata):
     if os.path.exists(IMAGE):
         os.remove(IMAGE)
     subprocess.run(["mke2fs", "-q", "-t", "ext4", "-b", "4096", "-d", ROOT, "-F", IMAGE, "4G"], check=True)
-    commands = []
+    commands = list(image_attributes(metadata)) if metadata else []
     for link in links:
         path = "/" + link.name.removeprefix("./")
         if re.search(r'[\s"]', path + link.linkname):
@@ -141,9 +164,9 @@ def build_image(links):
 
 
 if __name__ == "__main__":
-    symlinks = unpack()
+    symlinks, attributes = unpack()
     make_64bit_only()
     replace_audio_hal()
     add_settings()
-    build_image(symlinks)
+    build_image(symlinks, attributes)
     shutil.rmtree(ROOT)

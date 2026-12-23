@@ -134,7 +134,7 @@ os.makedirs(PARTS)
 rootfs.ROOT = REDROID
 with ThreadPoolExecutor() as pool:
     downloads = [pool.submit(fetch, name) for name in IMAGES]
-    symlinks = pool.submit(rootfs.unpack).result()
+    symlinks, attributes = pool.submit(rootfs.unpack).result()
     for download in downloads:
         download.result()
 
@@ -148,6 +148,6 @@ adapt()
 rootfs.make_64bit_only()
 rootfs.replace_audio_hal()
 rootfs.add_settings()
-rootfs.build_image(symlinks)
+rootfs.build_image(symlinks, attributes)
 for directory in (ROOT, PARTS):
     shutil.rmtree(directory)
