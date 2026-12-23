@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: python3 scripts/cloud-android/test_gateway.py
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
