@@ -61,6 +61,8 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 3. スマートフォンの **Muse** アプリを開き、**Settings > Devices > Developer mode** で **Allow community devices** を有効にします。
 4. **Settings > Devices > ＋ (Add Device)** から、Echo Show 5 の画面に表示されている **`MuseGadgetXXXXXX`** を選択し、案内される現在の Wi-Fi 接続を選んで完了します。
 
+更新後に「保存した登録情報を読み込めません」と表示された場合は、画面の「再ペアリングを開始」を押し、手順4で登録し直してください。新しい登録が完了するまで以前の登録情報は残ります。Wi-Fi 候補が出ないときは、Echo Show の接続と画面のエラーを確認し、少し待ってから現在の接続を再検索してください。
+
 ペアリング完了後は待機時計画面に移行し、**「Hey Muse」** と話しかけるか画面の **「タップして話す」** を押すだけでリアルタイム音声対話が始まります。
 
 ## サイドチャットを指定して通話する

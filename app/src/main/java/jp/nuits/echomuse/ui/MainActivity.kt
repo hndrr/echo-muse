@@ -1190,8 +1190,11 @@ class MainActivity : Activity() {
 
                     setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.stopBlePairing() }
                 } else {
-                    setupStatus.text = st.pairingStatusText.ifEmpty { "受付を開始すると、10分間接続できます。" }
-                    setupPrimaryBtn.text = if (st.isPaired) "再ペアリングを開始（10分間）" else "受付を開始（10分間）"
+                    setupStatus.text = st.pairingStatusText.ifEmpty {
+                        if (st.needsPairingRepair) "保存した登録情報を読み込めません。再ペアリングが完了すると新しい登録に置き換わります。"
+                        else "受付を開始すると、10分間接続できます。"
+                    }
+                    setupPrimaryBtn.text = if (st.isPaired || st.needsPairingRepair) "再ペアリングを開始（10分間）" else "受付を開始（10分間）"
                     setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.startBlePairing(force = st.isPaired) }
                 }
                 setupSecondaryBtn.visibility = View.VISIBLE
