@@ -1,6 +1,6 @@
 #!/bin/bash
 # Android 11 仮想端末を起動し、adb で操作できるまで待つ。
-#   echo-android                            起動（起動済みなら接続だけ）
+#   echo-android [redroid|lineage]          起動（起動済みなら接続だけ）。省略時は redroid
 #   echo-android demo                       待機画面が開くダミーの登録情報と、サンプルの予定を入れる
 #   echo-android weather sample|live|error  天気予報の応答を切り替える
 #   echo-android stop                       停止
@@ -8,6 +8,8 @@ W=/opt/echo-android
 D=192.168.100.50:5555
 HOST=192.168.100.1
 APP=jp.nuits.echomuse
+IMAGE=$W/android.ext4
+INIT=/init
 running() { pgrep -f "^$W/linux " >/dev/null; }
 tap() {
   [ -d /sys/class/net/tap0 ] || ip tuntap add dev tap0 mode tap || return 1
@@ -110,13 +112,19 @@ case "${1:-}" in
       sample | live | error) echo "$2" > $W/weather; echo "天気予報の応答: $2（アプリの「更新」で反映）"; exit 0 ;;
       *) echo "使い方: echo-android weather sample|live|error" >&2; exit 1 ;;
     esac ;;
-  '') ;;
+  '' | redroid) ;;
+  lineage) IMAGE=$W/lineage.ext4 INIT=/preinit ;;
   *) sed -n '3,6s/^# *//p' "$0" >&2; exit 1 ;;
 esac
 
-if ! running; then
+if running; then
+  # 端末は1台だけ。引数なしなら、動いている方にそのまま接続する
+  [ -z "${1:-}" ] || pgrep -f "^$W/linux ubd0=$IMAGE " >/dev/null ||
+    { echo "別の端末が起動中です。先に echo-android stop を実行してください" >&2; exit 1; }
+else
+  [ -f $IMAGE ] || { echo "端末イメージがありません。先に setup.sh${1:+ $1} を実行してください" >&2; exit 1; }
   tap || { echo "tap0 を用意できません。/dev/net/tun と CAP_NET_ADMIN が必要です" >&2; exit 1; }
-  setsid nohup $W/linux ubd0=$W/android.ext4 root=/dev/ubda rw init=/init mem=4096M seccomp=on \
+  setsid nohup $W/linux ubd0=$IMAGE root=/dev/ubda rw init=$INIT mem=4096M seccomp=on \
     con0=fd:0,fd:1 con=null printk.devkmsg=on vec0:transport=tap,ifname=tap0,depth=128,gro=1 \
     ip=192.168.100.50::$HOST:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
     androidboot.selinux=permissive androidboot.redroid_gpu_mode=guest </dev/null >$W/boot.log 2>&1 &
