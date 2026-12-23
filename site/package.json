@@ -1,7 +1,0 @@
-{
-  "private": true,
-  "dependencies": {
-    "@expo-google-fonts/noto-sans-jp": "0.4.4",
-    "@napi-rs/canvas": "1.2.1"
-  }
-}
