@@ -1,0 +1,123 @@
+package dev.hndr.echomuse.service
+
+import jp.nuits.muse.protocol.SavedPairing
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PairingAccountsTest {
+    @get:Rule val files = TemporaryFolder()
+
+    private fun pair(account: PairingAccount, user: String): SavedPairing {
+        val pairing = SavedPairing(
+            accessToken = "access", refreshToken = "refresh", tokenType = "device",
+            username = user, apiUrl = "", apiUrlV2 = "", noiseHost = "",
+            accessTokenSavedAt = 0, sdkTokenHint = "", nodeId = account.identity.setupNodeId,
+        )
+        account.store.saveNewPairing(pairing)
+        account.rememberName(user)
+        return pairing
+    }
+
+    @Test fun originalFolderAndSelectionSurviveSwitchesAndRestart() {
+        val original = PairingAccount(files.root.resolve("musegadget"))
+        val savedA = pair(original, "A")
+        val accounts = PairingAccounts(files.root)
+        val a = accounts.selected
+        assertEquals(savedA, a.store.loadPairing())
+        val b = accounts.begin()
+        assertNotEquals(a.identity.deviceId, b.identity.deviceId)
+        val savedB = pair(b, "B")
+        assertFalse(accounts.select(b))
+        assertFalse(accounts.register(b, savedA.pairingId))
+        assertTrue(accounts.register(b, savedB.pairingId))
+        assertEquals(a, accounts.selected)
+        assertEquals("A", PairingAccounts(files.root).selected.label())
+        assertTrue(accounts.select(b))
+        val restarted = PairingAccounts(files.root)
+        assertEquals(savedB, restarted.selected.store.loadPairing())
+        assertTrue(restarted.select(restarted.available().first { it.label() == "A" }))
+        assertEquals(savedA, PairingAccounts(files.root).selected.store.loadPairing())
+        b.store.unpair()
+        assertEquals(listOf("A"), restarted.available().map { it.label() })
+        assertFalse(accounts.select(b))
+    }
+
+    @Test fun threeAccountsUseCharacterNamesEvenWhenOwnerNamesDiffer() {
+        val accounts = PairingAccounts(files.root)
+        pair(accounts.selected, "A")
+        for (name in listOf("B", "C")) {
+            val candidate = accounts.begin()
+            val saved = pair(candidate, "owner-$name")
+            candidate.clearName()
+            assertEquals(candidate.identity.bleName, candidate.label())
+            candidate.rememberName(name)
+            assertTrue(accounts.register(candidate, saved.pairingId))
+            assertTrue(accounts.select(candidate))
+        }
+        val restored = PairingAccounts(files.root)
+        assertEquals("C", restored.selected.label())
+        assertEquals(setOf("A", "B", "C"), restored.available().map { it.label() }.toSet())
+        assertTrue(restored.select(restored.available().first { it.label() == "A" }))
+        assertEquals("A", restored.selected.label())
+    }
+
+    @Test fun cancelledAdditionIgnoresLateCompletion() {
+        val accounts = PairingAccounts(files.root)
+        val a = pair(accounts.selected, "A")
+        accounts.begin()
+        accounts.cancel()
+        val b = accounts.begin()
+        val saved = pair(b, "B")
+        accounts.cancel()
+        val retry = accounts.begin()
+        assertFalse(accounts.register(b, saved.pairingId))
+        assertSame(retry, accounts.adding)
+        assertEquals(a, accounts.selected.store.loadPairing())
+        assertEquals(listOf("A"), PairingAccounts(files.root).available().map { it.label() })
+    }
+
+    private fun saveAvatar(account: PairingAccount, owner: String) = account.directory.resolve("avatar").run {
+        mkdirs()
+        resolve("manifest.json").writeText("""{"owner_key":"$owner","has_still":true}""")
+        resolve("still.bin").apply { writeText("image") }
+    }
+
+    @Test fun eachAccountReadsOnlyItsOwnAvatar() {
+        val accounts = PairingAccounts(files.root)
+        val a = accounts.selected
+        assertFalse(a.avatar().hasAnyMedia)
+        val savedA = pair(a, "A")
+        assertFalse(a.avatar().hasAnyMedia)
+        val b = accounts.begin()
+        val savedB = pair(b, "B")
+        val stillA = saveAvatar(a, savedA.pairingId)
+        val stillB = saveAvatar(b, savedB.pairingId)
+        assertEquals(stillA, a.avatar().stillFile)
+        assertEquals(stillB, b.avatar().stillFile)
+
+        // A cache left by an earlier pairing is neither shown nor deleted here.
+        saveAvatar(b, savedA.pairingId)
+        assertFalse(b.avatar().hasAnyMedia)
+        assertTrue(stillB.isFile)
+    }
+
+    @Test fun otherAccountsStartAfterTheSelectedOne() {
+        val accounts = PairingAccounts(files.root)
+        pair(accounts.selected, "A")
+        assertEquals(emptyList<String>(), accounts.others().map { it.label() })
+        for (name in listOf("B", "C")) {
+            val candidate = accounts.begin()
+            assertTrue(accounts.register(candidate, pair(candidate, name).pairingId))
+        }
+        fun select(name: String) = assertTrue(accounts.select(accounts.available().first { it.label() == name }))
+        assertEquals(listOf("B", "C"), accounts.others().map { it.label() })
+        select("B")
+        assertEquals(listOf("C", "A"), accounts.others().map { it.label() })
+        select("C")
+        assertEquals(listOf("A", "B"), accounts.others().map { it.label() })
+        accounts.available().first { it.label() == "A" }.store.unpair()
+        assertEquals(listOf("B"), accounts.others().map { it.label() })
+    }
+}

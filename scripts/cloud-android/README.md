@@ -31,7 +31,7 @@ docker compose exec android echo-uml run      # このターミナルは開い�
 ```bash
 docker compose exec android echo-uml gradle :app:testDebugUnitTest :app:assembleDebug
 docker compose exec android echo-uml adb install -r -d -g app/build/outputs/apk/debug/app-debug.apk
-docker compose exec android echo-uml adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity
+docker compose exec android echo-uml adb shell am start -W -n dev.hndr.echomuse/.ui.MainActivity
 docker compose exec -T android echo-uml adb exec-out screencap -p > screen.png
 docker compose exec android echo-uml stop
 ```
@@ -86,7 +86,7 @@ uml=scripts/cloud-android/echo-uml
 "$uml" adb shell getprop ro.build.version.sdk  # 30
 "$uml" gradle :app:assembleDebug
 "$uml" adb install -r -g app/build/outputs/apk/debug/app-debug.apk
-"$uml" adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity
+"$uml" adb shell am start -W -n dev.hndr.echomuse/.ui.MainActivity
 "$uml" adb exec-out screencap -p > screen.png
 "$uml" stop
 ```
@@ -118,7 +118,7 @@ bash scripts/cloud-android/setup.sh
 echo-android        # 起動して adb に接続
 ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug
 adb -s 192.168.100.50:5555 install -r -g app/build/outputs/apk/debug/app-debug.apk
-adb -s 192.168.100.50:5555 shell am start -n jp.nuits.echomuse/.ui.MainActivity
+adb -s 192.168.100.50:5555 shell am start -n dev.hndr.echomuse/.ui.MainActivity
 adb -s 192.168.100.50:5555 exec-out screencap -p > screen.png
 echo-android stop   # 停止
 ```

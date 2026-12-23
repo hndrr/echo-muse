@@ -18,7 +18,7 @@ if (-not (Test-Path $adb)) {
 }
 
 Write-Host "Echo Show 5 の Echo Muse へ SDKトークンを送信しています..."
-$out = (& $adb shell "am broadcast -a jp.nuits.echomuse.ACTION_SET_TOKEN -n jp.nuits.echomuse/.service.AdminCommandReceiver --es token '$trimmed'") -join "`n"
+$out = (& $adb shell "am broadcast -a dev.hndr.echomuse.ACTION_SET_TOKEN -n dev.hndr.echomuse/.service.AdminCommandReceiver --es token '$trimmed'") -join "`n"
 Write-Host $out
 if ($out -notmatch 'result=0') {
     throw "SDKトークンの設定に失敗しました: $out"
@@ -26,6 +26,6 @@ if ($out -notmatch 'result=0') {
 
 if ($OpenPairing) {
     Write-Host "BLEペアリング受付（10分間）を開始しています..."
-    $pout = (& $adb shell "am broadcast -a jp.nuits.echomuse.ACTION_START_PAIRING -n jp.nuits.echomuse/.service.AdminCommandReceiver") -join "`n"
+    $pout = (& $adb shell "am broadcast -a dev.hndr.echomuse.ACTION_START_PAIRING -n dev.hndr.echomuse/.service.AdminCommandReceiver") -join "`n"
     Write-Host $pout
 }

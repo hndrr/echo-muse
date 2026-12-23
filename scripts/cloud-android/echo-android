@@ -7,7 +7,7 @@
 W=/opt/echo-android
 D=192.168.100.50:5555
 HOST=192.168.100.1
-APP=jp.nuits.echomuse
+APP=dev.hndr.echomuse
 IMAGE=$W/android.ext4
 INIT=/init
 running() { pgrep -f "^$W/linux " >/dev/null; }

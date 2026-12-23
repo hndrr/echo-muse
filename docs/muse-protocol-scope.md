@@ -39,8 +39,8 @@ Echo Muse はコマンドを実行するたびに Android の許可状態を確�
 1. Muse が `link.invoke` で操作を要求する。許可済みなら実行結果を返す。
 2. 未許可で Echo Muse が前面にあるときは、対象アプリを指定して「システム設定の変更」または「通知へのアクセス」を開く。開けなかった場合やバックグラウンドでは保留せず、理由を返す。
 3. 設定画面を開いた時点で、元の要求と同じ ID の `link.result` を1回返す。`CommandFailure` により `ok: false` とし、`error.code` に `permission_required`、`error.message` に必要な権限と許可して戻るよう案内する依頼を含める。`device.guide` にも操作を繰り返さないよう記載する。Muse が案内を発話するかどうかや発話のタイミングは端末から保証できない。
-4. [CommandPermissions.kt](../app/src/main/java/jp/nuits/echomuse/service/CommandPermissions.kt) が操作名、明るさの指定値、ペアリングの識別子、開始時刻をメモリに1件だけ保持する。保留中の同じコマンドや別の権限要求には `error.code = permission_pending` を返し、先の依頼を上書きしない。
-5. [MainActivity.onResume](../app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt) で保留した操作を一度だけ取り出す。2分以内で、同じペアリングが有効かつ許可済みの場合に実行する。未許可や期限切れなら取り消す。アプリのプロセスが終了した場合も保留した操作は残らない。結果は端末に5秒間表示し、Muse に2回目の結果は送らない。
+4. [CommandPermissions.kt](../app/src/main/java/dev/hndr/echomuse/service/CommandPermissions.kt) が操作名、明るさの指定値、ペアリングの識別子、開始時刻をメモリに1件だけ保持する。保留中の同じコマンドや別の権限要求には `error.code = permission_pending` を返し、先の依頼を上書きしない。
+5. [MainActivity.onResume](../app/src/main/java/dev/hndr/echomuse/ui/MainActivity.kt) で保留した操作を一度だけ取り出す。2分以内で、同じペアリングが有効かつ許可済みの場合に実行する。未許可や期限切れなら取り消す。アプリのプロセスが終了した場合も保留した操作は残らない。結果は端末に5秒間表示し、Muse に2回目の結果は送らない。
 
 ### SDK の調査結果
 

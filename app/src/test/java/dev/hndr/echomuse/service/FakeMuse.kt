@@ -1,0 +1,118 @@
+package dev.hndr.echomuse.service
+
+import jp.nuits.muse.protocol.LinkSession
+import jp.nuits.muse.protocol.NoiseFraming
+import jp.nuits.muse.protocol.NoiseProto
+import jp.nuits.muse.protocol.NoiseXX
+import kotlinx.coroutines.CompletableDeferred
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.Proxy
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** A local stand-in for a Muse VM that speaks the real encrypted link protocol. */
+internal class FakeMuse : Closeable {
+    /** HTTP status and body for a request, or null to never answer it. */
+    @Volatile var answer: (body: String) -> Pair<Int, String>? = { 200 to ENDED }
+    @Volatile var online = true
+
+    /** "path body" of every request, in the order received. */
+    val requests = CopyOnWriteArrayList<String>()
+
+    private val server = MockWebServer()
+    private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+
+    init {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                if (online) MockResponse().withWebSocketUpgrade(Peer()) else MockResponse().setResponseCode(502)
+        }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+    }
+
+    fun session(isCurrentOwner: () -> Boolean) = LinkSession(
+        noiseHost = "127.0.0.1",
+        vmId = VM,
+        vmAuthToken = "token",
+        device = EchoMuseRuntime.buildDeviceDescription("gadget-112233"),
+        registerDevice = false,
+        ownerGuard = isCurrentOwner,
+        httpClient = client,
+        noiseUrlOverride = "ws://127.0.0.1:${server.port}/v1/noise?vm_id=$VM",
+    )
+
+    override fun close() {
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+        server.shutdown()
+    }
+
+    private inner class Peer : WebSocketListener() {
+        private val handshake = NoiseXX.Responder().apply { initialize() }
+        private val decoder = NoiseFraming.Decoder()
+        private var messages = 0
+        private lateinit var sending: NoiseXX.CipherState
+        private lateinit var receiving: NoiseXX.CipherState
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            when (messages++) {
+                0 -> webSocket.send(handshake.readMessage1AndWriteMessage2(bytes.toByteArray()).toByteString())
+                1 -> {
+                    handshake.readMessage3(bytes.toByteArray())
+                    val (send, receive) = handshake.split()
+                    sending = send
+                    receiving = receive
+                }
+                else -> decoder.decode(receiving.decryptWithAd(ByteArray(0), bytes.toByteArray()))
+                    ?.let { reply(webSocket, it) }
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+        }
+
+        private fun reply(webSocket: WebSocket, message: ByteArray) {
+            val frame = fields(fields(message).getValue(2) as ByteArray)
+            val request = fields(frame[2] as? ByteArray ?: return)
+            val body = text(request[4])
+            requests += "${text(request[2])} $body"
+            val (status, json) = answer(body) ?: return
+            val response = NoiseProto.int32Field(1, status) +
+                NoiseProto.bytesField(3, json.toByteArray()) + NoiseProto.boolField(4, true)
+            val reply = NoiseProto.int64Field(1, frame.getValue(1) as Long) + NoiseProto.delimitedField(3, response)
+            for (part in NoiseFraming.encodeNoiseFrames(NoiseProto.bytesField(1, reply))) {
+                webSocket.send(sending.encryptWithAd(ByteArray(0), part).toByteString())
+            }
+        }
+
+        private fun text(field: Any?) = String(field as? ByteArray ?: ByteArray(0))
+
+        private fun fields(message: ByteArray): Map<Int, Any> = buildMap {
+            var offset = 0
+            while (offset < message.size) {
+                val (number, type, start) = NoiseProto.readKey(message, offset)
+                offset = when (type) {
+                    NoiseProto.WIRE_VARINT -> NoiseProto.readVarint(message, start).let { put(number, it.first); it.second }
+                    NoiseProto.WIRE_DELIMITED -> NoiseProto.readDelimited(message, start).let { put(number, it.first); it.second }
+                    else -> NoiseProto.skipField(message, start, type)
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val VM = "vm-1"
+        const val ENDED = """{"ok":true,"result":{"ok":true}}"""
+    }
+}

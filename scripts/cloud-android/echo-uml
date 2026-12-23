@@ -325,6 +325,7 @@ run() {
 smoke() {
   [[ $# == 0 ]] || { echo "使い方: echo-uml smoke [redroid|lineage]" >&2; exit 2; }
   local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt built=0
+  local main="$APP/.ui.MainActivity"
   [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
   tools
   # 端末の準備と起動を待つ間にビルドする
@@ -341,13 +342,13 @@ smoke() {
   [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
   timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
   # 遅いマシンでは am start -W が先に時間切れになるので、結果は前面の画面と描画で確かめる。
-  started=$(timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n jp.nuits.echomuse/.ui.MainActivity)
+  started=$(timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n "$main")
   echo "$started"
   grep -qE 'Status: (ok|timeout)' <<<"$started" ||
     { echo "MainActivity を起動できませんでした" >&2; exit 1; }
   for attempt in {1..30}; do
     # 起動直後は、前面にあっても最初のフレームがまだ空のことがある。
-    if device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' &&
+    if device shell dumpsys activity activities | grep -F 'ResumedActivity:' | grep -F " $main " &&
       device exec-out screencap -p > "$W/tmp/smoke.png" &&
       java -Djava.awt.headless=true "$HERE/CheckScreen.java" "$W/tmp/smoke.png"; then
       break
