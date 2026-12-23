@@ -975,6 +975,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAccounts() = with(accountOverlay) {
+        standbyPrimaryCard.cancelSwipe()
         removeAllViews()
         walk.stop()
         standbyContainer.visibility = View.GONE
@@ -1072,7 +1073,10 @@ class MainActivity : Activity() {
             val name = account.label()
             val avatar = AccountAvatar(this, 116).apply {
                 show(account, uiScope)
-                setOnClickListener { EchoMuseRuntime.switchAccount(account) }
+                setOnClickListener {
+                    standbyPrimaryCard.cancelSwipe() // The last choice wins.
+                    EchoMuseRuntime.switchAccount(account)
+                }
             }
             standbyAccounts.place(avatar, 332, y, 116, 116)
             val mark = ImageView(this).apply { setPadding(6, 6, 6, 6) }
@@ -1373,6 +1377,7 @@ class MainActivity : Activity() {
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) "通常の明るさ" else "夜間モード"
         }
         val onTap = View.OnClickListener {
+            standbyPrimaryCard.cancelSwipe()
             when (st.errorSeverity) {
                 ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
                 ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
