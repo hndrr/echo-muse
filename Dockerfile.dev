@@ -1,0 +1,44 @@
+# Echo Muse の開発環境。ビルド済みの UML カーネルと JDK を入れ、Android SDK と端末イメージは
+# 再配布できないため含めない（初回に scripts/cloud-android/echo-uml が配布元から取得する）。
+# 使い方は scripts/cloud-android/README.md を参照。
+# glibc は新しい版でも動くので、対応環境のうち古い Ubuntu 24.04 でビルドする
+FROM ubuntu:24.04 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bc bison ca-certificates flex gcc git libc6-dev libelf-dev libslirp-dev make \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY scripts/cloud-android/kernel.patch scripts/cloud-android/kernel.config scripts/cloud-android/uml-slirp.c scripts/cloud-android/lineage-init.c ./
+# Linux 6.19.14。タグではなくコミットを指定して内容を固定する
+ARG LINUX_COMMIT=b9dbb4576bc8c69e87b4ca4caa2fb1c0db47d722
+RUN set -eu; mkdir -p /out/source; \
+    sha256sum kernel.patch kernel.config uml-slirp.c lineage-init.c > /out/source.sha256; \
+    gcc -Wall -O2 uml-slirp.c -lslirp -o /out/uml-slirp; \
+    gcc -Wall -O2 -static lineage-init.c -o /out/preinit; \
+    git init -q linux; cd linux; \
+    git fetch -q --depth 1 https://github.com/gregkh/linux "$LINUX_COMMIT"; \
+    git checkout -q FETCH_HEAD; \
+    git apply ../kernel.patch; \
+    cp ../kernel.config .config; \
+    make -s ARCH=um olddefconfig; \
+    make -s ARCH=um -j"$(nproc)" linux; \
+    strip -o /out/linux linux; \
+    cp COPYING LICENSES/preferred/GPL-2.0 LICENSES/exceptions/Linux-syscall-note ../kernel.patch ../kernel.config ../uml-slirp.c /out/source/; \
+    printf 'linux: https://github.com/gregkh/linux commit %s + kernel.patch, configured with kernel.config (GPL-2.0)\n' \
+      "$LINUX_COMMIT" > /out/source/README; \
+    cd ..; rm -rf linux
+
+FROM ubuntu:24.04
+LABEL org.opencontainers.image.source=https://github.com/hndrr/echo-muse \
+      org.opencontainers.image.description="Echo Muse development environment (without the Android SDK and device image)"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl e2fsprogs git libslirp0 openjdk-21-jdk-headless openssl procps python3 unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    # 既定は UID 1000 の ubuntu ユーザー。どの UID で動かしても書き込めるようにする
+    && install -d -m 1777 /var/lib/echo-uml
+COPY --from=build /out /opt/echo-uml
+ENV ECHO_UML_PREBUILT=/opt/echo-uml ECHO_UML_HOME=/var/lib/echo-uml LANG=C.UTF-8 \
+    PATH=/workspace/scripts/cloud-android:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER ubuntu
+WORKDIR /workspace
+VOLUME /var/lib/echo-uml
+CMD ["sleep", "infinity"]

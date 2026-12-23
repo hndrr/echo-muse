@@ -140,8 +140,13 @@ def image_attributes(metadata):
             if re.search(r'[\s"]', relative):
                 raise SystemExit(f"unsupported image path: {relative}")
             member = metadata.get(relative)
-            mode = member.mode if member else 0o644
-            kind = 0o040000 if name in dirs else 0o100000
+            if os.path.islink(f"{ROOT}/{relative}"):
+                kind, default = 0o120000, 0o777
+            elif name in dirs:
+                kind, default = 0o040000, 0o755
+            else:
+                kind, default = 0o100000, 0o644
+            mode = member.mode if member else default
             yield f"sif /{relative} uid {member.uid if member else 0}"
             yield f"sif /{relative} gid {member.gid if member else 0}"
             yield f"sif /{relative} mode 0{kind | mode:o}"

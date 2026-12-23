@@ -6,9 +6,11 @@
 import glob
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rootfs
@@ -17,6 +19,7 @@ WORK = sys.argv[1]
 ROOT = f"{WORK}/lineage"
 PARTS = f"{WORK}/lineage-parts"
 REDROID = f"{PARTS}/redroid"
+PREBUILT = os.environ.get("ECHO_UML_PREBUILT")
 BASE = "https://downloads.sourceforge.net/project/waydroid/images"
 # ハッシュは https://github.com/waydroid/OTA の一覧にある値
 IMAGES = {
@@ -36,6 +39,9 @@ HEALTH_MANIFEST = """<manifest version="1.0" type="device">
 </manifest>
 """
 
+# root でない場合に、ext4 内で復元する所有者と権限
+attributes = {}
+
 
 def run(*command):
     subprocess.run(command, check=True)
@@ -50,8 +56,55 @@ def fetch(name):
     os.remove(archive)
 
 
+def image_entries(image):
+    """マウントせずに、イメージ内の全パスの所有者と権限を読み取る。"""
+    entries, pending = {}, [""]
+    while pending:
+        output = subprocess.run(
+            ["debugfs", "-f", "-", image], input="".join(f'ls -p "/{path}"\n' for path in pending),
+            stdout=subprocess.PIPE, text=True, check=True).stdout
+        directory, pending = None, []
+        for line in output.splitlines():
+            if line.startswith("debugfs: ls -p "):
+                directory = line.split('"')[1].lstrip("/")
+            elif line.startswith("/"):
+                _, inode, mode, uid, gid, name, *_ = line.split("/")
+                if inode == "0" or name in (".", ".."):
+                    continue
+                path = os.path.join(directory, name)
+                mode = int(mode, 8)
+                entries[path] = SimpleNamespace(mode=stat.S_IMODE(mode), uid=int(uid), gid=int(gid))
+                if stat.S_ISDIR(mode):
+                    pending.append(path)
+    return entries
+
+
+def dump_from_image(name, *paths):
+    """root でない場合のコピー。Android の属性は attributes に残し、ext4 内で復元する。"""
+    image = f"{PARTS}/{name}.img"
+    entries = image_entries(image)
+    for source, target in paths:
+        if source == ".":
+            os.makedirs(target)
+            run("debugfs", "-R", f"rdump / {target}", image)
+            copied = {path: f"{target}/{path}" for path in entries}
+        else:
+            target += os.path.basename(source)
+            run("debugfs", "-R", f"dump /{source} {target}", image)
+            copied = {source: target}
+        for path, copy in copied.items():
+            if not os.path.lexists(copy):
+                raise SystemExit(f"could not copy {path} from {image}")
+            if not os.path.islink(copy):
+                os.chmod(copy, 0o700 if os.path.isdir(copy) else 0o600)
+            attributes[os.path.relpath(copy, ROOT)] = entries[path]
+    os.remove(image)
+
+
 def copy_from_image(name, *paths):
-    """イメージを読み取り専用でマウントし、(元, 先) の組をコピーする。"""
+    """イメージを読み取り専用で開き、(元, 先) の組をコピーする。"""
+    if os.geteuid() != 0:
+        return dump_from_image(name, *paths)
     mount = f"{PARTS}/{name}"
     os.makedirs(mount)
     run("mount", "-o", "ro,loop", f"{PARTS}/{name}.img", mount)
@@ -63,7 +116,7 @@ def copy_from_image(name, *paths):
     os.remove(f"{PARTS}/{name}.img")
 
 
-def take_from_redroid(links):
+def take_from_redroid(links, metadata):
     """/vendor、VNDK、ARM 変換、su を redroid から移す。"""
     paths = ["vendor", VNDK, "system/xbin/su", "system/lib64/arm64", "system/bin/arm64", "system/etc/binfmt_misc",
              "system/etc/init/ndk_translation.rc", "system/etc/ld.config.arm64.txt"]
@@ -81,6 +134,9 @@ def take_from_redroid(links):
             if os.path.lexists(f"{ROOT}/{path}"):
                 os.remove(f"{ROOT}/{path}")
             taken.append(link)
+    for path, member in metadata.items():
+        if any(path == parent or path.startswith(f"{parent}/") for parent in paths):
+            attributes[path] = member
     return taken
 
 
@@ -116,8 +172,13 @@ def adapt():
         (r"^\s+mount fusectl none /sys/fs/fuse/connections\n",
          "    exec -- /vendor/bin/binder_alloc /dev/binderfs/binder-control binder hwbinder vndbinder\n"),
     )
-    run("gcc", "-static", "-O2", "-Wall", "-o", f"{ROOT}/preinit",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "lineage-init.c"))
+    if PREBUILT:
+        shutil.copy(f"{PREBUILT}/preinit", f"{ROOT}/preinit")
+    else:
+        run("gcc", "-static", "-O2", "-Wall", "-o", f"{ROOT}/preinit",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "lineage-init.c"))
+    if attributes:
+        attributes["preinit"] = SimpleNamespace(mode=0o755, uid=0, gid=0)
     os.makedirs(f"{ROOT}/metadata", exist_ok=True)
 
 
@@ -134,7 +195,7 @@ os.makedirs(PARTS)
 rootfs.ROOT = REDROID
 with ThreadPoolExecutor() as pool:
     downloads = [pool.submit(fetch, name) for name in IMAGES]
-    symlinks, attributes = pool.submit(rootfs.unpack).result()
+    symlinks, metadata = pool.submit(rootfs.unpack).result()
     for download in downloads:
         download.result()
 
@@ -143,7 +204,7 @@ os.rmdir(f"{ROOT}/lost+found")
 check_links()
 rootfs.ROOT = ROOT
 rootfs.IMAGE = f"{WORK}/lineage.ext4"
-symlinks = take_from_redroid(symlinks)
+symlinks = take_from_redroid(symlinks, metadata)
 adapt()
 rootfs.make_64bit_only()
 rootfs.replace_audio_hal()
