@@ -28,7 +28,20 @@ uml=scripts/cloud-android/echo-uml
 
 - 作業先は `~/.local/share/echo-uml` です。変更する場合は両方のシェルで `ECHO_UML_HOME` に専用の短い絶対パスを指定します。設定や端末データを分けたい場合も別の空ディレクトリを使ってください。
 - `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log` を確認してください。
-- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。ゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
+- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。既定ではゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
+
+### ゲストから HTTPS に接続する
+
+起動時に `--proxy` を指定すると、Android のシステムプロキシに対応したアプリから VM の標準プロキシ経由で HTTP/HTTPS を利用できます。既に起動中なら先に `scripts/cloud-android/echo-uml stop` で停止してください。
+
+```bash
+scripts/cloud-android/echo-uml run --proxy
+```
+
+- VM の `HTTPS_PROXY` または `https_proxy` に認証不要の `http://` プロキシが必要です。設定がない場合は起動を中止します。直接接続への切り替えはありません。
+- ゲストの `127.0.0.1:3128` を `adb reverse` と専用 Unix ソケットで中継します。ゲストのアプリは VM のプロキシで許可された宛先に接続できます。独自の通信経路を使うアプリ、UDP、任意の TCP 接続は対象外です。
+- Codex Cloud の公開 CA（`/usr/local/share/ca-certificates/environment-proxy-ca.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
+- `起動完了` の後にアプリを起動します。別シェルで `scripts/cloud-android/echo-uml adb shell settings get global http_proxy` が `127.0.0.1:3128` を返すことを確認できます。`stop` で設定を解除し、CA は電源断で消えます。中継のエラーは作業先の `proxy.log` に記録されます。
 
 ## root と TAP を使える環境での使い方
 
