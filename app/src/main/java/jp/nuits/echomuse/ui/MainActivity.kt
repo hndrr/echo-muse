@@ -276,6 +276,7 @@ class MainActivity : Activity() {
 
     private lateinit var callHeaderText: TextView
     private lateinit var callLiveVideoView: TextureView
+    private lateinit var callLiveVideoCover: View
     private lateinit var callAvatarImage: ImageView
     private lateinit var stageVisualizer: StageVisualizerView
     private lateinit var captionScrollView: ScrollView
@@ -736,6 +737,8 @@ class MainActivity : Activity() {
         val videoBackdrop = View(context).apply { setBackgroundColor(Color.WHITE) }
         callBodyFrame.addView(videoBackdrop, MATCH_PARENT, MATCH_PARENT)
         callBodyFrame.place(callLiveVideoView, 35, 35, 350, 350)
+        callLiveVideoCover = View(context).apply { setBackgroundColor(Color.WHITE) }
+        callBodyFrame.addView(callLiveVideoCover, MATCH_PARENT, MATCH_PARENT)
         callAvatarImage = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.WHITE)
@@ -1112,13 +1115,11 @@ class MainActivity : Activity() {
             CallPhase.SPEAKING -> "${st.museName} が話しています"
             CallPhase.IDLE -> ""
         }
-        // Keep the surface attached while waiting for the first live frame.
+        // TextureView creates its surface only when drawn, and INVISIBLE views are never drawn. Keep it
+        // VISIBLE for the whole video call, and hide it (and any stale frame) behind the cover until live.
         val live = st.videoCallEnabled && st.liveVideoActive
-        callLiveVideoView.visibility = when {
-            live -> View.VISIBLE
-            st.videoCallEnabled -> View.INVISIBLE
-            else -> View.GONE
-        }
+        callLiveVideoView.visibility = if (st.videoCallEnabled) View.VISIBLE else View.GONE
+        callLiveVideoCover.visibility = if (live) View.GONE else View.VISIBLE
         if (live && st.liveVideoWidth > 0 && st.liveVideoHeight > 0 &&
             (st.liveVideoWidth != lastLiveVideoW || st.liveVideoHeight != lastLiveVideoH)) {
             lastLiveVideoW = st.liveVideoWidth
