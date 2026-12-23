@@ -1039,7 +1039,7 @@ class MainActivity : Activity() {
             }
         }
         val tapArea = row("タップで話す範囲", 144)
-        tapAreaButtons = listOf("ボタンのみ", "キャラクターも").mapIndexed { index, name ->
+        tapAreaButtons = listOf("ボタンのみ", "ボタン＋キャラ").mapIndexed { index, name ->
             tapArea.option(name) {
                 talkButtonOnly = index == 0
                 getPreferences(MODE_PRIVATE).edit().putBoolean("talkButtonOnly", talkButtonOnly).apply()
