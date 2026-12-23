@@ -23,7 +23,7 @@ class GatewayTest(unittest.TestCase):
                         "-keyout", f"{self.work}/forecast.key", "-out", f"{self.work}/forecast.crt"],
                        check=True, capture_output=True)
         self.proxy = self.serve(b"proxy")
-        self.target = self.serve(b"")
+        self.target = self.serve(b"target")
 
     def serve(self, greeting):
         server = socket.create_server(("127.0.0.1", 0))
@@ -56,17 +56,20 @@ class GatewayTest(unittest.TestCase):
             client.settimeout(5)
             client.connect(f"{self.work}/sock")
             client.sendall(f"CONNECT {self.target} HTTP/1.1\r\n\r\n".encode())
-            return "proxy" if client.recv(100) == b"proxy" else "direct"
+            answer = b""
+            while data := client.recv(100):
+                answer += data
+            return answer
 
     def test_empty_lowercase_variable_does_not_hide_the_proxy(self):
-        self.assertEqual("proxy", self.route("--direct", HTTPS_PROXY=f"http://{self.proxy}", https_proxy=""))
+        self.assertEqual(b"proxy", self.route("--direct", HTTPS_PROXY=f"http://{self.proxy}", https_proxy=""))
 
     def test_lowercase_variable_alone_is_used(self):
-        self.assertEqual("proxy", self.route("--direct", https_proxy=f"http://{self.proxy}"))
+        self.assertEqual(b"proxy", self.route("--direct", https_proxy=f"http://{self.proxy}"))
 
     def test_direct_connection_needs_the_option(self):
         self.assertFalse(self.start())
-        self.assertEqual("direct", self.route("--direct"))
+        self.assertEqual(b"HTTP/1.1 200 Connection established\r\n\r\ntarget", self.route("--direct"))
 
     def test_invalid_proxy_stops_the_gateway(self):
         for url in ("proxy.example:8080", "http://", "http://h:99999", "http://h:0", "socks5://h:1", "http://[bad"):
