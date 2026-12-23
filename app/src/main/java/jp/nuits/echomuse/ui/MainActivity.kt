@@ -264,6 +264,7 @@ class MainActivity : Activity() {
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var alarmPanel: AlarmPanel
     private lateinit var weatherPanel: WeatherPanel
+    private lateinit var calendarPanel: CalendarPanel
     private lateinit var alarmButton: TextView
     private lateinit var accountOverlay: FrameLayout
     private lateinit var accountName: TextView
@@ -331,8 +332,9 @@ class MainActivity : Activity() {
 
     companion object {
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
-        private val DATE_FMT = DateTimeFormatter.ofPattern("M月d日　EEEE", Locale.JAPANESE)
+        private val DATE_FMT = DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)
         private const val REQ_PERMISSIONS = 2001
+        private const val REQ_CALENDAR = 2002
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -354,7 +356,10 @@ class MainActivity : Activity() {
         }
         uiScope.launch {
             DeviceAlarms.get(this@MainActivity).alarms.collect { alarms ->
-                if (weatherPanel.isShown && alarms.any { it.ringingSince != null }) weatherPanel.close()
+                if (alarms.any { it.ringingSince != null }) {
+                    if (weatherPanel.isShown) weatherPanel.close()
+                    if (calendarPanel.isShown) calendarPanel.close()
+                }
                 alarmPanel.update(alarms)
                 val next = alarms.mapNotNull { it.scheduledAt }.minOrNull()
                 alarmButton.icon(R.drawable.ic_alarm, 26, if (next == null) Color.WHITE else mint)
@@ -371,9 +376,10 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
+                if (resumed) calendarPanel.checkDay()
                 if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
-                    !accountOverlay.isShown && !alarmPanel.isShown && !weatherPanel.isShown,
+                    !accountOverlay.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
             }
@@ -409,6 +415,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         renderState(EchoMuseRuntime.state.value)
+        calendarPanel.refresh()
         applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
         val permissions = EchoMuseRuntime.commandPermissions
@@ -479,6 +486,10 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (alarmPanel.back()) return
+        if (calendarPanel.isShown) {
+            calendarPanel.close()
+            return
+        }
         if (weatherPanel.back(uiScope)) return
         if (accountOverlay.isShown) {
             if (switchingTo.isNotEmpty()) EchoMuseRuntime.cancelSwitch()
@@ -560,8 +571,29 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestCalendarAccess() {
+        val permission = Manifest.permission.READ_CALENDAR
+        if (getPreferences(MODE_PRIVATE).getBoolean("calendarDenied", false) &&
+            !shouldShowRequestPermissionRationale(permission)) {
+            val settings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            try {
+                startActivity(settings)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Some system images have no app settings screen.
+            }
+        }
+        requestPermissions(arrayOf(permission), REQ_CALENDAR)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALENDAR) {
+            val denied = grantResults.firstOrNull() == PackageManager.PERMISSION_DENIED
+            getPreferences(MODE_PRIVATE).edit().putBoolean("calendarDenied", denied).apply()
+            calendarPanel.refresh()
+            return
+        }
         EchoMuseRuntime.refreshPermissions()
     }
 
@@ -571,6 +603,7 @@ class MainActivity : Activity() {
         }
 
         weatherPanel = WeatherPanel(this)
+        calendarPanel = CalendarPanel(this)
         standbyContainer = buildStandbyLayout()
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
@@ -594,6 +627,7 @@ class MainActivity : Activity() {
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(weatherPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(calendarPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -695,7 +729,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
             place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 24).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+            dateTextView = label("", 23).apply {
+                background = roundedBg(0x550B142C, 29f, 0x30FFFFFF, 1)
+                icon(R.drawable.ic_calendar, 25, mint)
+                setPadding(15, 0, 6, 0)
+                isSingleLine = true
+                setOnClickListener { calendarPanel.open(uiScope, ::requestCalendarAccess) }
+            }
             place(dateTextView, 9, 151, 222, 58)
             place(weatherPanel.summary, 238, 151, 202, 58)
             weatherPanel.summary.setOnClickListener { weatherPanel.open(uiScope) }
@@ -1077,6 +1117,7 @@ class MainActivity : Activity() {
         }
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
+            dateTextView.contentDescription = "$dateText、カレンダーを開く"
         }
     }
 
@@ -1096,6 +1137,7 @@ class MainActivity : Activity() {
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
         if (stage != ScreenStage.STANDBY && weatherPanel.isShown) weatherPanel.close()
+        if (stage != ScreenStage.STANDBY && calendarPanel.isShown) calendarPanel.close()
         if (switchingTo != st.switchingTo) {
             switchingTo = st.switchingTo
             if (switchingTo.isNotEmpty()) showAccounts() else accountOverlay.visibility = View.GONE
