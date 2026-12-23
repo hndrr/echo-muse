@@ -2,6 +2,7 @@ package jp.nuits.echomuse.ui
 
 import android.Manifest
 import jp.nuits.echomuse.R
+import jp.nuits.echomuse.alarm.DeviceAlarms
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
@@ -33,6 +34,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -260,6 +262,13 @@ class MainActivity : Activity() {
     private lateinit var callContainer: FrameLayout
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
+    private lateinit var alarmPanel: AlarmPanel
+    private lateinit var alarmButton: TextView
+    private lateinit var accountOverlay: FrameLayout
+    private lateinit var accountName: TextView
+    private lateinit var setupAccounts: TextView
+    private var switchingTo = ""
+    private var accountMessage = ""
 
     // Standby views
     private lateinit var micState: TextView
@@ -342,10 +351,26 @@ class MainActivity : Activity() {
                 renderState(st)
             }
         }
+        uiScope.launch {
+            DeviceAlarms.get(this@MainActivity).alarms.collect { alarms ->
+                alarmPanel.update(alarms)
+                val next = alarms.mapNotNull { it.scheduledAt }.minOrNull()
+                alarmButton.icon(R.drawable.ic_alarm, 26, if (next == null) Color.WHITE else mint)
+                alarmButton.contentDescription = if (next == null) "アラーム" else {
+                    val at = java.time.Instant.ofEpochMilli(next).atZone(java.time.ZoneId.systemDefault())
+                    "アラーム　次回 " + TIME_FMT.format(at)
+                }
+            }
+        }
+        uiScope.launch {
+            EchoMuseRuntime.alarmPreview.collect { alarmPanel.previewRinging() }
+        }
+        if (intent.action == DeviceAlarms.SHOW_ALARMS) alarmPanel.showList()
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
+                walk.tick(standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
+                    !accountOverlay.isShown && !alarmPanel.isShown,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
             }
@@ -354,6 +379,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        if (intent?.action == DeviceAlarms.SHOW_ALARMS) alarmPanel.showList()
         ensureScreenUnlockedAndAwake()
         applyImmersiveFullscreen()
     }
@@ -363,6 +389,16 @@ class MainActivity : Activity() {
         setTurnScreenOn(true)
         getSystemService(KeyguardManager::class.java)?.requestDismissKeyguard(this, null)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        DeviceAlarms.get(this).setScreenVisible(true)
+    }
+
+    override fun onStop() {
+        DeviceAlarms.get(this).setScreenVisible(false)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -438,6 +474,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (alarmPanel.back()) return
+        if (accountOverlay.isShown) {
+            if (switchingTo.isNotEmpty()) EchoMuseRuntime.cancelSwitch()
+            closeAccounts()
+            return
+        }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
             settingsOverlay.visibility = View.GONE
             return
@@ -463,7 +505,13 @@ class MainActivity : Activity() {
         super.onBackPressed()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::alarmPanel.isInitialized && alarmPanel.handleKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onPause() {
+        alarmPanel.stopPreview()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
         super.onPause()
@@ -492,6 +540,7 @@ class MainActivity : Activity() {
         val required = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(Manifest.permission.BLUETOOTH_ADVERTISE)
                 add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -521,6 +570,11 @@ class MainActivity : Activity() {
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
         settingsOverlay = buildSettingsOverlay()
+        accountOverlay = FrameLayout(this).apply {
+            setBackgroundColor(0xFF11172E.toInt())
+            isClickable = true
+            visibility = View.GONE
+        }
 
         perimeterView = PerimeterFrameView(this)
         dimScrimView = View(this).apply {
@@ -534,23 +588,14 @@ class MainActivity : Activity() {
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        alarmPanel = AlarmPanel(this)
+        rootFrame.addView(alarmPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         setContentView(rootFrame)
         updateClockText()
-    }
-
-    private val mint = 0xFF9AF4E3.toInt()
-    private val ink = 0xFF072E36.toInt()
-
-    private fun label(value: String, size: Int, bold: Boolean = false) = TextView(this).apply {
-        text = value
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, size.toFloat())
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        includeFontPadding = false
-        if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
     private fun TextView.icon(id: Int, size: Int, color: Int = Color.WHITE) {
@@ -559,11 +604,6 @@ class MainActivity : Activity() {
         image.setBounds(0, 0, size, size)
         compoundDrawablePadding = 10
         setCompoundDrawables(image, null, null, null)
-    }
-
-    // Pixel coordinates match the fixed 960 x 480 Echo Show panel.
-    private fun FrameLayout.place(view: View, x: Int, y: Int, w: Int, h: Int) {
-        addView(view, FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y })
     }
 
     private fun roundButton(id: Int, description: String, action: () -> Unit) = label("", 1).apply {
@@ -618,11 +658,21 @@ class MainActivity : Activity() {
         addView(panel, MATCH_PARENT, MATCH_PARENT)
         val brand = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label("Echo Muse", 24, true).apply { icon(R.drawable.ic_wave, 34, mint) })
+            accountName = label("Echo Muse", 22, true).apply {
+                icon(R.drawable.ic_wave, 32, mint)
+                maxWidth = 150
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                contentDescription = "アカウントを切り替える"
+                setOnClickListener { showAccounts() }
+            }
+            addView(accountName, WRAP_CONTENT, MATCH_PARENT)
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 310, 54)
+        panel.place(brand, 40, 28, 241, 54)
+        alarmButton = roundButton(R.drawable.ic_alarm, "アラーム") { alarmPanel.showList() }
+        panel.place(alarmButton, 288, 28, 54, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, "夜間モード") { EchoMuseRuntime.toggleNightDim() }
         panel.place(standbyNightBtn, 356, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, "設定") {
@@ -679,7 +729,7 @@ class MainActivity : Activity() {
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
         panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -806,7 +856,9 @@ class MainActivity : Activity() {
     private fun buildSetupLayout() = FrameLayout(this).apply {
         visibility = View.GONE
         setupStepHeader = label("", 30, true).apply { gravity = Gravity.CENTER_VERTICAL }
-        place(setupStepHeader, 40, 28, 750, 54)
+        place(setupStepHeader, 40, 28, 570, 54)
+        setupAccounts = menuButton("アカウント切替") { showAccounts() }
+        place(setupAccounts, 650, 28, 190, 54)
         setupCloseBtn = roundButton(R.drawable.ic_close, "待機へ戻る") { EchoMuseRuntime.openSetupStep(null) }
         place(setupCloseBtn, 866, 28, 54, 54)
         setupTitle = label("", 26, true)
@@ -834,12 +886,71 @@ class MainActivity : Activity() {
         place(actions, 40, 380, 880, 60)
     }
 
+    private fun menuButton(title: String, action: () -> Unit) = label(title, 20, true).apply {
+        setTextColor(mint)
+        background = roundedBg(0x149AF4E3, 27f, 0x409AF4E3, 1)
+        setOnClickListener { action() }
+    }
+
+    private fun closeAccounts() {
+        accountOverlay.visibility = View.GONE
+        renderState(EchoMuseRuntime.state.value)
+    }
+
+    private fun showAccounts() = with(accountOverlay) {
+        removeAllViews()
+        walk.stop()
+        standbyContainer.visibility = View.GONE
+        visibility = View.VISIBLE
+        val current = EchoMuseRuntime.state.value
+        if (current.switchingTo.isNotEmpty()) {
+            place(label(current.switchingTo + " に接続中…", 28, true), 48, 145, 864, 70)
+            place(menuButton("キャンセル") { EchoMuseRuntime.cancelSwitch() }, 350, 258, 260, 64)
+            return@with
+        }
+        place(label("アカウント", 30, true), 40, 28, 160, 54)
+        place(roundButton(R.drawable.ic_close, "閉じる", ::closeAccounts), 866, 28, 54, 54)
+        if (current.isPaired) {
+            place(menuButton("＋ アカウントを追加") {
+                settingsOverlay.visibility = View.GONE
+                EchoMuseRuntime.addAccount()
+                closeAccounts()
+            }, 580, 28, 260, 54)
+        }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        for (account in EchoMuseRuntime.availableAccounts()) {
+            val active = account.store.loadPairing()?.pairingId == current.pairedOwnerKey
+            val row = FrameLayout(context).apply {
+                background = roundedBg(if (active) 0x199AF4E3 else 0x0FFFFFFF, 24f)
+                val name = account.label()
+                place(label(if (name == account.identity.bleName) "Muse" else name, 25, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, 28, 0, 468, 88)
+                place(label(account.identity.bleName, 17).apply { setTextColor(0xFFB4C1DF.toInt()) }, 502, 0, 204, 88)
+                place(label(if (active) "選択中" else "切り替える", 21, true).apply {
+                    setTextColor(mint)
+                }, 706, 0, 158, 88)
+                setOnClickListener {
+                    settingsOverlay.visibility = View.GONE
+                    if (!active) EchoMuseRuntime.switchAccount(account)
+                    if (EchoMuseRuntime.state.value.switchingTo.isEmpty()) closeAccounts()
+                }
+            }
+            list.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, 88).apply { bottomMargin = 12 })
+        }
+        place(ScrollView(context).apply { addView(list) }, 40, 106, 880, 348)
+    }
+
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
         val overlay = this
         setBackgroundColor(0xFF11172E.toInt())
         visibility = View.GONE
         isClickable = true
         place(label("設定", 30, true), 40, 28, 62, 54)
+        place(menuButton("アラーム") { alarmPanel.showList() }, 500, 26, 156, 50)
+        place(menuButton("アカウント") { showAccounts() }, 674, 26, 168, 50)
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
         fun row(title: String, y: Int): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -971,10 +1082,20 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
+        if (switchingTo != st.switchingTo) {
+            switchingTo = st.switchingTo
+            if (switchingTo.isNotEmpty()) showAccounts() else accountOverlay.visibility = View.GONE
+        }
+        if (accountMessage != st.accountMessage) {
+            accountMessage = st.accountMessage
+            if (accountMessage.isNotBlank()) showCommandResult(accountMessage)
+        }
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
             applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
+                alarmPanel.onCallStarted()
+                accountOverlay.visibility = View.GONE
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
                 settingsOverlay.visibility = View.GONE
                 userScrolledUp = false
@@ -1008,7 +1129,7 @@ class MainActivity : Activity() {
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
-        standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
+        standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended && !accountOverlay.isShown) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
 
@@ -1026,6 +1147,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderStandby(st: EchoMuseUiState) {
+        accountName.text = st.museName
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
@@ -1151,6 +1273,8 @@ class MainActivity : Activity() {
 
     private fun renderSetup(st: EchoMuseUiState) {
         val step = st.effectiveSetupStep
+        setupAccounts.visibility = if (!st.isPaired && !st.pairingWindowOpen &&
+            EchoMuseRuntime.availableAccounts().isNotEmpty()) View.VISIBLE else View.GONE
         setupCloseBtn.visibility = if (st.hasSdkToken && st.isPaired) View.VISIBLE else View.GONE
 
         setupPrimaryBtn.background = roundedBg(if (step == 2 && st.pairingWindowOpen) 0xFFF59E0B.toInt() else mint, 30f)
@@ -1179,7 +1303,7 @@ class MainActivity : Activity() {
                 setupHelp.text = "USBで接続し、リポジトリ直下で次のコマンドを実行します。\npwsh scripts/set-sdk-token.ps1 mgst_..."
             }
             2 -> {
-                setupStepHeader.text = "Bluetooth ペアリング"
+                setupStepHeader.text = if (st.addingAccount) "アカウントを追加" else "Bluetooth ペアリング"
                 setupTitle.text = "${st.bleName}"
                 if (st.pairingWindowOpen) {
                     val mm = st.pairingRemainingSec / 60
@@ -1346,18 +1470,6 @@ class MainActivity : Activity() {
         override fun getOutline(view: View, outline: Outline) {
             outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
         }
-    }
-
-    private fun roundedBg(
-        fillColor: Int,
-        radiusPx: Float,
-        strokeColor: Int = 0,
-        strokeWidthPx: Int = 0,
-    ): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = radiusPx
-        setColor(fillColor)
-        if (strokeWidthPx > 0) setStroke(strokeWidthPx, strokeColor)
     }
 
     private fun dp(v: Int): Int =
