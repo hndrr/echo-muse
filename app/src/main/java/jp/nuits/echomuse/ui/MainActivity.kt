@@ -1168,6 +1168,7 @@ class MainActivity : Activity() {
         }
         if (micState.tag != muted) {
             micState.tag = muted
+            accountName.maxWidth = if (muted) 112 else 150
             micState.text = if (muted) "マイクOFF" else ""
             micState.contentDescription = if (muted) "マイクOFF" else "マイクON"
             micState.setTextColor(0xFFFF949A.toInt())
