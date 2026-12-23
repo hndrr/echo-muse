@@ -545,7 +545,9 @@ h3{font-size:clamp(20px,1.75vw,25px);letter-spacing:-.03em;line-height:1.45;marg
 .devices tbody th{font-size:17px}
 .devices small{display:block;color:var(--muted);font-size:13px;font-weight:400;margin-top:2px}
 .devices td:last-child{color:var(--muted)}
-.verified{display:inline-flex;align-items:center;gap:6px;background:#dcece1;color:#106251;font-size:14px;font-weight:650;padding:4px 12px;border-radius:24px}
+.verified,.reported{display:inline-flex;align-items:center;gap:6px;font-size:14px;padding:4px 12px;border-radius:24px}
+.verified{background:var(--accent);color:white;font-weight:700}
+.reported{background:var(--pale);color:var(--accent);font-weight:500}
 .verified .icon{width:16px}
 .devices .requirement{font-size:14px;margin:16px 0 38px}
 .sources h2{font-size:18px}
@@ -571,7 +573,7 @@ h3{font-size:clamp(20px,1.75vw,25px);letter-spacing:-.03em;line-height:1.45;marg
  .devices .device-list td:last-child{font-size:13px}
  .devices .notice{margin-bottom:24px}
  .devices td:before{color:var(--muted);font-size:12px;flex:none}
- .devices .verified{font-size:13px;padding:3px 9px}
+ .devices :is(.verified,.reported){font-size:13px;padding:3px 9px}
  .sources ul{display:grid}
 }
 
