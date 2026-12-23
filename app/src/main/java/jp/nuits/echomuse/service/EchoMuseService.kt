@@ -200,6 +200,7 @@ internal class CallInput(
 @SuppressLint("StaticFieldLeak")
 object EchoMuseRuntime {
     private const val TAG = "EchoMuse"
+    private const val CHAT_TAG = "EchoMuseChat"
     private val runtimeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Unhandled background coroutine exception", throwable)
     }
@@ -375,8 +376,11 @@ object EchoMuseRuntime {
 A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
 
 - Supports hands-free realtime voice conversations and live captions on screen.
-- Use `chat.current` for the active and next destinations and `chat.list` for local names. Never speak IDs. `chat.switch` selects a listed chat or メイン. Changes persist for future voice and video calls, never move a live call or copy its history.
-- For a new side chat, ask its local name and whether to select it. Before `chat.create`, confirm with the user that the device will send "${ChatTargets.FIRST_MESSAGE}" to the new chat. Only pass confirmed=true after consent. Never retry a failed creation automatically. Report success only from the result.
+- Echo Muse can start realtime voice and video calls in side chats (サイドチャット). The first text message creates the chat. Echo Muse then targets it by thread ID when starting a call. Users do not need to supply IDs. Never speak IDs.
+- When asked to use a side chat for calls, check `chat.list` for local names. For an existing name use `chat.switch`. To return to main, switch to メイン. Use `chat.current` to distinguish the active call from the next one.
+- For a new side chat, ask for any missing local name and whether to use it for future calls. Explain that creation sends "${ChatTargets.FIRST_MESSAGE}" to the new chat and ask permission. If declined, stop. Only after explicit consent call `chat.create` with confirmed=true and select=true for a requested switch (select=false for creation only).
+- Example request "次からリビングというサイドチャットで話したい" means select リビング for future calls. If missing, follow the creation steps above. Report success only from the result. Never retry a failed creation automatically.
+- Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
@@ -1988,6 +1992,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     commandSlots = commandSlots,
                     ownerGuard = { st.matchesPairing(ownerKey) },
                     onRegistered = { resolvedMuseName ->
+                        Log.i(CHAT_TAG, "control registered")
                         handleControlRegistered(
                             ownerKey = ownerKey,
                             pairingUsername = pairing.username,
@@ -2196,24 +2201,60 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return JSONObject().put("next", chats.selected)
                 .put("active", if (state.callPhase == CallPhase.IDLE) JSONObject.NULL else state.activeChatName)
         }
+        // Only log the registered command name and outcome, never arguments, replies or exceptions.
+        fun chatCommand(
+            command: String,
+            description: String,
+            required: Map<String, Parameter> = emptyMap(),
+            handler: suspend (JSONObject) -> JSONObject,
+        ) = Command(command, description, required) { params ->
+            Log.i(CHAT_TAG, "$command started")
+            var result = "failed"
+            try {
+                handler(params).also { result = "ok" }
+            } catch (e: CommandFailure) {
+                result = e.code
+                throw e
+            } catch (e: CancellationException) {
+                result = "cancelled"
+                throw e
+            } finally {
+                Log.i(CHAT_TAG, "$command $result")
+            }
+        }
+
         return listOf(
-            Command("chat.current", "Get the active call and next call destinations.") {
+            chatCommand(
+                "chat.current",
+                "Get the active and next voice and video call destinations on Echo Muse, including side chats.",
+            ) {
                 status(chatsFor(owner, session))
             },
-            Command("chat.list", "List chat names registered on this Echo Muse only.") {
+            chatCommand(
+                "chat.list",
+                "List main and side chats available for voice and video calls on this Echo Muse. Check before creating or switching.",
+            ) {
                 val chats = chatsFor(owner, session)
                 status(chats).put("names", JSONArray(listOf(ChatTargets.MAIN) + chats.threads.keys))
             },
-            Command("chat.switch", "Select a listed name for future calls only. Use メイン for the main chat.",
-                required = mapOf("name" to name)) {
+            chatCommand(
+                "chat.switch",
+                "Select a listed side chat or メイン for future voice and video calls on Echo Muse. The current call stays in place.",
+                required = mapOf("name" to name),
+            ) {
                 status(changeChat(owner, it.getString("name"), ChatAction.SELECT, session))
             },
-            Command("chat.create", "Confirm with the user before sending “${ChatTargets.FIRST_MESSAGE}” to a new chat. Never retry automatically.",
+            chatCommand(
+                "chat.create",
+                "Create a side chat for voice and video calls on Echo Muse. " +
+                    "Set select=true to use it from the next call. " +
+                    "Ask permission before sending “${ChatTargets.FIRST_MESSAGE}” to a new chat. Never retry automatically.",
                 required = mapOf(
                     "name" to name,
                     "select" to Parameter(JsonType.BOOLEAN, "Use for future calls if true."),
                     "confirmed" to Parameter(JsonType.BOOLEAN, "User confirmed sending the initial message."),
-                )) {
+                ),
+            ) {
                 if (!it.getBoolean("confirmed")) throw CommandFailure("confirmation_required", "作成の確認が必要です")
                 val action = if (it.getBoolean("select")) ChatAction.CREATE_AND_SELECT else ChatAction.CREATE
                 status(changeChat(owner, it.getString("name"), action, session))

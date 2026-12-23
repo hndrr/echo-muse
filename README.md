@@ -75,6 +75,16 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 
 呼び名はこの端末で使う名前です。Muse 上のタイトルとは別に、1〜32文字で重複しない名前を付けてください。一覧にはメインと、この端末で現在のペアリング中に作った会話先が並びます。アプリを再起動しても選択は残ります。別のペアリングには引き継ぎません。
 
+### 音声で会話先を変更できないとき
+
+USB 接続した PC で次のコマンドを実行してから話しかけます。確認を終えたら Ctrl+C で停止します。
+
+```powershell
+adb logcat -T 1 -s EchoMuseChat:I
+```
+
+`control registered` は制御接続の登録完了です。会話先の操作が Echo Muse の処理に届くと、`chat.list started` などに続いて `ok` または失敗理由が表示されます。`chat.create confirmation_required` は送信の承諾が指定されなかったことを示します。このログには会話内容、呼び名、ID、認証情報を記録しません。設定画面の操作や、SDK が引数の検査で拒否した要求は記録の対象外です。
+
 ### 管理用に1回だけ指定する
 
 既存のチャットの ID を直接指定して発信するには、下の `SIDE_CHAT_ID` を置き換えてください。音声と映像の切り替えはアプリの設定に従います。

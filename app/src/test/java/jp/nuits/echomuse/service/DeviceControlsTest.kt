@@ -73,6 +73,18 @@ class DeviceControlsTest {
         assertFalse("device.health" in names)
     }
 
+    @Test fun guideExplainsVoiceDestinationsAndCreationConsent() {
+        val guide = requireNotNull(EchoMuseRuntime.buildDeviceDescription("test").guide)
+        assertTrue(guide.contains("voice and video calls in side chats"))
+        for (command in listOf("chat.list", "chat.current", "chat.create", "chat.switch")) {
+            assertTrue(guide.contains(command))
+        }
+        assertTrue(guide.contains(ChatTargets.FIRST_MESSAGE))
+        assertTrue(guide.contains("confirmed=true"))
+        assertTrue(guide.contains("select=false"))
+        assertTrue(guide.contains("end the call"))
+    }
+
     @Test fun rejectsUnpairedMediaAccess() {
         for (name in listOf("media.play", "media.pause", "media.next", "media.previous", "media.now_playing")) {
             val failure = expectFailure { EchoMuseRuntime.executeDeviceCommand(name, JSONObject()) }
