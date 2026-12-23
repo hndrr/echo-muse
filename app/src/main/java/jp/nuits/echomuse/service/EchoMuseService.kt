@@ -1615,7 +1615,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             val session = link.session
             if (link.ownerKey != ownerKey || !session.isReadyAndOpen) return@launch
             avatarSyncOwnerKey = ownerKey
-            val synced = AvatarSync.sync(session, baseDir, ownerKey) { updated ->
+            // Both the standby portrait and the call avatar have a white background.
+            val synced = AvatarSync.sync(session, baseDir, ownerKey, preferLight = true) { updated ->
                 if (st.matchesPairing(ownerKey)) {
                     _state.update { s ->
                         if (s.pairedOwnerKey == ownerKey || s.pairedOwnerKey.isEmpty()) s.copy(avatarAssets = updated) else s
