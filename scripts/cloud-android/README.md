@@ -2,7 +2,35 @@
 
 KVM のないクラウドコンテナ（Claude Code on the web など）で、Echo Muse をビルドして Android 11 上で動かすための一式です。アプリのコードやビルド設定は変更しないため、実機向けの手順はそのまま使えます。
 
-## 使い方
+## Codex Cloud で一般ユーザーとして使う
+
+Debian 13（amd64、OpenJDK 21 の JRE、GCC、make、patch、Python 3.13、curl、unzip、apt がある環境）向けです。root、KVM、TAP は不要です。UML が子プロセスに対して ptrace を使える必要があります。
+
+リポジトリのルートで実行します。SDK の利用条件を確認のうえ、初回は依存パッケージ、Linux ソース、Android SDK、redroid 11 と音声 HAL 用の 12 をダウンロードします。
+
+```bash
+scripts/cloud-android/echo-uml setup
+scripts/cloud-android/echo-uml run
+```
+
+`起動完了` と表示されたら、同じ VM の別のシェルで実行します。`run` は端末が停止するまでフォアグラウンドで動きます。
+
+```bash
+uml=scripts/cloud-android/echo-uml
+"$uml" adb shell getprop sys.boot_completed  # 1
+"$uml" adb shell getprop ro.build.version.sdk  # 30
+"$uml" gradle :app:assembleDebug
+"$uml" adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+"$uml" adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity
+"$uml" adb exec-out screencap -p > screen.png
+"$uml" stop
+```
+
+- 作業先は `~/.local/share/echo-uml` です。変更する場合は両方のシェルで `ECHO_UML_HOME` に専用の短い絶対パスを指定します。設定や端末データを分けたい場合も別の空ディレクトリを使ってください。
+- `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log` を確認してください。
+- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。ゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
+
+## root と TAP を使える環境での使い方
 
 ```bash
 # 初回のみ。/opt/android-sdk と /opt/echo-android を作成します

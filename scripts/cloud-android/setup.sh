@@ -65,17 +65,7 @@ fi
 
 # Maven Central は共有 IP を制限することがあるため、Echo Muse のビルドだけ Google の公式ミラーを優先する
 mkdir -p "$HOME/.gradle/init.d"
-cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'E'
-def prefer = { r ->
-    def m = r.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-    r.remove(m); r.add(0, m)
-}
-settingsEvaluated { s ->
-    if (s.rootProject.name == 'echo-muse') {
-        [s.pluginManagement, s.dependencyResolutionManagement].each { prefer(it.repositories) }
-    }
-}
-E
+install -m 644 "$HERE/central-mirror.gradle" "$HOME/.gradle/init.d/central-mirror.gradle"
 install -m 755 "$HERE/echo-android" /usr/local/bin/echo-android
 mkdir -p "$W"
 install -m 644 "$HERE/gateway.py" "$W/gateway.py"

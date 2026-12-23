@@ -1,0 +1,9 @@
+def prefer = { r ->
+    def m = r.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+    r.remove(m); r.add(0, m)
+}
+settingsEvaluated { s ->
+    if (s.rootProject.name == 'echo-muse') {
+        [s.pluginManagement, s.dependencyResolutionManagement].each { prefer(it.repositories) }
+    }
+}
