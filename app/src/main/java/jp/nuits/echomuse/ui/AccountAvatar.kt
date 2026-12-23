@@ -22,7 +22,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.hypot
 
 // Large enough for the swipe preview; smaller avatars share the same bitmap.
@@ -105,10 +104,7 @@ internal class CharacterCard(
 ) : FrameLayout(context) {
     val content = FrameLayout(context)
     private val preview = AccountAvatar(context, 420).apply { visibility = View.GONE }
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
-    private var dragging = false
+    private val gesture = SwipeGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
     private var settling = false
     private var target: PairingAccount? = null
 
@@ -118,33 +114,33 @@ internal class CharacterCard(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val before = gesture.phase
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (settling || hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
-                downX = event.x
-                downY = event.y
+                gesture.down(event.x, event.y)
+                // Swiping must work even while tapping the character is turned off.
+                return super.dispatchTouchEvent(event) || neighbor(true) != null
             }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - downX
-                if (!dragging && abs(dx) > slop && abs(dx) > abs(event.y - downY) && neighbor(dx < 0) != null) {
-                    dragging = true
-                    // Drop the pending tap and long press.
-                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
-                }
-                if (dragging) {
-                    drag(dx)
-                    return true
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
-                dragging = false
-                settle(event.actionMasked == MotionEvent.ACTION_UP && abs(content.translationX) > width / 4f)
-                return true
-            }
+            MotionEvent.ACTION_POINTER_DOWN -> gesture.secondFinger()
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP ->
+                gesture.move(event.x, event.y) { neighbor(it) != null }
         }
-        return dragging || super.dispatchTouchEvent(event)
+        if (gesture.phase == SwipeGesture.Phase.TAP) return super.dispatchTouchEvent(event)
+        if (before == SwipeGesture.Phase.TAP) {
+            // Drop the pending click and long press.
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        }
+        val swiping = gesture.phase == SwipeGesture.Phase.SWIPE
+        if (swiping && event.actionMasked != MotionEvent.ACTION_CANCEL) drag(gesture.dx)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP -> if (swiping) settle(gesture.switches(width))
+            MotionEvent.ACTION_CANCEL -> if (swiping) settle(false)
+            MotionEvent.ACTION_POINTER_DOWN -> if (before == SwipeGesture.Phase.SWIPE) settle(false)
+        }
+        return true
     }
 
     private fun drag(dx: Float) {
