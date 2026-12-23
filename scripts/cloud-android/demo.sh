@@ -35,7 +35,7 @@ event() { # タイトル 開始 終了 [追加の列...]
 }
 
 demo() {
-  local files=/data/data/$APP/files owner tmp pairing
+  local files=/data/data/$APP/files owner tmp pairing token registered
   device shell pm path $APP >/dev/null || { echo "先に Echo Muse をインストールしてください" >&2; exit 1; }
   # 読み取りに失敗したときは、登録がないとみなさずに止める
   pairing=$(root "if [ -e $files/musegadget/pairing.json ]; then cat $files/musegadget/pairing.json; else echo none; fi") &&
@@ -43,12 +43,21 @@ demo() {
   if [ "${pairing%$'\r'}" != none ] && ! echo "$pairing" | grep -q '"pairing_id":"demo"'; then
     echo "登録済みの Muse アカウントがあるため中止しました" >&2; exit 1
   fi
+  # ペアリング前や解除後は、トークンだけが残っていることがある
+  token=$(printf 'mgst_%042dA' 0)
+  registered=$(root "f=$files/musegadget/sdk_token; if [ ! -e \$f ]; then echo none; exit; fi
+    t=\$(cat \$f) || exit 1; if [ \"\$t\" = $token ]; then echo demo; else echo other; fi") || registered=
+  case "${registered%$'\r'}" in
+    none | demo) ;;
+    other) echo "登録済みの SDK トークンがあるため中止しました" >&2; exit 1 ;;
+    *) echo "SDK トークンを確認できないため中止しました" >&2; exit 1 ;;
+  esac
   tmp=$(mktemp -d)
   # 接続先は存在しない .invalid なので、Muse には接続しない
   cat > "$tmp/pairing.json" <<'E'
 {"access_token":"demo","refresh_token":"demo","node_id":"gadget-000000","username":"demo","api_url":"https://muse.invalid","api_url_v2":"https://muse.invalid","noise_host":"muse.invalid","access_token_saved_at":4102444800000,"pairing_id":"demo"}
 E
-  printf 'mgst_%043d' 0 | sed 's/0$/A/' > "$tmp/sdk_token"
+  printf %s "$token" > "$tmp/sdk_token"
   export TZ=JST-9 # tzdata がない環境でも日本時間にする
   {
     echo 'C=content://com.android.calendar/calendars'

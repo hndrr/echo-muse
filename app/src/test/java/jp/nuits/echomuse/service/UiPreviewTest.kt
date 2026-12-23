@@ -9,6 +9,8 @@ class UiPreviewTest {
         errorSeverity = ErrorSeverity.NETWORK_WARNING,
         errorMessage = "Wi-Fiが切断されています",
     )
+    private val modes = listOf("standby", "connecting", "waking", "listening", "countdown", "thinking", "speaking",
+        "pairing", "paired", "suspended", "switching", "auth")
 
     @Test
     fun standbyClearsThePreviousError() {
@@ -20,10 +22,19 @@ class UiPreviewTest {
 
     @Test
     fun eachPreviewReplacesTheLastOne() {
-        val modes = listOf("standby", "connecting", "waking", "listening", "countdown", "thinking", "speaking",
-            "pairing", "paired", "suspended", "switching", "auth")
-        for (before in modes) for (mode in modes) {
-            assertEquals("$before -> $mode", offline.preview(mode)!!, offline.preview(before)!!.preview(mode)!!)
+        for (start in listOf(offline, offline.copy(wakeWordEnabled = false))) {
+            for (before in modes) for (mode in modes) {
+                assertEquals("$before -> $mode", start.preview(mode)!!, start.preview(before)!!.preview(mode)!!)
+            }
+        }
+    }
+
+    @Test
+    fun previewsKeepTheWakeWordSetting() {
+        for (enabled in listOf(true, false)) for (mode in modes) {
+            val shown = offline.copy(wakeWordEnabled = enabled).preview(mode)!!
+            assertEquals(mode, enabled, shown.wakeWordEnabled)
+            assertEquals("$mode -> reset", enabled, shown.withoutPreview().wakeWordEnabled)
         }
     }
 

@@ -82,10 +82,12 @@ gradle() {
   # Gradle Wrapper は HTTPS_PROXY を自動では参照しない。認証情報は渡さない。
   local proxy
   proxy=$(python3 -I - <<'PY'
+import os
 from urllib.parse import urlsplit
-from urllib.request import getproxies
 for scheme in ("http", "https"):
-    url = urlsplit(getproxies().get(scheme, ""))
+    # getproxies() は小文字の変数が空だと大文字のほうまで無視するので、使わない
+    name = f"{scheme}_proxy"
+    url = urlsplit(os.environ.get(name) or os.environ.get(name.upper()) or "")
     if url.hostname:
         print(f"-D{scheme}.proxyHost={url.hostname} -D{scheme}.proxyPort={url.port or 80}")
 PY
@@ -190,6 +192,7 @@ clear_proxy() {
 cleanup() {
   trap - EXIT INT TERM
   set +e
+  rm -f booted
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
     if kill -0 "$server" 2>/dev/null; then
       clear_proxy
@@ -202,7 +205,7 @@ cleanup() {
   kill "$bridge" 2>/dev/null
   if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null; fi
   wait
-  rm -f net.sock proxy.sock adb.sock booted
+  rm -f net.sock proxy.sock adb.sock
 }
 
 boot() {
@@ -277,6 +280,13 @@ boot() {
 
 run() {
   boot "$@"
+  [[ -n $relay ]] || { wait "$guest"; return; }
+  # 中継だけが止まると、端末は動いているのに通信できなくなる
+  while kill -0 "$guest" 2>/dev/null; do
+    kill -0 "$relay" 2>/dev/null ||
+      { echo "中継が止まったため、端末を終了します: $W/proxy.log" >&2; exit 1; }
+    sleep 1
+  done
   wait "$guest"
 }
 

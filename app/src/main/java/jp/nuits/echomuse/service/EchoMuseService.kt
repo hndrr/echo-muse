@@ -191,7 +191,7 @@ data class EchoMuseUiState(
             linkStatusText = "Muse 接続済み",
         )
         return when (mode) {
-            "standby" -> base.copy(wakeWordEnabled = true)
+            "standby" -> base
             "connecting" -> base.copy(callPhase = CallPhase.CONNECTING)
             "waking" -> base.copy(callPhase = CallPhase.WAKING_VM)
             "listening" -> base.copy(callPhase = CallPhase.LISTENING, micRms = 1100)

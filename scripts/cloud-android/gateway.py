@@ -4,14 +4,17 @@
 
 HTTPS_PROXY のプロキシへつなぐ。プロキシが未設定なら、--direct のときだけ直接つなぎ、
 それ以外は起動しない。指定が不正なときも、直接接続に切り替えずに止まる。
+直接つなぐ先は公開アドレスに限り、このホストや内部ネットワークには届かせない。
 天気予報 API だけは、クラウドの共有 IP が
 1日の利用上限に達していることが多いため、既定ではサンプルを返す。応答は
 作業先の weather の内容 (sample / live / error) で接続ごとに切り替わる。
 """
 import asyncio
 import base64
+import ipaddress
 import json
 import os
+import socket
 import ssl
 import sys
 from datetime import datetime, timedelta, timezone
@@ -86,6 +89,22 @@ async def connect_upstream(head):
     return reader, writer
 
 
+async def public_addresses(host, port):
+    found = await asyncio.wait_for(
+        asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM), 10)
+    return [info[4][0] for info in found if ipaddress.ip_address(info[4][0]).is_global]
+
+
+async def connect_direct(addresses, port):
+    # 確認したあとで別のアドレスに変わらないよう、名前ではなくアドレスでつなぐ
+    for n, address in enumerate(addresses, 1):
+        try:
+            return await connect(address, port)
+        except (OSError, asyncio.TimeoutError):
+            if n == len(addresses):
+                raise
+
+
 async def copy(reader, writer):
     try:
         while data := await reader.read(65536):
@@ -135,7 +154,11 @@ async def handle(reader, writer):
         if UPSTREAM:
             up_reader, up_writer = await connect_upstream(head)
         else:
-            up_reader, up_writer = await connect(host, int(port))
+            addresses = await public_addresses(host, int(port))
+            if not addresses:
+                print("refused:", host, flush=True)
+                return await reply(writer, b"403 Forbidden")
+            up_reader, up_writer = await connect_direct(addresses, int(port))
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         await asyncio.gather(copy(reader, up_writer), copy(up_reader, writer))
     except (OSError, asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
