@@ -181,11 +181,11 @@ data class EchoMuseUiState(
 
 internal class CallInput(
     private val buffer: PreRollFrameBuffer,
-    fromWakeWord: Boolean,
     private val active: () -> Boolean,
 ) : VoicePcmSource {
     override val realtime = true
-    override val wakePreRollBytes = if (fromWakeWord) buffer.preRollBytesAtTrigger else null
+    // Both entry points rely on CallSilenceTimer. The independent wake guard can reject quiet speech.
+    override val wakePreRollBytes: Int? get() = null
     override fun backlogBytes() = buffer.backlogBytes()
 
     override suspend fun nextFrame(): ByteArray? {
@@ -200,7 +200,6 @@ internal class CallInput(
 @SuppressLint("StaticFieldLeak")
 object EchoMuseRuntime {
     private const val TAG = "EchoMuse"
-    private const val CHAT_TAG = "EchoMuseChat"
     private val runtimeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Unhandled background coroutine exception", throwable)
     }
@@ -902,6 +901,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
         closeSoundPlayer()
 
+        CallDiagnostics.record("call", if (fromWakeWord) "wake" else "manual")
         // Discard pre-wake audio so the spoken "Hey Muse" wake phrase (and local wake chime)
         // is never transmitted to Muse as a user chat utterance.
         preRollBuffer.startCapture(
@@ -1094,7 +1094,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     track = createdTrack
                 }
 
-                val pcmSource = CallInput(preRollBuffer, fromWakeWord) { isCallGenActive(callGen) }
+                val pcmSource = CallInput(preRollBuffer) { isCallGenActive(callGen) }
 
                 val silenceTimer = CallSilenceTimer { seconds ->
                     if (isCallGenActive(callGen)) {
@@ -1123,6 +1123,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             when (ev) {
                                 is VoiceCallEvent.Ready -> {
                                     val elapsed = SystemClock.elapsedRealtime() - callStartMs
+                                    CallDiagnostics.record("call", "voice_ready")
                                     Log.i(TAG, "VoiceCall READY in ${elapsed}ms (prewarmed=$usedPrewarmed)")
                                     preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
                                     EarconPlayer.playReadyChime()
@@ -1226,6 +1227,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                                 when (ev) {
                                     is VideoCallEvent.Connected -> {
                                         val elapsed = SystemClock.elapsedRealtime() - callStartMs
+                                        CallDiagnostics.record("call", "video_ready")
                                         Log.i(TAG, "VideoCall READY in ${elapsed}ms via ${ev.transport} (prewarmed=$usedPrewarmed)")
                                         preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
                                         EarconPlayer.playReadyChime()
@@ -1266,7 +1268,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         } finally {
                             admissionSent = vcall.admissionSent
                         }
-                        Log.i(TAG, "Call finished: $reason")
+                        CallDiagnostics.record("call", reason)
                     } else {
                         val vcall = buildCall(session, usedPrewarmed)
                         synchronized(callLock) {
@@ -1278,7 +1280,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         } finally {
                             admissionSent = vcall.admissionSent
                         }
-                        Log.i(TAG, "Call finished: $reason")
+                        CallDiagnostics.record("call", reason)
                     }
                 }
 
@@ -1314,11 +1316,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 }
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
+                CallDiagnostics.record("call", "timeout")
                 if (isCallGenActive(callGen)) _state.update {
                     if (it.errorMessage == END_PENDING) it else it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = "通話処理がタイムアウトしました")
                 }
             } catch (_: CancellationException) {
             } catch (e: Exception) {
+                CallDiagnostics.record("call", "failed")
                 if (isCallGenActive(callGen)) {
                     _state.update {
                         if (it.errorMessage == END_PENDING) it else it.copy(
@@ -1990,9 +1994,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     device = buildDeviceDescription(pairing.nodeId),
                     registerDevice = true,
                     commandSlots = commandSlots,
+                    onCommandEvent = CallDiagnostics::record,
                     ownerGuard = { st.matchesPairing(ownerKey) },
                     onRegistered = { resolvedMuseName ->
-                        Log.i(CHAT_TAG, "control registered")
+                        CallDiagnostics.record("control", "registered")
                         handleControlRegistered(
                             ownerKey = ownerKey,
                             pairingUsername = pairing.username,
@@ -2201,50 +2206,28 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return JSONObject().put("next", chats.selected)
                 .put("active", if (state.callPhase == CallPhase.IDLE) JSONObject.NULL else state.activeChatName)
         }
-        // Only log the registered command name and outcome, never arguments, replies or exceptions.
-        fun chatCommand(
-            command: String,
-            description: String,
-            required: Map<String, Parameter> = emptyMap(),
-            handler: suspend (JSONObject) -> JSONObject,
-        ) = Command(command, description, required) { params ->
-            Log.i(CHAT_TAG, "$command started")
-            var result = "failed"
-            try {
-                handler(params).also { result = "ok" }
-            } catch (e: CommandFailure) {
-                result = e.code
-                throw e
-            } catch (e: CancellationException) {
-                result = "cancelled"
-                throw e
-            } finally {
-                Log.i(CHAT_TAG, "$command $result")
-            }
-        }
-
         return listOf(
-            chatCommand(
+            Command(
                 "chat.current",
                 "Get the active and next voice and video call destinations on Echo Muse, including side chats.",
             ) {
                 status(chatsFor(owner, session))
             },
-            chatCommand(
+            Command(
                 "chat.list",
                 "List main and side chats available for voice and video calls on this Echo Muse. Check before creating or switching.",
             ) {
                 val chats = chatsFor(owner, session)
                 status(chats).put("names", JSONArray(listOf(ChatTargets.MAIN) + chats.threads.keys))
             },
-            chatCommand(
+            Command(
                 "chat.switch",
                 "Select a listed side chat or メイン for future voice and video calls on Echo Muse. The current call stays in place.",
                 required = mapOf("name" to name),
             ) {
                 status(changeChat(owner, it.getString("name"), ChatAction.SELECT, session))
             },
-            chatCommand(
+            Command(
                 "chat.create",
                 "Create a side chat for voice and video calls on Echo Muse. " +
                     "Set select=true to use it from the next call. " +
@@ -2564,6 +2547,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 }
 
 class EchoMuseService : Service() {
+    override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>) {
+        CallDiagnostics.snapshot().forEach { writer.println(it) }
+    }
+
     companion object {
         const val CHANNEL_ID = "echomuse_resident"
         const val NOTIFICATION_ID = 1001

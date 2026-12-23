@@ -77,13 +77,19 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 
 ### 音声で会話先を変更できないとき
 
-USB 接続した PC で次のコマンドを実行してから話しかけます。確認を終えたら Ctrl+C で停止します。
+「Hey Muse」と画面のタップは同じ無音タイマーを使います。起動語で呼び出したときも小さな声を拾えるように、SDK の独立した5秒の誤起動判定は使いません。発話や応答がない場合は接続後約7秒で終了します。
+
+USB 接続した PC から直近48件の診断記録を確認できます。記録はアプリのメモリ内にあり、プロセスが終了すると消えます。時刻は UTC です。
 
 ```powershell
-adb logcat -T 1 -s EchoMuseChat:I
+adb shell dumpsys activity service jp.nuits.echomuse/.service.EchoMuseService
 ```
 
-`control registered` は制御接続の登録完了です。会話先の操作が Echo Muse の処理に届くと、`chat.list started` などに続いて `ok` または失敗理由が表示されます。`chat.create confirmation_required` は送信の承諾が指定されなかったことを示します。このログには会話内容、呼び名、ID、認証情報を記録しません。設定画面の操作や、SDK が引数の検査で拒否した要求は記録の対象外です。
+操作中に見る場合は `adb logcat -T 1 -s EchoMuseChat:I` を実行し、Ctrl+C で停止します。
+
+- `call wake` は起動語、`call manual` はタップや管理用の発信です。`call idle_timeout` は無音タイマー、`call remote_stop` は Muse 側の停止指示を表します。
+- `control registered` は制御接続の登録完了です。会話先と音量操作では `received` が要求の受信、`started` が引数検査後の実行開始、`ok` が端末側の処理成功です。`started` の前に `invalid_params` が出た場合は SDK が引数を拒否しています。`chat.create confirmation_required` は初回送信への承諾が指定されていないため、作成を見送ったことを示します。
+- この診断には会話内容、呼び名、ID、認証情報、操作の引数を記録しません。設定画面からの会話先変更は音声操作の記録に含めません。
 
 ### 管理用に1回だけ指定する
 

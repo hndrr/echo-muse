@@ -23,23 +23,27 @@ class CallRoutingTest {
         assertEquals(listOf("side-A", null, "side-B"), starts)
     }
 
-    @Test fun onlyLocalActivationArmsTheFalseWakeGuardAndBacklogNeverBecomesUnknown() = runBlocking {
+    @Test fun callsUseOnlyTheSharedSilenceTimerAndKeepTheCaptureBacklog() = runBlocking {
         val buffer = PreRollFrameBuffer()
         buffer.pushFrame(byteArrayOf(4, 5), 0)
         buffer.startCapture(includePreRoll = false)
-        val manual = CallInput(buffer, fromWakeWord = false) { true }
-        val wake = CallInput(buffer, fromWakeWord = true) { true }
-        assertTrue(manual.realtime)
+        val wake = CallInput(buffer) { true }
         assertTrue(wake.realtime)
-        assertNull(manual.wakePreRollBytes)
-        assertEquals(0, wake.wakePreRollBytes)
+        assertNull(wake.wakePreRollBytes)
         assertEquals(0, wake.backlogBytes())
         val pcm = byteArrayOf(1, 2)
         buffer.pushFrame(pcm, 1)
         assertEquals(pcm.size, wake.backlogBytes())
         assertArrayEquals(pcm, wake.nextFrame())
         assertEquals(0, wake.backlogBytes())
-        assertNull(CallInput(buffer, false) { false }.nextFrame())
+        assertNull(CallInput(buffer) { false }.nextFrame())
+    }
+
+    @Test fun commandDiagnosticsExcludeArbitraryNamesAndValues() {
+        assertNull(CallDiagnostics.message("private.name", "received"))
+        assertEquals("chat.create other", CallDiagnostics.message("chat.create", "private detail"))
+        assertEquals("chat.switch invalid_params", CallDiagnostics.message("chat.switch", "invalid_params"))
+        assertEquals("audio.set_volume started", CallDiagnostics.message("audio.set_volume", "started"))
     }
 
     @Test fun cleanupIsBoundToBothOwnerAndVmAndPreservesTheOriginalThreadBody() {
