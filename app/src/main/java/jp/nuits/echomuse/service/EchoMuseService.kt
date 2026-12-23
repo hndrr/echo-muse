@@ -611,8 +611,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         showAccountMessage(message)
     }
 
-    private fun showAccountMessage(message: String) =
-        _state.update { it.copy(accountMessage = message, accountMessageId = it.accountMessageId + 1) }
+    private fun showAccountMessage(message: String) = _state.update { it.withAccountMessage(message) }
+
+    private fun EchoMuseUiState.withAccountMessage(message: String) =
+        copy(accountMessage = message, accountMessageId = accountMessageId + 1)
 
     /** Keeps the current account even if the one being checked answers later. */
     @Synchronized
@@ -686,9 +688,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (paired) {
             setReach(account, reach)
         } else {
+            val message = "${account.label()} の登録が無効になりました。もう一度追加してください"
             _state.update { it.copy(accountReach = it.accountReach - account.id,
-                accountsRevision = it.accountsRevision + 1) }
-            showAccountMessage("${account.label()} の登録が無効になりました。もう一度追加してください")
+                accountsRevision = it.accountsRevision + 1).withAccountMessage(message) }
         }
         return paired
     }
@@ -1975,7 +1977,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     private fun restartLinkLoop(forOwnerKey: String = store?.loadPairing()?.pairingId ?: "", clearVmCache: Boolean = false) {
-        previewing = false
+        if (previewing) {
+            previewing = false
+            // Made-up states must not outlive the preview.
+            _state.update { it.copy(accountReach = emptyMap()) }
+            requestAccountChecks()
+        }
         stopLinkLoop(clearVmCache)
         _state.update { s ->
             if (s.isPaired && s.linkConnected) {

@@ -30,11 +30,13 @@ class AccountSwitchTest {
     private val refused = CountDownLatch(1)
     private val vm = MuseVmEntry("wss://vm.invalid", "token", "", FakeMuse.VM, isDefault = true)
     @Volatile private var status = 200
+    @Volatile private var bAnswers = CountDownLatch(0)
 
     private val check = AccountCheck(
         fetchVms = {
             checking.countDown()
             answer.await(5, TimeUnit.SECONDS)
+            if (it.username == "B") bAnswers.await(5, TimeUnit.SECONDS)
             (if (status == 200) listOf(vm) else emptyList()) to status
         },
         refresh = { store, _ ->
@@ -73,6 +75,7 @@ class AccountSwitchTest {
     @After fun reset() {
         answer.countDown()
         refused.countDown()
+        bAnswers.countDown()
         runtime.hangupCall("test")
         runtime.attachAccountsForTest(null)
         muse.close()
@@ -164,6 +167,22 @@ class AccountSwitchTest {
         assertEquals(AccountReach.READY, state.accountReach[b.id])
         startSwitching()
         answer.countDown()
+        waitUntil { state.museName == "B" }
+    }
+
+    @Test fun previewedReadyEndsWithThePreview() {
+        val c = accounts.begin()
+        assertTrue(accounts.register(c, pair(c, "C").pairingId))
+        assertTrue(runtime.applyUiPreview("accounts"))
+        assertFalse(runtime.switchAccount(c))
+        assertTrue(checking.await(5, TimeUnit.SECONDS))
+        // C answers, while the check of B is still waiting.
+        bAnswers = CountDownLatch(1)
+        answer.countDown()
+        waitUntil { state.museName == "C" }
+        assertFalse(runtime.switchAccount(b))
+        assertSame(c, accounts.selected)
+        bAnswers.countDown()
         waitUntil { state.museName == "B" }
     }
 
