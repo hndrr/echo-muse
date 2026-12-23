@@ -152,8 +152,12 @@ image() {
 serial=127.0.0.1:15555
 adb_cmd=("$ANDROID_HOME/platform-tools/adb" -L "localfilesystem:$W/adb.sock")
 
+limit=15 # 端末の応答を待つ秒数
 device() {
-  timeout 15 "${adb_cmd[@]}" -s "$serial" "$@"
+  local status=0 command=$*
+  timeout "$limit" "${adb_cmd[@]}" -s "$serial" "$@" || status=$?
+  [[ $status != 124 ]] || echo "端末が ${limit} 秒以内に応答しませんでした: ${command:0:80}" >&2
+  return "$status"
 }
 
 enable_proxy() {
@@ -215,6 +219,7 @@ stop_build() {
 cleanup() {
   trap - EXIT INT TERM
   set +e
+  limit=15
   rm -f booted
   stop_build
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
@@ -284,6 +289,8 @@ boot() {
     kill -0 "$guest" 2>/dev/null && kill -0 "$bridge" 2>/dev/null && kill -0 "$server" 2>/dev/null || break
     timeout 4 "${adb_cmd[@]}" connect "$serial" >/dev/null 2>&1 || true
     if [[ $(timeout 6 "${adb_cmd[@]}" -s "$serial" shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; then
+      # 初回の起動直後は OS の初期化が続いていて、設定に時間がかかる
+      local limit=120
       # 強制終了などで残った自分の設定も回収する。
       clear_proxy
       prepare_screen
@@ -388,7 +395,7 @@ case ${1:-} in
         exit 1
       fi
     elif [[ $1 == demo ]]; then
-      device() { timeout 120 "${adb_cmd[@]}" -s "$serial" "$@"; }
+      limit=120
       demo
     else
       shift
