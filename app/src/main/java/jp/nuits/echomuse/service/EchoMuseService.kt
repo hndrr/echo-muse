@@ -31,6 +31,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -48,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.alarm.AlarmCommands
 import jp.nuits.echomuse.alarm.AlarmVolume
@@ -135,7 +138,8 @@ data class EchoMuseUiState(
     val pairingRemainingSec: Int = 0,
     val pairingStatusText: String = "",
     val addingAccount: Boolean = false,
-    val switchingTo: String = "",
+    /** By [PairingAccount.id], for the accounts that are not in use. */
+    val accountReach: Map<String, AccountReach> = emptyMap(),
     val accountMessage: String = "",
     val wakeWordEnabled: Boolean = true,
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
@@ -159,6 +163,8 @@ data class EchoMuseUiState(
     val setupOverrideStep: Int? = null, // null = automatic, 1 = Token step, 2 = BLE Pairing step
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
+    internal fun reachOf(account: PairingAccount) = accountReach[account.id] ?: AccountReach.UNKNOWN
+
     internal fun observeVm(owner: String, vmId: String, suspended: Boolean): EchoMuseUiState {
         if (!isPaired || pairedOwnerKey != owner || linkConnected) return this
         // Keep the notice until the control link registers, even if the VM is already starting.
@@ -172,7 +178,6 @@ data class EchoMuseUiState(
         pairingWindowOpen = false,
         pairingRemainingSec = 0,
         pairingStatusText = "",
-        switchingTo = "",
         callPhase = CallPhase.IDLE,
         transcriptText = "",
         hangupSeconds = 0,
@@ -191,7 +196,7 @@ data class EchoMuseUiState(
             linkStatusText = "Muse 接続済み",
         )
         return when (mode) {
-            "standby" -> base
+            "standby", "accounts" -> base
             "connecting" -> base.copy(callPhase = CallPhase.CONNECTING)
             "waking" -> base.copy(callPhase = CallPhase.WAKING_VM)
             "listening" -> base.copy(callPhase = CallPhase.LISTENING, micRms = 1100)
@@ -209,7 +214,6 @@ data class EchoMuseUiState(
             )
             "paired" -> base.copy(setupOverrideStep = 3)
             "suspended" -> base.copy(linkConnected = false, suspendedVmId = "preview")
-            "switching" -> base.copy(linkConnected = false, switchingTo = "Muse")
             "auth" -> "デバイストークンが拒否されました。再ペアリングしてください。".let {
                 base.copy(
                     isPaired = false,
@@ -251,8 +255,11 @@ object EchoMuseRuntime {
 
     private var appContext: Context? = null
     private lateinit var accounts: PairingAccounts
-    private var switching: PairingAccount? = null
-    private var switchTimeout: Job? = null
+    private val accountCheck = AccountCheck()
+    private val accountCheckRequests = Channel<Unit>(Channel.CONFLATED)
+    private var accountCheckLoopJob: Job? = null
+    private var pendingSwitch: PairingAccount? = null
+    private var pendingSwitchJob: Job? = null
     private val pairingAttempt = AtomicLong()
     @Volatile
     private var store: GadgetStateStore? = null
@@ -358,6 +365,8 @@ object EchoMuseRuntime {
     private const val WAKE_CHIME_MUTE_MS = 340L
     private const val READY_CHIME_MUTE_MS = 190L
     private const val PENDING_END_CALL_TTL_MS = 10 * 60_000L
+    private const val ACCOUNT_CHECK_INTERVAL_MS = 2 * 60_000L
+    private const val SWITCH_CHECK_MS = 30_000L
     private const val AVATAR_SYNC_INTERVAL_MS = 10_000L
     private const val CALL_AVATAR_SYNC_INTERVAL_MS = 2_000L
 
@@ -516,7 +525,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     fun addAccount() {
-        if (switching != null || accounts.adding != null || isCallActive) return
+        if (accounts.adding != null || isCallActive) return
+        dropPendingSwitch()
         try {
             val candidate = accounts.begin()
             _state.update { it.copy(addingAccount = true, setupOverrideStep = 2,
@@ -529,33 +539,74 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    /**
+     * Switches at once when the account is known to be reachable, and returns true.
+     * Otherwise keeps the current account connected and switches only if a new check succeeds.
+     */
     @Synchronized
-    internal fun switchAccount(account: PairingAccount) {
-        if (switching != null || isCallActive || accounts.adding != null) return
-        if (account === accounts.selected || account !in accounts.available()) return
-        switching = account
-        _state.update { it.copy(switchingTo = account.label(), accountMessage = "") }
-        switchTimeout = scope.launch {
-            delay(30_000L)
-            synchronized(this@EchoMuseRuntime) {
-                if (switchTimeout === coroutineContext[Job]) {
-                    cancelSwitch("接続できなかったため、元のアカウントに戻りました")
-                }
+    internal fun switchAccount(account: PairingAccount): Boolean {
+        if (isCallActive || accounts.adding != null) return false
+        if (account === accounts.selected || account !in accounts.available()) return false
+        if (pendingSwitch === account) return false
+        dropPendingSwitch()
+        _state.update { it.copy(accountMessage = "") }
+        if (_state.value.accountReach[account.id] == AccountReach.READY) return useAccount(account)
+        setReach(account, AccountReach.UNKNOWN)
+        _state.update { it.copy(accountMessage = "${account.label()} につながるか確認しています") }
+        pendingSwitch = account
+        pendingSwitchJob = scope.launch {
+            val deadline = SystemClock.elapsedRealtime() + SWITCH_CHECK_MS
+            var reach: AccountReach
+            while (true) {
+                reach = if (isNetworkOnline()) accountCheck.run(account.store, wake = true) else AccountReach.UNREACHABLE
+                // A VM that has just been asked to start needs a while.
+                if (reach != AccountReach.UNREACHABLE || !isNetworkOnline() ||
+                    account.store.loadPairing() == null || SystemClock.elapsedRealtime() >= deadline) break
+                delay(3_000L)
             }
+            finishPendingSwitch(account, reach, currentCoroutineContext()[Job])
         }
-        connectAccount(account)
+        return false
     }
 
     @Synchronized
-    fun cancelSwitch(message: String = "") {
-        if (switching == null) return
-        switchTimeout?.cancel()
-        switching = null
-        connectAccount(accounts.selected)
-        _state.update { it.copy(switchingTo = "", accountMessage = message) }
+    private fun finishPendingSwitch(account: PairingAccount, reach: AccountReach, job: Job?) {
+        if (pendingSwitchJob !== job) return
+        pendingSwitch = null
+        pendingSwitchJob = null
+        if (!recordCheck(account, reach) || isCallActive || accounts.adding != null) return
+        val message = when {
+            reach == AccountReach.READY -> {
+                useAccount(account)
+                return
+            }
+            reach == AccountReach.SUSPENDED -> "${account.label()} は休止中です。muse.ai にログインすると復帰します"
+            !isNetworkOnline() -> "Wi-Fiが切断されているため、切り替えられません"
+            else -> "${account.label()} に接続できないため、切り替えませんでした"
+        }
+        _state.update { it.copy(accountMessage = message) }
     }
 
-    private fun connectAccount(account: PairingAccount) {
+    @Synchronized
+    private fun dropPendingSwitch() {
+        if (pendingSwitch == null) return
+        pendingSwitchJob?.cancel()
+        pendingSwitch = null
+        pendingSwitchJob = null
+        requestAccountChecks()
+    }
+
+    private fun useAccount(account: PairingAccount): Boolean {
+        val previous = accounts.selected
+        val previousReach = when {
+            hasLiveControlSession() -> AccountReach.READY
+            _state.value.suspendedVmId != null -> AccountReach.SUSPENDED
+            else -> AccountReach.UNKNOWN
+        }
+        if (!accounts.select(account)) {
+            _state.update { it.copy(accountMessage = "選択を保存できなかったため、切り替えませんでした") }
+            return false
+        }
         stopBlePairing()
         linkLoopJob?.cancel()
         activeControlLink.set(null)
@@ -567,7 +618,60 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(setupOverrideStep = null, pairingStatusText = "",
             errorSeverity = ErrorSeverity.NONE, errorMessage = "", linkConnected = false) }
         refreshStateFromDisk()
+        // The link was just checked, so there is nothing to report unless connecting fails.
+        _state.update { it.copy(linkStatusText = "",
+            accountReach = it.accountReach - account.id + (previous.id to previousReach)) }
         restartLinkLoop(owner, clearVmCache = true)
+        requestAccountChecks()
+        return true
+    }
+
+    private fun setReach(account: PairingAccount, reach: AccountReach) =
+        _state.update { it.copy(accountReach = it.accountReach + (account.id to reach)) }
+
+    fun requestAccountChecks() {
+        accountCheckRequests.trySend(Unit)
+    }
+
+    /** False when the check found that the account is no longer paired. */
+    @Synchronized
+    private fun recordCheck(account: PairingAccount, reach: AccountReach): Boolean {
+        val paired = account.store.loadPairing() != null
+        if (account === accounts.selected) {
+            if (!paired && _state.value.isPaired) {
+                handleAuthUnpaired("refresh_rejected", "デバイストークンが拒否されました。再ペアリングしてください。")
+            }
+            return paired
+        }
+        if (paired) {
+            setReach(account, reach)
+        } else {
+            _state.update { it.copy(accountReach = it.accountReach - account.id,
+                accountMessage = "${account.label()} の登録が無効になりました。もう一度追加してください") }
+        }
+        return paired
+    }
+
+    @Synchronized
+    private fun ensureAccountCheckLoop() {
+        if (accountCheckLoopJob?.isActive == true) return
+        accountCheckLoopJob = scope.launch {
+            while (isActive) {
+                val online = isNetworkOnline()
+                if (!previewing && !isCallActive) {
+                    coroutineScope {
+                        for (account in accounts.others()) launch {
+                            if (pendingSwitch === account) return@launch
+                            val reach = if (online) accountCheck.run(account.store) else AccountReach.UNREACHABLE
+                            synchronized(this@EchoMuseRuntime) {
+                                if (!previewing && pendingSwitch !== account) recordCheck(account, reach)
+                            }
+                        }
+                    }
+                }
+                withTimeoutOrNull(if (online) ACCOUNT_CHECK_INTERVAL_MS else 4_000L) { accountCheckRequests.receive() }
+            }
+        }
     }
 
     @Synchronized
@@ -584,6 +688,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         _state.update { it.copy(addingAccount = false, setupOverrideStep = null) }
         switchAccount(account)
+        _state.update { it.copy(accountMessage = "追加しました。接続を確認できたら切り替えます") }
     }
 
     internal fun refreshStateFromDiskInternal(
@@ -719,7 +824,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     @Synchronized
     fun startBlePairing(timeoutSec: Int = 600) {
         val ctx = appContext ?: return
-        if (switching != null) return
         val addition = accounts.adding
         val st = addition?.store ?: store ?: return
         stopBlePairing()
@@ -969,25 +1073,31 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (mode == "alarm") return BuildConfig.DEBUG && alarmPreview.tryEmit(Unit)
         if (mode != "reset" && _state.value.preview(mode) == null) return false
         // Leave a real account change alone; its screens are already showing.
-        if (switching != null || (::accounts.isInitialized && accounts.adding != null)) return false
+        if (::accounts.isInitialized && accounts.adding != null) return false
+        dropPendingSwitch()
         if (isCallActive) hangupCall("ui_preview")
         stopBlePairing()
         if (mode == "reset") {
-            _state.update { it.withoutPreview() }
+            _state.update { it.withoutPreview().copy(accountReach = emptyMap()) }
             refreshStateFromDisk()
             restartLinkLoop()
+            requestAccountChecks()
         } else {
             // The link loop would overwrite the preview with the real connection state.
             stopLinkLoop()
             previewing = true
             _state.update { it.preview(mode) ?: it }
+            if (mode == "accounts" && ::accounts.isInitialized) {
+                val shown = listOf(AccountReach.READY, AccountReach.SUSPENDED, AccountReach.UNREACHABLE, AccountReach.UNKNOWN)
+                accounts.others().forEachIndexed { index, account -> setReach(account, shown[index % shown.size]) }
+            }
         }
         return true
     }
 
     @Synchronized
     fun startVoiceCall() {
-        if (_state.value.switchingTo.isNotEmpty() || _state.value.addingAccount) return
+        if (_state.value.addingAccount) return
         if (_state.value.suspendedVmId != null) return
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed < _state.value.postHangupGuardUntilElapsedMs) {
@@ -1729,6 +1839,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         ensureLinkLoop()
         ensureTokenRotationLoop()
         ensureAvatarSyncLoop()
+        ensureAccountCheckLoop()
         if (_state.value.hasMicPermission) {
             ensureAudioLoop()
         }
@@ -1969,15 +2080,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (ownerKey.isEmpty() || !session.isReadyAndOpen) return
         if (sessionSeq != nextControlSessionSeq.get()) return
         if (st != null && !st.matchesPairing(ownerKey)) return
-        switching?.let { target ->
-            if (st !== target.store || !accounts.select(target)) {
-                cancelSwitch("選択を保存できなかったため、元のアカウントに戻りました")
-                return
-            }
-            switching = null
-            switchTimeout?.cancel()
-            _state.update { it.copy(switchingTo = "") }
-        }
         val link = activeControlLink.updateAndGet { cur ->
             when {
                 cur == null -> OwnedControlSession(ownerKey, session, sessionSeq)
@@ -2204,6 +2306,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         if (!currentCoroutineContext().isActive) return outcome
         if (st != null && !st.matchesPairing(ownerKey)) return outcome
+        // Whatever cut this link may have cut off the other accounts too.
+        if (_state.value.linkConnected) requestAccountChecks()
         _state.update { s ->
             if (hasLiveControlSession(ownerKey)) s
             else s.copy(
@@ -2218,10 +2322,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     internal fun handleAuthUnpaired(hangupReason: String, message: String) {
         val st = store
         val stillPaired = st?.loadPairing() != null
-        if (switching != null && !stillPaired) {
-            cancelSwitch(message)
-            return
-        }
         if (!stillPaired) {
             stopBlePairing()
             closeSoundPlayer()
@@ -2526,7 +2626,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         val shouldDetect = !callActive &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
-                            curState.switchingTo.isEmpty() &&
                             curState.suspendedVmId == null &&
                             curState.isPaired &&
                             (curState.effectiveStage == ScreenStage.STANDBY ||

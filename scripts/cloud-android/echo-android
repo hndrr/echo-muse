@@ -1,7 +1,7 @@
 #!/bin/bash
 # Android 11 仮想端末を起動し、adb で操作できるまで待つ。
 #   echo-android [redroid|lineage]          起動（起動済みなら接続だけ）。省略時は redroid
-#   echo-android demo                       待機画面が開くダミーの登録情報と、サンプルの予定を入れる
+#   echo-android demo [アカウント数]        待機画面が開くダミーの登録情報と、サンプルの予定を入れる
 #   echo-android weather sample|live|error  天気予報の応答を切り替える
 #   echo-android stop                       停止
 W=/opt/echo-android
@@ -57,7 +57,7 @@ case "${1:-}" in
     adb disconnect $D
     quit "^$W/linux " && quit "$W/gateway.py"
     exit ;;
-  demo) demo; exit ;;
+  demo) demo "${2:-}"; exit ;;
   weather) weather "${2:-}"; exit ;;
   '' | redroid) ;;
   lineage) IMAGE=$W/lineage.ext4 INIT=/preinit ;;

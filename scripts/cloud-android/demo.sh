@@ -34,7 +34,9 @@ event() { # タイトル 開始 終了 [追加の列...]
     "--bind eventTimezone:s:${TZ_EVENT:-Asia/Tokyo} $*"
 }
 
-demo() {
+demo() { # [アカウントの数。省略時は1]
+  local count=${1:-1} extra= i
+  [[ $count == [1-9] ]] || { echo "アカウントの数は1〜9で指定してください" >&2; exit 2; }
   local files=/data/data/$APP/files owner tmp pairing token registered
   device shell pm path $APP >/dev/null || { echo "先に Echo Muse をインストールしてください" >&2; exit 1; }
   # 読み取りに失敗したときは、登録がないとみなさずに止める
@@ -79,7 +81,13 @@ E
   rm -rf "$tmp"
   device shell am force-stop $APP
   owner=$(root "stat -c %u:%g /data/data/$APP" | tr -d '\r')
+  for ((i = 2; i <= count; i++)); do
+    extra+="d=$files/accounts/demo$i; mkdir -p \$d; cp sdk_token \$d/; touch \$d/registered; echo Muse$i > \$d/muse-name
+      sed s/\\\"pairing_id\\\":\\\"demo/\&$i/ pairing.json > \$d/pairing.json
+      "
+  done
   root "mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+    $extra
     chmod 600 $files/musegadget/*; chown -R $owner $files; rm pairing.json sdk_token"
   device shell 'sh /data/local/tmp/calendar.sh; rm /data/local/tmp/calendar.sh'
   # 遅いマシンでは -W が先に時間切れになるが、起動は続いている

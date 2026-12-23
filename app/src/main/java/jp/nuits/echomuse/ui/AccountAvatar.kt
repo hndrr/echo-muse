@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Outline
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
@@ -14,6 +16,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
+import jp.nuits.echomuse.service.AccountReach
 import jp.nuits.echomuse.service.PairingAccount
 import jp.nuits.muse.protocol.AvatarAssets
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +74,16 @@ internal class AccountAvatar(context: Context, private val size: Int) : FrameLay
         addView(initial, MATCH_PARENT, MATCH_PARENT)
     }
 
+    /** Dims the character unless the account can be switched to, and removes its color if it cannot. */
+    fun showReach(reach: AccountReach) {
+        val gone = reach == AccountReach.SUSPENDED || reach == AccountReach.UNREACHABLE
+        image.colorFilter = if (gone) ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) else null
+        val strength = if (reach == AccountReach.READY) 1f else 0.45f
+        image.alpha = strength
+        initial.alpha = strength
+        setBackgroundColor(if (gone) 0xFFC3C9D6.toInt() else Color.WHITE)
+    }
+
     fun makeRound(borderColor: Int, borderWidth: Int) {
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) = outline.setOval(0, 0, view.width, view.height)
@@ -94,16 +107,31 @@ internal class AccountAvatar(context: Context, private val size: Int) : FrameLay
     }
 }
 
+internal fun reachColor(reach: AccountReach) = when (reach) {
+    AccountReach.READY -> mint
+    AccountReach.UNKNOWN -> 0xFFD5DCEC.toInt()
+    AccountReach.SUSPENDED -> 0xFFFFD38A.toInt()
+    AccountReach.UNREACHABLE -> 0xFFFF949A.toInt()
+}
+
 // The round standby character. A tap keeps its click action; a horizontal drag
-// slides the neighboring character in and switches to it when released.
+// slides the neighboring character in and switches to it when released. The
+// neighbor slides back out if onSwipe reports that the switch did not happen.
 internal class CharacterCard(
     context: Context,
     private val scope: CoroutineScope,
     private val neighbor: (next: Boolean) -> PairingAccount?,
-    private val onSwipe: (PairingAccount) -> Unit,
+    private val reach: (PairingAccount) -> AccountReach,
+    private val onSwipe: (PairingAccount) -> Boolean,
 ) : FrameLayout(context) {
     val content = FrameLayout(context)
-    private val preview = AccountAvatar(context, 420).apply { visibility = View.GONE }
+    private val previewAvatar = AccountAvatar(context, 420)
+    private val previewReach = context.label("", 25, true).apply { setTextColor(ink) }
+    private val preview = FrameLayout(context).apply {
+        visibility = View.GONE
+        addView(previewAvatar, MATCH_PARENT, MATCH_PARENT)
+        place(previewReach, 110, 316, 200, 50)
+    }
     private val gesture = SwipeGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
     private var settling = false
     private var target: PairingAccount? = null
@@ -147,7 +175,13 @@ internal class CharacterCard(
         val account = neighbor(dx < 0)
         if (account !== target) {
             target = account
-            account?.let { preview.show(it, scope) }
+            account?.let {
+                val state = reach(it)
+                previewAvatar.show(it, scope)
+                previewAvatar.showReach(state)
+                previewReach.text = state.text
+                previewReach.background = roundedBg(reachColor(state), 25f)
+            }
         }
         preview.visibility = View.VISIBLE
         slide(dx.coerceIn(-width.toFloat(), width.toFloat()))
@@ -161,18 +195,31 @@ internal class CharacterCard(
     private fun settle(switch: Boolean) {
         val account = target
         val from = content.translationX
-        val to = if (!switch) 0f else if (from < 0) -width.toFloat() else width.toFloat()
         settling = true
-        // Keep the preview on its own side while returning to zero.
+        val side = if (from < 0) width else -width
+        if (!switch || account == null) {
+            glide(0f, side, ::rest)
+            return
+        }
+        glide(-side.toFloat(), side) {
+            if (onSwipe(account)) rest() else glide(0f, side, ::rest)
+        }
+    }
+
+    // The preview keeps to its own side, even at zero.
+    private fun glide(to: Float, side: Int, end: () -> Unit) {
         content.animate().translationX(to).setDuration(180).setUpdateListener {
-            preview.translationX = content.translationX + if (from < 0) width else -width
+            preview.translationX = content.translationX + side
         }.withEndAction {
             content.animate().setUpdateListener(null)
-            if (switch && account != null) onSwipe(account)
-            settling = false
-            target = null
-            content.translationX = 0f
-            preview.visibility = View.GONE
+            end()
         }.start()
+    }
+
+    private fun rest() {
+        settling = false
+        target = null
+        content.translationX = 0f
+        preview.visibility = View.GONE
     }
 }

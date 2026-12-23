@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import jp.nuits.echomuse.service.AccountReach
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
@@ -271,7 +272,8 @@ class MainActivity : Activity() {
     private lateinit var accountOverlay: FrameLayout
     private lateinit var accountName: TextView
     private lateinit var setupAccounts: TextView
-    private var switchingTo = ""
+    private var accountsShownFor = ""
+    private var showReaches = emptyList<(EchoMuseUiState) -> Unit>()
     private var accountMessage = ""
 
     // Standby views
@@ -285,7 +287,8 @@ class MainActivity : Activity() {
     private lateinit var standbyPrimaryCard: CharacterCard
     private lateinit var standbyAccounts: FrameLayout
     private var otherAccounts = emptyList<PairingAccount>()
-    private var shownAccountsKey: String? = null
+    private var shownAccountsKey: Any? = null
+    private var showBadgeReaches = emptyList<(EchoMuseUiState) -> Unit>()
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
     private lateinit var standbyPrimaryTitle: TextView
@@ -427,6 +430,7 @@ class MainActivity : Activity() {
         calendarPanel.refresh()
         applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
+        EchoMuseRuntime.requestAccountChecks()
         val permissions = EchoMuseRuntime.commandPermissions
         permissions.openSettings = ::openCommandSettings
         val command = permissions.takeOnReturn() ?: return
@@ -504,7 +508,6 @@ class MainActivity : Activity() {
         }
         if (weatherPanel.back(uiScope)) return
         if (accountOverlay.isShown) {
-            if (switchingTo.isNotEmpty()) EchoMuseRuntime.cancelSwitch()
             closeAccounts()
             return
         }
@@ -769,8 +772,10 @@ class MainActivity : Activity() {
         panel.place(portrait, 496, 16, 448, 448)
         val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
         portrait.place(rim, 10, 10, 428, 428)
-        standbyPrimaryCard = CharacterCard(context, uiScope, ::neighborAccount) {
-            EchoMuseRuntime.switchAccount(it)
+        standbyPrimaryCard = CharacterCard(context, uiScope, ::neighborAccount,
+            { EchoMuseRuntime.state.value.reachOf(it) }) { account ->
+            // Draw the new character before the preview that covers it goes away.
+            EchoMuseRuntime.switchAccount(account).also { if (it) renderState(EchoMuseRuntime.state.value) }
         }.apply {
             background = roundedBg(Color.WHITE, 210f)
             outlineProvider = roundedOutline(210f)
@@ -967,11 +972,9 @@ class MainActivity : Activity() {
         standbyContainer.visibility = View.GONE
         visibility = View.VISIBLE
         val current = EchoMuseRuntime.state.value
-        if (current.switchingTo.isNotEmpty()) {
-            place(label(current.switchingTo + " に接続中…", 28, true), 48, 145, 864, 70)
-            place(menuButton("キャンセル") { EchoMuseRuntime.cancelSwitch() }, 350, 258, 260, 64)
-            return@with
-        }
+        accountsShownFor = current.pairedOwnerKey
+        showReaches = emptyList()
+        EchoMuseRuntime.requestAccountChecks()
         place(label("アカウント", 30, true), 40, 28, 160, 54)
         place(roundButton(R.drawable.ic_close, "閉じる", ::closeAccounts), 866, 28, 54, 54)
         if (current.isPaired) {
@@ -1002,16 +1005,29 @@ class MainActivity : Activity() {
 
     private fun accountCard(account: PairingAccount, active: Boolean) = FrameLayout(this).apply {
         val name = account.label().let { if (it == account.identity.bleName) "Muse" else it }
-        contentDescription = if (active) "$name、選択中" else "$name に切り替える"
-        place(AccountAvatar(context, 240).apply {
+        contentDescription = "$name、選択中"
+        val avatar = AccountAvatar(context, 240).apply {
             makeRound(if (active) mint else 0x40FFFFFF, if (active) 8 else 2)
             show(account, uiScope)
-        }, 12, 0, 240, 240)
+        }
+        place(avatar, 12, 0, 240, 240)
         if (active) {
             place(label("選択中", 19, true).apply {
                 setTextColor(ink)
                 background = roundedBg(mint, 18f)
             }, 82, 214, 100, 36)
+        } else {
+            val status = label("", 19, true).apply { setTextColor(ink) }
+            place(status, 52, 214, 160, 36)
+            val showReach = { st: EchoMuseUiState ->
+                val reach = st.reachOf(account)
+                avatar.showReach(reach)
+                status.text = reach.text
+                status.background = roundedBg(reachColor(reach), 18f)
+                contentDescription = "$name に切り替える、${reach.text}"
+            }
+            showReach(EchoMuseRuntime.state.value)
+            showReaches += showReach
         }
         place(label(name, 27, true).apply {
             isSingleLine = true
@@ -1020,8 +1036,8 @@ class MainActivity : Activity() {
         place(label(account.identity.bleName, 17).apply { setTextColor(0xFFB4C1DF.toInt()) }, 0, 300, 264, 30)
         setOnClickListener {
             settingsOverlay.visibility = View.GONE
-            if (!active) EchoMuseRuntime.switchAccount(account)
-            if (EchoMuseRuntime.state.value.switchingTo.isEmpty()) closeAccounts()
+            // Stay here while checking an account that was not reachable.
+            if (active || EchoMuseRuntime.switchAccount(account)) closeAccounts()
         }
     }
 
@@ -1029,21 +1045,40 @@ class MainActivity : Activity() {
     private fun neighborAccount(next: Boolean) = if (next) otherAccounts.firstOrNull() else otherAccounts.lastOrNull()
 
     private fun renderAccountBadges(st: EchoMuseUiState) {
-        if (st.switchingTo.isNotEmpty()) {
-            shownAccountsKey = null
+        val key = st.pairedOwnerKey to st.accountReach.keys
+        if (shownAccountsKey == key) {
+            showBadgeReaches.forEach { it(st) }
             return
         }
-        if (shownAccountsKey == st.pairedOwnerKey) return
-        shownAccountsKey = st.pairedOwnerKey
+        shownAccountsKey = key
+        showBadgeReaches = emptyList()
         otherAccounts = EchoMuseRuntime.otherAccounts()
         standbyAccounts.removeAllViews()
         fun badge(account: PairingAccount, y: Int) {
-            standbyAccounts.place(AccountAvatar(this, 72).apply {
-                makeRound(mint, 3)
-                contentDescription = "${account.label()} に切り替える"
+            val name = account.label()
+            val avatar = AccountAvatar(this, 72).apply {
                 show(account, uiScope)
                 setOnClickListener { EchoMuseRuntime.switchAccount(account) }
-            }, 376, y, 72, 72)
+            }
+            standbyAccounts.place(avatar, 376, y, 72, 72)
+            val mark = ImageView(this).apply { setPadding(5, 5, 5, 5) }
+            standbyAccounts.place(mark, 420, y + 44, 28, 28)
+            val showReach = { state: EchoMuseUiState ->
+                val reach = state.reachOf(account)
+                avatar.showReach(reach)
+                avatar.makeRound(reachColor(reach), 3)
+                avatar.contentDescription = "$name に切り替える、${reach.text}"
+                mark.background = roundedBg(reachColor(reach), 14f, ink, 2)
+                mark.setImageResource(when (reach) {
+                    AccountReach.READY -> R.drawable.ic_check
+                    AccountReach.UNKNOWN -> R.drawable.ic_more
+                    AccountReach.SUSPENDED -> R.drawable.ic_moon
+                    AccountReach.UNREACHABLE -> R.drawable.ic_close
+                })
+                mark.setColorFilter(ink)
+            }
+            showReach(st)
+            showBadgeReaches += showReach
         }
         otherAccounts.firstOrNull()?.let { badge(it, 376) }
         if (otherAccounts.size == 2) badge(otherAccounts[1], 0)
@@ -1209,9 +1244,9 @@ class MainActivity : Activity() {
             if (weatherPanel.visibility == View.VISIBLE) weatherPanel.close()
             if (calendarPanel.visibility == View.VISIBLE) calendarPanel.close()
         }
-        if (switchingTo != st.switchingTo) {
-            switchingTo = st.switchingTo
-            if (switchingTo.isNotEmpty()) showAccounts() else accountOverlay.visibility = View.GONE
+        if (accountOverlay.visibility == View.VISIBLE) {
+            if (accountsShownFor != st.pairedOwnerKey) accountOverlay.visibility = View.GONE
+            else showReaches.forEach { it(st) }
         }
         if (accountMessage != st.accountMessage) {
             accountMessage = st.accountMessage
@@ -1535,6 +1570,11 @@ class MainActivity : Activity() {
 
     private fun showClip(view: TextureView, file: File?, assets: AvatarAssets) {
         view.visibility = if (file == null) View.GONE else View.VISIBLE
+        // The view keeps the last frame of the previous clip. Hide it when that shows another account.
+        if (view.tag != assets.ownerKey) {
+            view.tag = assets.ownerKey
+            view.alpha = 0f
+        }
         if (view === clipTarget && playingClip == file && playingAssets == assets) return
         releaseClip()
         if (!resumed || file == null) return
@@ -1556,6 +1596,10 @@ class MainActivity : Activity() {
             player.isLooping = true
             player.setOnVideoSizeChangedListener { mp, w, h ->
                 if (mp === clipPlayer) applyAspectFitMatrix(view, w, h)
+            }
+            player.setOnInfoListener { mp, what, _ ->
+                if (mp === clipPlayer && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) view.alpha = 1f
+                false
             }
             player.setOnPreparedListener { if (it === clipPlayer) it.start() }
             player.setOnErrorListener { mp, _, _ ->
