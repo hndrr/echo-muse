@@ -35,10 +35,12 @@ event() { # タイトル 開始 終了 [追加の列...]
 }
 
 demo() {
-  local files=/data/data/$APP/files owner tmp
+  local files=/data/data/$APP/files owner tmp pairing
   device shell pm path $APP >/dev/null || { echo "先に Echo Muse をインストールしてください" >&2; exit 1; }
-  if root "cat $files/musegadget/pairing.json 2>/dev/null" | grep -q . &&
-    ! root "cat $files/musegadget/pairing.json" | grep -q '"pairing_id":"demo"'; then
+  # 読み取りに失敗したときは、登録がないとみなさずに止める
+  pairing=$(root "if [ -e $files/musegadget/pairing.json ]; then cat $files/musegadget/pairing.json; else echo none; fi") &&
+    [ -n "$pairing" ] || { echo "登録情報を確認できないため中止しました" >&2; exit 1; }
+  if [ "${pairing%$'\r'}" != none ] && ! echo "$pairing" | grep -q '"pairing_id":"demo"'; then
     echo "登録済みの Muse アカウントがあるため中止しました" >&2; exit 1
   fi
   tmp=$(mktemp -d)

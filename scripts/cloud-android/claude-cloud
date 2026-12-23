@@ -7,22 +7,33 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 export COMPOSE_PROJECT_NAME=echo-muse
 compose() { docker compose --progress quiet -f "$ROOT/compose.yaml" -f "$ROOT/compose.claude.yaml" "$@"; }
+# 今動いている echo-uml run の起動が終わったか
+booted() { compose exec -T android sh -c 'pgrep -f "echo-uml run" | grep -qx "$(cat /var/lib/echo-uml/booted 2>/dev/null)"'; }
 uml() { compose exec -T android echo-uml "$@"; }
 
 # 環境のセットアップスクリプトとセッションでは、プロキシも CA の置き場所も違う。
 # ないパスを直接マウントすると Docker がそこに空のディレクトリを作ってしまうので、あるものだけを集める。
-certificates() {
-  local ca=/var/lib/claude-cloud/ca session=/root/.ccr file
+# 並行して実行したコマンドが読んでいる途中のファイルを変えないよう、内容が違うときだけ置き換える。
+place() { cmp -s "$1" "$2" || cat "$1" > "$2"; }
+certificates() (
+  ca=/var/lib/claude-cloud/ca session=/root/.ccr
   mkdir -p $ca/java $ca/android
+  exec 9>$ca/../ca.lock
+  flock 9
   file=$session/ca-bundle.crt
   [[ -f $file ]] || file=/etc/ssl/certs/ca-certificates.crt
-  cp -L "$file" $ca/ca-bundle.crt
-  cp -L /etc/ssl/certs/java/cacerts $ca/java/cacerts
-  rm -f $ca/android/*
+  place "$file" $ca/ca-bundle.crt
+  place /etc/ssl/certs/java/cacerts $ca/java/cacerts
+  names=" "
   for file in /usr/local/share/ca-certificates/*.crt $session/agent-proxy-ca.crt; do
-    [[ ! -f $file ]] || cp -L "$file" $ca/android/
+    [[ -f $file ]] || continue
+    place "$file" "$ca/android/${file##*/}"
+    names+="${file##*/} "
   done
-}
+  for file in $ca/android/*; do
+    [[ $names == *" ${file##*/} "* ]] || rm -f "$file"
+  done
+)
 
 daemon= # このスクリプトが起動した dockerd の PID
 up() {
@@ -71,14 +82,14 @@ case "${1:-}" in
       compose exec -T android rm -f /var/lib/echo-uml/run.log
       compose exec -T -d android sh -c "exec echo-uml run $device --proxy >/var/lib/echo-uml/run.log 2>&1"
     fi
-    # adb は Android の起動やプロキシの設定より先に応答するので、起動完了の表示を待つ
+    # adb は Android の起動やプロキシの設定より先に応答するので、起動完了の記録を待つ
     for _ in $(seq 100); do
-      log=$(compose exec -T android cat /var/lib/echo-uml/run.log 2>/dev/null) || true
-      case $log in *起動完了*) echo "$result: $device"; exit ;; esac
+      if booted; then echo "$result: $device"; exit; fi
       sleep 2
       compose exec -T android pgrep -f 'echo-uml run' >/dev/null || break
     done
-    echo "起動できませんでした: $log" >&2
+    echo "起動できませんでした" >&2
+    compose exec -T android cat /var/lib/echo-uml/run.log >&2 || true
     exit 1 ;;
   gradle | adb | demo | weather | stop) up; uml "$@" ;;
   *) sed -n '3,5s/^# *//p' "$0" >&2; exit 2 ;;

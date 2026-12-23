@@ -302,6 +302,10 @@ object EchoMuseRuntime {
     }
 
     private var linkLoopJob: Job? = null
+
+    /** Keeps [initialize] from restarting the link until a preview ends. */
+    @Volatile
+    private var previewing = false
     private var linkStopDeferred: CompletableDeferred<Unit>? = null
     private val activeControlLink = AtomicReference<OwnedControlSession?>(null)
     @Volatile
@@ -420,6 +424,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 observeAlarms(ctx)
             }
         }
+        if (previewing) return
         refreshStateFromDisk()
         ensureBackgroundLoops()
     }
@@ -972,6 +977,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         } else {
             // The link loop would overwrite the preview with the real connection state.
             stopLinkLoop()
+            previewing = true
             _state.update { it.preview(mode) ?: it }
         }
         return true
@@ -1779,11 +1785,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         oldStop?.complete(Unit)
         linkLoopJob?.cancel()
         linkLoopJob = null
+        closeSoundPlayer()
         activeControlLink.set(null)
     }
 
     @Synchronized
     private fun restartLinkLoop(forOwnerKey: String = store?.loadPairing()?.pairingId ?: "", clearVmCache: Boolean = false) {
+        previewing = false
         stopLinkLoop(clearVmCache)
         _state.update { s ->
             if (s.isPaired && s.linkConnected) {

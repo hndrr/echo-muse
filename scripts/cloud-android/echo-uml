@@ -161,7 +161,9 @@ enable_proxy() {
     hash=$(openssl x509 -in "$ca" -noout -subject_hash_old)
     [[ $hash =~ ^[0-9a-f]{8}$ ]]
     openssl x509 -in "$ca" | device shell -T "su 0 sh -ec '
-      file=/dev/echo-ca/$hash.0
+      n=0
+      while [ -e /dev/echo-ca/$hash.\$n ]; do n=\$((n + 1)); done
+      file=/dev/echo-ca/$hash.\$n
       cat > \"\$file\"
       chmod 644 \"\$file\"
     '"
@@ -200,7 +202,7 @@ cleanup() {
   kill "$bridge" 2>/dev/null
   if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null; fi
   wait
-  rm -f net.sock proxy.sock adb.sock
+  rm -f net.sock proxy.sock adb.sock booted
 }
 
 boot() {
@@ -210,7 +212,7 @@ boot() {
   [[ -x ./linux && -x ./uml-slirp && -f $READY && -f $IMAGE ]] ||
     { echo "先に echo-uml setup$([[ $SCRIPT != lineage.py ]] || echo " lineage") を実行してください" >&2; exit 1; }
   [[ $(printf %s "$W" | wc -c) -le 95 ]] || { echo "ECHO_UML_HOME のパスが長すぎます" >&2; exit 1; }
-  rm -f net.sock adb.sock
+  rm -f net.sock adb.sock booted
   ./uml-slirp >net.log 2>&1 &
   bridge=$!
   trap cleanup EXIT
@@ -263,6 +265,7 @@ boot() {
         enable_proxy
         echo "Android の HTTP プロキシを有効にしました"
       fi
+      echo $$ > "$W/booted"
       echo "起動完了: $serial"
       return 0
     fi

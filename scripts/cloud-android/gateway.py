@@ -70,9 +70,13 @@ def sample_forecast():
     }
 
 
+def connect(*args, **kwargs):
+    return asyncio.wait_for(asyncio.open_connection(*args, **kwargs), 10)
+
+
 async def connect_upstream(head):
     secure = UPSTREAM.scheme == "https"
-    reader, writer = await asyncio.open_connection(
+    reader, writer = await connect(
         UPSTREAM.hostname, UPSTREAM.port or (443 if secure else 80),
         ssl=ssl.create_default_context() if secure else None)
     if UPSTREAM.username is not None:
@@ -131,10 +135,10 @@ async def handle(reader, writer):
         if UPSTREAM:
             up_reader, up_writer = await connect_upstream(head)
         else:
-            up_reader, up_writer = await asyncio.open_connection(host, int(port))
+            up_reader, up_writer = await connect(host, int(port))
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         await asyncio.gather(copy(reader, up_writer), copy(up_reader, writer))
-    except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
+    except (OSError, asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
         print("failed:", e, flush=True)
         writer.close()
 
