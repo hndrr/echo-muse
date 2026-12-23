@@ -82,10 +82,12 @@ gradle() {
   # Gradle Wrapper は HTTPS_PROXY を自動では参照しない。認証情報は渡さない。
   local proxy
   proxy=$(python3 -I - <<'PY'
+import os
 from urllib.parse import urlsplit
-from urllib.request import getproxies
 for scheme in ("http", "https"):
-    url = urlsplit(getproxies().get(scheme, ""))
+    # getproxies() は小文字の変数が空だと大文字のほうまで無視するので、使わない
+    name = f"{scheme}_proxy"
+    url = urlsplit(os.environ.get(name) or os.environ.get(name.upper()) or "")
     if url.hostname:
         print(f"-D{scheme}.proxyHost={url.hostname} -D{scheme}.proxyPort={url.port or 80}")
 PY
@@ -146,6 +148,7 @@ image() {
   echo "準備完了: $W"
 }
 
+. "$HERE/demo.sh"
 serial=127.0.0.1:15555
 adb_cmd=("$ANDROID_HOME/platform-tools/adb" -L "localfilesystem:$W/adb.sock")
 
@@ -154,8 +157,7 @@ device() {
 }
 
 enable_proxy() {
-  local ca=/usr/local/share/ca-certificates/environment-proxy-ca.crt hash
-  local existing
+  local ca hash existing
   existing=$(device shell 'settings list global | grep -E "^(http_proxy|global_http_proxy_host|global_proxy_pac_url)=.+" || true')
   if [[ -n $existing ]]; then
     echo "端末の既存プロキシ設定を上書きできません" >&2
@@ -163,20 +165,20 @@ enable_proxy() {
   fi
 
   # Android の /dev は tmpfs。システム CA はゲストの起動中だけ追加する。
-  if [[ -f $ca ]]; then
+  device shell "su 0 sh -ec 'cp -R /system/etc/security/cacerts /dev/echo-ca; chmod 755 /dev/echo-ca'"
+  for ca in "$W/forecast.crt" /usr/local/share/ca-certificates/*.crt; do
+    [[ -f $ca ]] || continue
     hash=$(openssl x509 -in "$ca" -noout -subject_hash_old)
     [[ $hash =~ ^[0-9a-f]{8}$ ]]
     openssl x509 -in "$ca" | device shell -T "su 0 sh -ec '
-      dir=/system/etc/security/cacerts
-      cp -R \"\$dir\" /dev/echo-ca
-      file=/dev/echo-ca/$hash.0
-      test ! -e \"\$file\"
+      n=0
+      while [ -e /dev/echo-ca/$hash.\$n ]; do n=\$((n + 1)); done
+      file=/dev/echo-ca/$hash.\$n
       cat > \"\$file\"
-      chmod 755 /dev/echo-ca
       chmod 644 \"\$file\"
-      mount -o bind /dev/echo-ca \"\$dir\"
     '"
-  fi
+  done
+  device shell "su 0 mount -o bind /dev/echo-ca /system/etc/security/cacerts"
 
   device reverse --no-rebind tcp:3128 "localfilesystem:$W/proxy.sock" >/dev/null
   touch "$PROXY_MARK"
@@ -213,6 +215,7 @@ stop_build() {
 cleanup() {
   trap - EXIT INT TERM
   set +e
+  rm -f booted
   stop_build
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
     if kill -0 "$server" 2>/dev/null; then
@@ -236,7 +239,7 @@ boot() {
   [[ -x ./linux && -x ./uml-slirp && -f $READY && -f $IMAGE ]] ||
     { echo "先に echo-uml setup$([[ $SCRIPT != lineage.py ]] || echo " lineage") を実行してください" >&2; exit 1; }
   [[ $(printf %s "$W" | wc -c) -le 95 ]] || { echo "ECHO_UML_HOME のパスが長すぎます" >&2; exit 1; }
-  rm -f net.sock adb.sock
+  rm -f net.sock adb.sock booted
   ./uml-slirp >net.log 2>&1 &
   bridge=$!
   trap cleanup EXIT
@@ -246,7 +249,9 @@ boot() {
 
   if [[ ${1:-} == --proxy ]]; then
     rm -f proxy.sock
-    python3 -I "$HERE/uml-proxy.py" >proxy.log 2>&1 &
+    forecast_cert
+    # プロキシなしの直接接続は、コンテナの中だけで許す
+    python3 -I "$HERE/gateway.py" "$W" "$W/proxy.sock" ${P:+--direct} >proxy.log 2>&1 &
     relay=$!
     for _ in {1..50}; do
       [[ -S proxy.sock ]] && break
@@ -281,11 +286,13 @@ boot() {
     if [[ $(timeout 6 "${adb_cmd[@]}" -s "$serial" shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; then
       # 強制終了などで残った自分の設定も回収する。
       clear_proxy
+      prepare_screen
       if [[ -n $relay ]]; then
         kill -0 "$relay"
         enable_proxy
         echo "Android の HTTP プロキシを有効にしました"
       fi
+      echo $$ > "$W/booted"
       echo "起動完了: $serial"
       return 0
     fi
@@ -297,6 +304,13 @@ boot() {
 
 run() {
   boot "$@"
+  [[ -n $relay ]] || { wait "$guest"; return; }
+  # 中継だけが止まると、端末は動いているのに通信できなくなる
+  while kill -0 "$guest" 2>/dev/null; do
+    kill -0 "$relay" 2>/dev/null ||
+      { echo "中継が止まったため、端末を終了します: $W/proxy.log" >&2; exit 1; }
+    sleep 1
+  done
   wait "$guest"
 }
 
@@ -360,7 +374,7 @@ case ${1:-} in
     echo "$device" > "$W/.device"
     "$command" "$@" 9>&- ;;
   gradle) shift; gradle "$@" ;;
-  adb|stop)
+  adb|demo|stop)
     if [[ ! -S $W/adb.sock ]] || flock -n "$W/lock" true; then
       echo "端末が起動していません" >&2; exit 1
     fi
@@ -373,10 +387,15 @@ case ${1:-} in
         echo "停止を確認できません: $W/boot.log" >&2
         exit 1
       fi
+    elif [[ $1 == demo ]]; then
+      device() { timeout 120 "${adb_cmd[@]}" -s "$serial" "$@"; }
+      demo
     else
       shift
       "${adb_cmd[@]}" -s "$serial" "$@"
     fi ;;
-
-  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
+  weather)
+    [[ -S $W/proxy.sock ]] || { echo "echo-uml run --proxy で起動してください" >&2; exit 1; }
+    weather "${2:-}" ;;
+  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|demo|weather sample|live|error|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
 esac

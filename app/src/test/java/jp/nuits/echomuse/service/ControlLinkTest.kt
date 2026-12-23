@@ -141,15 +141,18 @@ class ControlLinkTest {
     }
 
     @Test fun hangingUpTwiceStaysOnStandbyWithoutLosingTheLink() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(callPhase = CallPhase.SPEAKING))
         val link = open()
         register(link)
-        runtime.applyUiPreview("speaking")
         assertEquals(ScreenStage.CALL, state.effectiveStage)
-        repeat(2) {
+        for (id in listOf("call-1", "call-2")) {
             runtime.hangupCall()
             assertEquals(CallPhase.IDLE, state.callPhase)
             assertEquals(ScreenStage.STANDBY, state.effectiveStage)
             assertTrue(state.linkConnected)
+            endCall(id)
+            runtime.flushPendingEndCalls(owner)
+            assertEquals("the same session still reaches Muse", sent(id), muse.requests.last())
         }
         close(link)
     }

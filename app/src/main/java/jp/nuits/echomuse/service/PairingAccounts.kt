@@ -1,5 +1,7 @@
 package jp.nuits.echomuse.service
 
+import jp.nuits.muse.protocol.AvatarAssets
+import jp.nuits.muse.protocol.AvatarSync
 import jp.nuits.muse.protocol.GadgetStateStore
 import java.io.File
 import java.io.IOException
@@ -18,6 +20,12 @@ internal class PairingAccount(val directory: File) {
         displayName.readText().trim().ifBlank { identity.bleName }
     } catch (_: IOException) {
         identity.bleName
+    }
+
+    // Read-only, so accounts without a live connection keep their last avatar.
+    fun avatar(): AvatarAssets {
+        val pairing = store.loadPairing() ?: return AvatarAssets()
+        return AvatarSync.loadCached(directory, pairing.pairingId)
     }
 
     fun clearName() {
@@ -58,6 +66,13 @@ internal class PairingAccounts(private val files: File) {
 
     @Synchronized
     fun available(): List<PairingAccount> = accounts.filter { it.store.loadPairing() != null }
+
+    // Ordered from the account after the selected one, wrapping around.
+    @Synchronized
+    fun others(): List<PairingAccount> {
+        val current = accounts.indexOf(selected)
+        return (accounts.drop(current + 1) + accounts.take(current)).filter { it.store.loadPairing() != null }
+    }
 
     @Synchronized
     fun begin(): PairingAccount {
