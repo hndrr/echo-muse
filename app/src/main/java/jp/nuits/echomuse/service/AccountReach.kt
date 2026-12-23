@@ -9,9 +9,13 @@ import jp.nuits.muse.protocol.SavedPairing
 import jp.nuits.muse.protocol.ServerHosts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Whether an account that is not in use could be switched to right now. */
 enum class AccountReach(val text: String) {
@@ -50,6 +54,26 @@ internal class AccountCheck(
         AccountReach.UNREACHABLE // For example, unreadable saved data.
     }
 
+    /** Retries until the account answers, but always returns within [limitMs]. */
+    suspend fun retry(store: GadgetStateStore, limitMs: Long, isOnline: () -> Boolean): AccountReach {
+        // A blocked request cannot be cancelled, so leave it behind and ignore its late answer.
+        val attempts = CoroutineScope(Dispatchers.IO).async {
+            var reach = AccountReach.UNREACHABLE
+            while (isOnline()) {
+                reach = run(store, wake = true)
+                if (reach != AccountReach.UNREACHABLE || store.loadPairing() == null) break
+                // A VM that has just been asked to start needs a while.
+                delay(RETRY_MS)
+            }
+            reach
+        }
+        return try {
+            withTimeoutOrNull(limitMs) { attempts.await() } ?: AccountReach.UNREACHABLE
+        } finally {
+            attempts.cancel()
+        }
+    }
+
     private suspend fun check(store: GadgetStateStore, wake: Boolean): AccountReach {
         var pairing = store.loadPairing() ?: return AccountReach.UNREACHABLE
         var (vms, status) = fetchVms(pairing)
@@ -84,6 +108,7 @@ internal class AccountCheck(
 
     private companion object {
         // LinkSession gives up by itself after 20 s to connect and 20 s for the handshake.
+        const val RETRY_MS = 3_000L
         const val HANDSHAKES_MS = 45_000L
     }
 }

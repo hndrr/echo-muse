@@ -140,6 +140,8 @@ data class EchoMuseUiState(
     val addingAccount: Boolean = false,
     /** By [PairingAccount.id], for the accounts that are not in use. */
     val accountReach: Map<String, AccountReach> = emptyMap(),
+    /** Changes when an account is added or found to be no longer paired. */
+    val accountsRevision: Int = 0,
     val accountMessage: String = "",
     val wakeWordEnabled: Boolean = true,
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
@@ -254,8 +256,11 @@ object EchoMuseRuntime {
     internal val alarmPreview = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private var appContext: Context? = null
-    private lateinit var accounts: PairingAccounts
-    private val accountCheck = AccountCheck()
+    @Volatile
+    private var loadedAccounts: PairingAccounts? = null
+    private val accounts get() = checkNotNull(loadedAccounts)
+    private var accountCheck = AccountCheck()
+    private var onlineForTest: Boolean? = null
     private val accountCheckRequests = Channel<Unit>(Channel.CONFLATED)
     private var accountCheckLoopJob: Job? = null
     private var pendingSwitch: PairingAccount? = null
@@ -427,7 +432,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         synchronized(this) {
             if (appContext == null) {
                 appContext = ctx
-                accounts = PairingAccounts(ctx.filesDir)
+                loadedAccounts = PairingAccounts(ctx.filesDir)
                 storeDir = accounts.selected.directory
                 store = accounts.selected.store
                 observeAlarms(ctx)
@@ -517,6 +522,20 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    internal fun attachAccountsForTest(
+        testAccounts: PairingAccounts?,
+        check: AccountCheck = AccountCheck(),
+        online: Boolean? = null,
+        initialState: EchoMuseUiState = EchoMuseUiState(),
+    ) {
+        cancelSwitch()
+        loadedAccounts = testAccounts
+        accountCheck = check
+        onlineForTest = online
+        attachStoreForTest(testAccounts?.selected?.store, testAccounts?.selected?.directory, initialState)
+        refreshStateFromDisk()
+    }
+
     fun refreshStateFromDisk() = refreshStateFromDiskInternal(null)
 
     internal fun availableAccounts() = accounts.available()
@@ -526,7 +545,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     @Synchronized
     fun addAccount() {
         if (accounts.adding != null || isCallActive) return
-        dropPendingSwitch()
+        cancelSwitch()
         try {
             val candidate = accounts.begin()
             _state.update { it.copy(addingAccount = true, setupOverrideStep = 2,
@@ -548,22 +567,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (isCallActive || accounts.adding != null) return false
         if (account === accounts.selected || account !in accounts.available()) return false
         if (pendingSwitch === account) return false
-        dropPendingSwitch()
+        cancelSwitch()
         _state.update { it.copy(accountMessage = "") }
-        if (_state.value.accountReach[account.id] == AccountReach.READY) return useAccount(account)
+        if (_state.value.accountReach[account.id] == AccountReach.READY && isNetworkOnline()) return useAccount(account)
         setReach(account, AccountReach.UNKNOWN)
         _state.update { it.copy(accountMessage = "${account.label()} につながるか確認しています") }
         pendingSwitch = account
         pendingSwitchJob = scope.launch {
-            val deadline = SystemClock.elapsedRealtime() + SWITCH_CHECK_MS
-            var reach: AccountReach
-            while (true) {
-                reach = if (isNetworkOnline()) accountCheck.run(account.store, wake = true) else AccountReach.UNREACHABLE
-                // A VM that has just been asked to start needs a while.
-                if (reach != AccountReach.UNREACHABLE || !isNetworkOnline() ||
-                    account.store.loadPairing() == null || SystemClock.elapsedRealtime() >= deadline) break
-                delay(3_000L)
-            }
+            val reach = accountCheck.retry(account.store, SWITCH_CHECK_MS, ::isNetworkOnline)
             finishPendingSwitch(account, reach, currentCoroutineContext()[Job])
         }
         return false
@@ -587,8 +598,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(accountMessage = message) }
     }
 
+    /** Keeps the current account even if the one being checked answers later. */
     @Synchronized
-    private fun dropPendingSwitch() {
+    fun cancelSwitch() {
         if (pendingSwitch == null) return
         pendingSwitchJob?.cancel()
         pendingSwitch = null
@@ -647,6 +659,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             setReach(account, reach)
         } else {
             _state.update { it.copy(accountReach = it.accountReach - account.id,
+                accountsRevision = it.accountsRevision + 1,
                 accountMessage = "${account.label()} の登録が無効になりました。もう一度追加してください") }
         }
         return paired
@@ -686,7 +699,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             _state.update { it.copy(pairingStatusText = "登録を保存できませんでした。もう一度お試しください") }
             return
         }
-        _state.update { it.copy(addingAccount = false, setupOverrideStep = null) }
+        _state.update { it.copy(addingAccount = false, setupOverrideStep = null,
+            accountsRevision = it.accountsRevision + 1) }
         switchAccount(account)
         _state.update { it.copy(accountMessage = "追加しました。接続を確認できたら切り替えます") }
     }
@@ -696,7 +710,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         onBeforeAvatarReconcileForTest: (() -> Unit)? = null,
     ) {
         val (st, baseDir) = synchronized(this) { (store ?: return) to storeDir }
-        val setupStore = if (::accounts.isInitialized) accounts.adding?.store ?: st else st
+        val setupStore = if (loadedAccounts != null) accounts.adding?.store ?: st else st
         val ident = setupStore.loadOrCreateIdentity()
         val token = try { setupStore.loadSdkToken() } catch (_: Exception) { null }
         val initialPairing = st.loadPairing()
@@ -736,7 +750,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             val effectiveName = when {
                 sameOwner -> prev.museName
                 pairing == null -> "Muse"
-                ::accounts.isInitialized && accounts.selected.store === st -> accounts.selected.label()
+                loadedAccounts != null && accounts.selected.store === st -> accounts.selected.label()
                 else -> ident.bleName
             }
             prev.copy(
@@ -776,8 +790,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    fun setSdkToken(rawToken: String): Result<Unit> {
-        val st = accounts.adding?.store ?: store ?: return Result.failure(IllegalStateException("Not initialized"))
+    private fun setupStore() = loadedAccounts?.adding?.store ?: store
+
+    /** Stops a pending switch and returns the store that the entered token belongs to. */
+    @Synchronized
+    internal fun beginTokenInput(): GadgetStateStore? {
+        cancelSwitch()
+        return setupStore()
+    }
+
+    @Synchronized
+    internal fun setSdkToken(rawToken: String, target: GadgetStateStore? = setupStore()): Result<Unit> {
+        val st = target ?: return Result.failure(IllegalStateException("Not initialized"))
+        if (st !== setupStore()) {
+            return Result.failure(IllegalStateException("入力中にアカウントが変わったため、保存しませんでした"))
+        }
         return try {
             st.saveSdkToken(rawToken)
             refreshStateFromDisk()
@@ -796,6 +823,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     fun openSetupStep(step: Int?) {
+        cancelSwitch()
         if (step == null) {
             stopBlePairing()
             if (accounts.adding != null) {
@@ -824,6 +852,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     @Synchronized
     fun startBlePairing(timeoutSec: Int = 600) {
         val ctx = appContext ?: return
+        cancelSwitch()
         val addition = accounts.adding
         val st = addition?.store ?: store ?: return
         stopBlePairing()
@@ -1020,6 +1049,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun unpairDevice() {
+        cancelSwitch()
         hangupCall("unpair")
         stopBlePairing()
         closeSoundPlayer()
@@ -1073,8 +1103,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (mode == "alarm") return BuildConfig.DEBUG && alarmPreview.tryEmit(Unit)
         if (mode != "reset" && _state.value.preview(mode) == null) return false
         // Leave a real account change alone; its screens are already showing.
-        if (::accounts.isInitialized && accounts.adding != null) return false
-        dropPendingSwitch()
+        if (loadedAccounts != null && accounts.adding != null) return false
+        cancelSwitch()
         if (isCallActive) hangupCall("ui_preview")
         stopBlePairing()
         if (mode == "reset") {
@@ -1087,7 +1117,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             stopLinkLoop()
             previewing = true
             _state.update { it.preview(mode) ?: it }
-            if (mode == "accounts" && ::accounts.isInitialized) {
+            if (mode == "accounts" && loadedAccounts != null) {
                 val shown = listOf(AccountReach.READY, AccountReach.SUSPENDED, AccountReach.UNREACHABLE, AccountReach.UNKNOWN)
                 accounts.others().forEachIndexed { index, account -> setReach(account, shown[index % shown.size]) }
             }
@@ -2109,8 +2139,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             AvatarAssets()
         }
         val name = resolvedMuseName?.takeIf { it.isNotBlank() }
-            ?: if (::accounts.isInitialized) accounts.selected.label() else "Muse"
-        if (::accounts.isInitialized && !resolvedMuseName.isNullOrBlank()) {
+            ?: if (loadedAccounts != null) accounts.selected.label() else "Muse"
+        if (loadedAccounts != null && !resolvedMuseName.isNullOrBlank()) {
             accounts.selected.rememberName(resolvedMuseName)
         }
         _state.update { prev ->
@@ -2679,6 +2709,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     private fun isNetworkOnline(): Boolean {
+        onlineForTest?.let { return it }
         val ctx = appContext ?: return false
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val net = cm.activeNetwork ?: return false

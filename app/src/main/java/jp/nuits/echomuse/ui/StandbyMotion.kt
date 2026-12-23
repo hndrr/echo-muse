@@ -3,6 +3,7 @@ package jp.nuits.echomuse.ui
 import android.animation.ValueAnimator
 import android.os.SystemClock
 import android.view.View
+import kotlin.math.abs
 import kotlin.random.Random
 
 internal class StandbyMotion(
@@ -10,6 +11,8 @@ internal class StandbyMotion(
     private val lake: View,
     private val shade: View,
     private val portrait: View,
+    private val circle: View,
+    private val badges: View,
     private val clock: View,
     private val talk: View,
     private val icons: List<View>,
@@ -19,6 +22,13 @@ internal class StandbyMotion(
     private var nextWalk = 0L
     private var nextShift = 0L
     private var drift = 0
+    private var progress = 0f
+    /** The badges take the outer side, so the circle leans toward the middle of the screen. */
+    var badgesShown = false
+        set(value) {
+            field = value
+            placeCircle()
+        }
     private val shifts = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
     private val animator = ValueAnimator.ofFloat(0f, 1f)
 
@@ -70,6 +80,11 @@ internal class StandbyMotion(
             shade.alpha = x
             // Clock above the portrait, talk button below, in both directions.
             portrait.move(-480 * x, 48 * lift + 12 * hop, 1 - .49f * lift, 3 * hop)
+            progress = x
+            placeCircle()
+            // Change corners while faded out, so that they never cross the face.
+            badges.translationX = if (x < .5f) 0f else -332f
+            badges.alpha = (abs(x - .5f) * 4 - 1).coerceIn(0f, 1f)
             clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
             talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
             order.forEachIndexed { i, icon ->
@@ -79,6 +94,10 @@ internal class StandbyMotion(
             }
         }
         animator.start()
+    }
+
+    private fun placeCircle() {
+        circle.translationX = if (badgesShown) 56 * progress else 0f
     }
 
     private fun View.move(x: Float, y: Float, scale: Float, angle: Float) {

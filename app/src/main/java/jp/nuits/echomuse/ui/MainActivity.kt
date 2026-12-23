@@ -273,6 +273,7 @@ class MainActivity : Activity() {
     private lateinit var accountName: TextView
     private lateinit var setupAccounts: TextView
     private var accountsShownFor = ""
+    private var accountsShownRevision = 0
     private var showReaches = emptyList<(EchoMuseUiState) -> Unit>()
     private var accountMessage = ""
 
@@ -285,6 +286,7 @@ class MainActivity : Activity() {
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: CharacterCard
+    private lateinit var standbyCircle: FrameLayout
     private lateinit var standbyAccounts: FrameLayout
     private var otherAccounts = emptyList<PairingAccount>()
     private var shownAccountsKey: Any? = null
@@ -766,39 +768,44 @@ class MainActivity : Activity() {
         panel.place(clock, 35, 105, 440, 256)
         clock.pivotY = 105f
         clock.pivotX = 172f
-        val portrait = FrameLayout(context).apply {
-            background = roundedBg(0x17FFFFFF, 224f)
-        }
+        val portrait = FrameLayout(context).apply { clipChildren = false }
         panel.place(portrait, 496, 16, 448, 448)
-        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
-        portrait.place(rim, 10, 10, 428, 428)
+        // Leaves room for the badges on the outer side.
+        standbyCircle = FrameLayout(context).apply {
+            background = roundedBg(0x17FFFFFF, 196f)
+            pivotX = 0f
+            pivotY = 196f
+        }
+        portrait.place(standbyCircle, 0, 28, 392, 392)
+        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 187f) }
+        standbyCircle.place(rim, 9, 9, 374, 374)
         standbyPrimaryCard = CharacterCard(context, uiScope, ::neighborAccount,
             { EchoMuseRuntime.state.value.reachOf(it) }) { account ->
             // Draw the new character before the preview that covers it goes away.
             EchoMuseRuntime.switchAccount(account).also { if (it) renderState(EchoMuseRuntime.state.value) }
         }.apply {
-            background = roundedBg(Color.WHITE, 210f)
-            outlineProvider = roundedOutline(210f)
+            background = roundedBg(Color.WHITE, 184f)
+            outlineProvider = roundedOutline(184f)
             clipToOutline = true
         }
-        portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
+        standbyCircle.place(standbyPrimaryCard, 12, 12, 368, 368)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        standbyPrimaryCard.content.place(standbyAvatarImage, 19, 38, 382, 382)
+        standbyPrimaryCard.content.place(standbyAvatarImage, 17, 33, 335, 335)
         standbyAvatarVideo = avatarVideo()
-        standbyPrimaryCard.content.place(standbyAvatarVideo, 19, 38, 382, 382)
+        standbyPrimaryCard.content.place(standbyAvatarVideo, 17, 33, 335, 335)
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.content.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        // The badges sit in the corners outside the circle and move with it.
+        // The badges sit in the corners outside the circle, on the outer side of the screen.
         standbyAccounts = FrameLayout(context)
         portrait.addView(standbyAccounts, MATCH_PARENT, MATCH_PARENT)
         talk = label("", 25, true).apply {
             setTextColor(ink)
         }
         panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand))
+        walk = StandbyMotion(panel, lake, shade, portrait, standbyCircle, standbyAccounts, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -962,6 +969,8 @@ class MainActivity : Activity() {
     }
 
     private fun closeAccounts() {
+        // Leaving this screen or choosing the current account means staying with it.
+        EchoMuseRuntime.cancelSwitch()
         accountOverlay.visibility = View.GONE
         renderState(EchoMuseRuntime.state.value)
     }
@@ -973,6 +982,7 @@ class MainActivity : Activity() {
         visibility = View.VISIBLE
         val current = EchoMuseRuntime.state.value
         accountsShownFor = current.pairedOwnerKey
+        accountsShownRevision = current.accountsRevision
         showReaches = emptyList()
         EchoMuseRuntime.requestAccountChecks()
         place(label("アカウント", 30, true), 40, 28, 160, 54)
@@ -1045,7 +1055,7 @@ class MainActivity : Activity() {
     private fun neighborAccount(next: Boolean) = if (next) otherAccounts.firstOrNull() else otherAccounts.lastOrNull()
 
     private fun renderAccountBadges(st: EchoMuseUiState) {
-        val key = st.pairedOwnerKey to st.accountReach.keys
+        val key = st.pairedOwnerKey to st.accountsRevision
         if (shownAccountsKey == key) {
             showBadgeReaches.forEach { it(st) }
             return
@@ -1053,22 +1063,27 @@ class MainActivity : Activity() {
         shownAccountsKey = key
         showBadgeReaches = emptyList()
         otherAccounts = EchoMuseRuntime.otherAccounts()
+        // Without badges the character fills the whole space.
+        val scale = if (otherAccounts.isEmpty()) 448f / 392 else 1f
+        standbyCircle.scaleX = scale
+        standbyCircle.scaleY = scale
+        walk.badgesShown = otherAccounts.isNotEmpty()
         standbyAccounts.removeAllViews()
         fun badge(account: PairingAccount, y: Int) {
             val name = account.label()
-            val avatar = AccountAvatar(this, 72).apply {
+            val avatar = AccountAvatar(this, 116).apply {
                 show(account, uiScope)
                 setOnClickListener { EchoMuseRuntime.switchAccount(account) }
             }
-            standbyAccounts.place(avatar, 376, y, 72, 72)
-            val mark = ImageView(this).apply { setPadding(5, 5, 5, 5) }
-            standbyAccounts.place(mark, 420, y + 44, 28, 28)
+            standbyAccounts.place(avatar, 332, y, 116, 116)
+            val mark = ImageView(this).apply { setPadding(6, 6, 6, 6) }
+            standbyAccounts.place(mark, 412, y + 80, 36, 36)
             val showReach = { state: EchoMuseUiState ->
                 val reach = state.reachOf(account)
                 avatar.showReach(reach)
                 avatar.makeRound(reachColor(reach), 3)
                 avatar.contentDescription = "$name に切り替える、${reach.text}"
-                mark.background = roundedBg(reachColor(reach), 14f, ink, 2)
+                mark.background = roundedBg(reachColor(reach), 18f, ink, 2)
                 mark.setImageResource(when (reach) {
                     AccountReach.READY -> R.drawable.ic_check
                     AccountReach.UNKNOWN -> R.drawable.ic_more
@@ -1080,14 +1095,14 @@ class MainActivity : Activity() {
             showReach(st)
             showBadgeReaches += showReach
         }
-        otherAccounts.firstOrNull()?.let { badge(it, 376) }
+        otherAccounts.firstOrNull()?.let { badge(it, 332) }
         if (otherAccounts.size == 2) badge(otherAccounts[1], 0)
         if (otherAccounts.size > 2) {
-            standbyAccounts.place(label("+${otherAccounts.size - 1}", 25, true).apply {
-                background = roundedBg(0xB50B142C.toInt(), 36f, mint, 3)
+            standbyAccounts.place(label("+${otherAccounts.size - 1}", 38, true).apply {
+                background = roundedBg(0xB50B142C.toInt(), 58f, mint, 3)
                 contentDescription = "ほかのアカウントを選ぶ"
                 setOnClickListener { showAccounts() }
-            }, 376, 0, 72, 72)
+            }, 332, 0, 116, 116)
         }
     }
 
@@ -1160,6 +1175,7 @@ class MainActivity : Activity() {
     }
 
     private fun showTokenInputDialog() {
+        val target = EchoMuseRuntime.beginTokenInput()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(6))
@@ -1196,10 +1212,10 @@ class MainActivity : Activity() {
             .setTitle("Muse Gadget SDKトークンを入力")
             .setView(container)
             .setPositiveButton("保存") { _, _ ->
-                val res = EchoMuseRuntime.setSdkToken(input.text.toString())
+                val res = EchoMuseRuntime.setSdkToken(input.text.toString(), target)
                 if (res.isFailure) {
                     AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("トークン形式エラー")
+                        .setTitle("トークンを保存できません")
                         .setMessage(res.exceptionOrNull()?.message ?: "無効なトークンです")
                         .setPositiveButton("再入力") { _, _ -> showTokenInputDialog() }
                         .setNegativeButton("キャンセル", null)
@@ -1246,6 +1262,7 @@ class MainActivity : Activity() {
         }
         if (accountOverlay.visibility == View.VISIBLE) {
             if (accountsShownFor != st.pairedOwnerKey) accountOverlay.visibility = View.GONE
+            else if (accountsShownRevision != st.accountsRevision) showAccounts()
             else showReaches.forEach { it(st) }
         }
         if (accountMessage != st.accountMessage) {

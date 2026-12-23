@@ -74,6 +74,18 @@ class AccountCheckTest {
         assertEquals(1, refreshes)
     }
 
+    @Test fun retryStopsAtTheLimitAndIgnoresALateAnswer() {
+        val slow = AccountCheck(
+            fetchVms = { Thread.sleep(1_500); vms to 200 },
+            session = { store, pairing, _ -> muse.session { store.pairingMatchesOwner(pairing.pairingId) } },
+        )
+        val started = System.nanoTime()
+        assertEquals(AccountReach.UNREACHABLE, runBlocking { slow.retry(store, 200) { true } })
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_200)
+        assertEquals(AccountReach.READY, runBlocking { check.retry(store, 5_000) { true } })
+        assertEquals(AccountReach.UNREACHABLE, runBlocking { check.retry(store, 5_000) { false } })
+    }
+
     @Test fun rejectedOrMissingPairingIsUnreachable() {
         validToken = "new"
         assertEquals(AccountReach.UNREACHABLE, reach())

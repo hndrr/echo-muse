@@ -62,7 +62,7 @@ private fun firstFrame(clip: File): Bitmap? {
     }
 }
 
-// Uses the same proportions as the 420 px character on the standby screen.
+// Uses the same proportions as the 420 px character on the call screen.
 internal class AccountAvatar(context: Context, private val size: Int) : FrameLayout(context) {
     private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val initial = context.label("", size * 2 / 5, true).apply { setTextColor(ink) }
@@ -125,12 +125,12 @@ internal class CharacterCard(
     private val onSwipe: (PairingAccount) -> Boolean,
 ) : FrameLayout(context) {
     val content = FrameLayout(context)
-    private val previewAvatar = AccountAvatar(context, 420)
+    private val previewAvatar = AccountAvatar(context, 368)
     private val previewReach = context.label("", 25, true).apply { setTextColor(ink) }
     private val preview = FrameLayout(context).apply {
         visibility = View.GONE
         addView(previewAvatar, MATCH_PARENT, MATCH_PARENT)
-        place(previewReach, 110, 316, 200, 50)
+        place(previewReach, 84, 272, 200, 50)
     }
     private val gesture = SwipeGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
     private var settling = false
