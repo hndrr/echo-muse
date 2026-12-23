@@ -13,6 +13,19 @@ class AgendaTest {
     private val west = ZoneId.of("America/Los_Angeles")
     private val date = LocalDate.parse("2026-12-23")
 
+    @Test fun readPermissionDoesNotOverrideTheLockScreen() {
+        for (granted in listOf(true, false)) {
+            assertEquals(CalendarAccess.LOCKED, calendarAccess(true, true, granted))
+            assertEquals(CalendarAccess.LOCKED, calendarAccess(true, false, granted))
+            assertEquals(CalendarAccess.LOCKED, calendarAccess(false, true, granted))
+        }
+    }
+
+    @Test fun onlyAnUnlockedDeviceWithPermissionCanReadEvents() {
+        assertEquals(CalendarAccess.NEEDS_PERMISSION, calendarAccess(false, false, false))
+        assertEquals(CalendarAccess.ALLOWED, calendarAccess(false, false, true))
+    }
+
     @Test fun gridStartsOnSundayAndFitsSixWeekMonths() {
         val dates = MonthGrid(YearMonth.of(2026, 8), tokyo).dates
         assertEquals(42, dates.size)

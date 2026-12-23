@@ -10,11 +10,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import jp.nuits.echomuse.calendar.AgendaItem
+import jp.nuits.echomuse.calendar.CalendarAccess
 import jp.nuits.echomuse.calendar.DeviceCalendar
 import jp.nuits.echomuse.calendar.MonthGrid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
@@ -35,6 +37,7 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
     private var zone = ZoneId.systemDefault()
     private var grid = MonthGrid(YearMonth.from(today), zone)
     private var items = emptyList<AgendaItem>()
+    private var access = CalendarAccess.LOCKED
     private var loading = false
     private var failed = false
     private var query: Job? = null
@@ -57,7 +60,13 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
 
     fun close() {
         visibility = GONE
+        clearContent()
+    }
+
+    // Discard titles, dots and accessibility descriptions before the screen can relock.
+    fun clearContent() {
         query?.cancel()
+        query = null
         items = emptyList()
         removeAllViews()
     }
@@ -66,10 +75,10 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
         if (visibility == VISIBLE) load(selected)
     }
 
-    fun checkDay() {
+    fun checkForChanges() {
         if (visibility != VISIBLE) return
         val now = LocalDate.now()
-        if (today != now || zone != ZoneId.systemDefault()) {
+        if (childCount == 0 || today != now || zone != ZoneId.systemDefault() || access != calendar.access) {
             val followToday = selected == today
             today = now
             load(if (followToday) now else selected)
@@ -83,7 +92,8 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
         grid = MonthGrid(YearMonth.from(date), zone)
         items = emptyList()
         failed = false
-        loading = calendar.canRead()
+        access = calendar.access
+        loading = access == CalendarAccess.ALLOWED
         render()
         if (!loading) return
         query = scope.launch {
@@ -92,6 +102,7 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                ensureActive()
                 failed = true
             }
             loading = false
@@ -121,6 +132,15 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
     }
 
     private fun render() {
+        // A query may have finished after the screen locked or permission was revoked.
+        if (access == CalendarAccess.ALLOWED) {
+            access = calendar.access
+            if (access != CalendarAccess.ALLOWED) {
+                query?.cancel()
+                items = emptyList()
+                loading = false
+            }
+        }
         removeAllViews()
         place(context.label(grid.month.format(monthFormat), 31, true).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -169,7 +189,8 @@ internal class CalendarPanel(context: Context) : FrameLayout(context) {
         val title = if (selected == today) "今日の予定" else selected.format(dateFormat)
         place(context.label(title, 25, true).apply { gravity = Gravity.CENTER_VERTICAL }, 610, 105, 305, 46)
         when {
-            !calendar.canRead() -> {
+            access == CalendarAccess.LOCKED -> hint("予定を見るには端末のロックを解除してください")
+            access == CalendarAccess.NEEDS_PERMISSION -> {
                 place(context.label("本体のカレンダーに同期した予定を表示します。どの Muse アカウントからも見られます。", 19).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     setTextColor(muted)

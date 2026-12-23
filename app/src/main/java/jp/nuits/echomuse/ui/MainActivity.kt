@@ -376,7 +376,7 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
-                if (resumed) calendarPanel.checkDay()
+                if (resumed && hasWindowFocus()) calendarPanel.checkForChanges()
                 if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
                     !accountOverlay.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown,
@@ -480,6 +480,9 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (resumed && ::calendarPanel.isInitialized && calendarPanel.visibility == View.VISIBLE) {
+            if (hasFocus) calendarPanel.checkForChanges() else calendarPanel.clearContent()
+        }
         if (hasFocus) applyImmersiveFullscreen()
     }
 
@@ -527,6 +530,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        calendarPanel.clearContent()
         alarmPanel.stopPreview()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
@@ -591,7 +595,7 @@ class MainActivity : Activity() {
         if (requestCode == REQ_CALENDAR) {
             val denied = grantResults.firstOrNull() == PackageManager.PERMISSION_DENIED
             getPreferences(MODE_PRIVATE).edit().putBoolean("calendarDenied", denied).apply()
-            calendarPanel.refresh()
+            if (resumed) calendarPanel.refresh()
             return
         }
         EchoMuseRuntime.refreshPermissions()
@@ -1136,8 +1140,11 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
-        if (stage != ScreenStage.STANDBY && weatherPanel.isShown) weatherPanel.close()
-        if (stage != ScreenStage.STANDBY && calendarPanel.isShown) calendarPanel.close()
+        val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
+        if (stage != ScreenStage.STANDBY || showSuspended) {
+            if (weatherPanel.visibility == View.VISIBLE) weatherPanel.close()
+            if (calendarPanel.visibility == View.VISIBLE) calendarPanel.close()
+        }
         if (switchingTo != st.switchingTo) {
             switchingTo = st.switchingTo
             if (switchingTo.isNotEmpty()) showAccounts() else accountOverlay.visibility = View.GONE
@@ -1183,7 +1190,6 @@ class MainActivity : Activity() {
         perimeterView.setSignal(sig, applyLowBrightness)
         perimeterView.setCountdown(if (sig == PerimeterFrameView.SignalMode.LISTENING) st.hangupSeconds else 0)
 
-        val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended && !accountOverlay.isShown) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
