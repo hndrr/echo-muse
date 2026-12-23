@@ -1,4 +1,7 @@
+import com.android.build.api.artifact.SingleArtifact
 import groovy.json.JsonSlurper
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 plugins {
     id("com.android.application")
@@ -91,6 +94,23 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("persona
         it.versionCode.set(personalVersion ?: 1)
         it.versionName.set("0.1.0-" + personalLabel)
     }
+
+    // The SDK installer extends AppCompatActivity. Inheriting our platform theme crashes it.
+    val manifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+    val verifyInstaller = tasks.register("verifyPersonalInstallerTheme") {
+        inputs.file(manifest)
+        doLast {
+            val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifest.get().asFile)
+            val activities = document.getElementsByTagName("activity")
+            val installer = (0 until activities.length).map { activities.item(it) as Element }.singleOrNull {
+                it.getAttribute("android:name") == "com.google.firebase.appdistribution.impl.InstallActivity"
+            }
+            check(installer?.getAttribute("android:theme") == "@style/Theme.AppCompat.NoActionBar") {
+                "Firebase InstallActivity に AppCompat テーマが必要です"
+            }
+        }
+    }
+    tasks.matching { it.name == "assemblePersonal" }.configureEach { dependsOn(verifyInstaller) }
 }
 
 val verifyPersonal = tasks.register("verifyPersonal") {

@@ -106,6 +106,7 @@ jobs:
       group: echo-owner-distribution
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
@@ -183,12 +184,22 @@ jobs:
           app = f"projects/{app_id.split(':')[1]}/apps/{app_id}"
           releases = app + "/releases"
 
+          def github(path, field):
+              endpoint = f"repos/{env['GITHUB_REPOSITORY']}/{path}"
+              return subprocess.check_output(["gh", "api", endpoint, "--jq", field],
+                                             env={"GH_TOKEN": env["GH_TOKEN"], "PATH": env["PATH"], "HOME": env["HOME"]},
+                                             text=True).strip()
+
           def current():
-              endpoint = f"repos/{env['GITHUB_REPOSITORY']}/branches/develop"
-              tip = subprocess.check_output(["gh", "api", endpoint, "--jq", ".commit.sha"],
-                                            env={"GH_TOKEN": env["GH_TOKEN"], "PATH": env["PATH"], "HOME": env["HOME"]},
-                                            text=True).strip()
-              return tip == env["GITHUB_SHA"]
+              return github("branches/develop", ".commit.sha") == env["GITHUB_SHA"]
+
+          def already_succeeded():
+              # A successful run can also be manually re-run. Don't notify the group twice.
+              for attempt in range(int(env["GITHUB_RUN_ATTEMPT"]) - 1, 0, -1):
+                  path = f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{attempt}"
+                  if github(path, ".conclusion") == "success":
+                      return True
+              return False
 
           def api(path, data=None):
               headers = {"Authorization": "Bearer " + env["ACCESS"]}
@@ -204,16 +215,10 @@ jobs:
               with request.urlopen(req, timeout=90) as response:
                   return json.loads(response.read() or b"{}")
 
-          def distribute():
-              if not re.fullmatch(r"1:[0-9]+:android:[a-f0-9]+", app_id):
-                  raise ValueError()
-              latest = api(releases + "?pageSize=1").get("releases", [])
-              if latest and int(latest[0]["buildVersion"]) >= code:
-                  print("Skipping existing or newer build.")
-                  return
+          def upload():
               apk = (Path(env["RUNNER_TEMP"]) / "signed.apk").read_bytes()
               if not current():
-                  return
+                  return None
               operation = api(releases + ":upload", apk)
               for _ in range(60):
                   if operation.get("done"):
@@ -221,10 +226,32 @@ jobs:
                   time.sleep(3)
                   operation = api(operation["name"])
               result = operation["response"]
-              release = result["release"]
-              if (result["result"] != "RELEASE_CREATED" or int(release["buildVersion"]) != code or
-                      not release["name"].startswith(releases + "/")):
+              if result["result"] != "RELEASE_CREATED":
                   raise ValueError()
+              return result["release"]
+
+          def distribute():
+              if not re.fullmatch(r"1:[0-9]+:android:[a-f0-9]+", app_id):
+                  raise ValueError()
+              latest = api(releases + "?pageSize=1").get("releases", [])
+              latest_code = int(latest[0]["buildVersion"]) if latest else 0
+              if latest_code > code:
+                  print("A newer build is already available.")
+                  return
+              if latest_code == code:
+                  # Upload may have completed before polling or distribution failed.
+                  release = latest[0]
+              else:
+                  release = upload()
+                  if release is None:
+                      return
+              if (int(release["buildVersion"]) != code or
+                      release["displayVersion"] != f"0.1.0-ci-{env['GITHUB_SHA'][:12]}" or
+                      not re.fullmatch(re.escape(releases) + r"/[A-Za-z0-9_-]+", release["name"])):
+                  raise ValueError()
+              if latest_code == code and already_succeeded():
+                  print("Skipping previously successful distribution.")
+                  return
               if current():
                   api(release["name"] + ":distribute", {"groupAliases": ["echo-muse"]})
                   print(f"Distributed build {code}.")
