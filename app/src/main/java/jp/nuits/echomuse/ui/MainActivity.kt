@@ -765,18 +765,14 @@ class MainActivity : Activity() {
         portrait.place(rim, 10, 10, 428, 428)
         standbyPrimaryCard = object : FrameLayout(context) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    if (kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
-                    // Errors keep the portrait's tap (reconnect) and long press (Wi-Fi settings).
-                    if (talkButtonOnly && EchoMuseRuntime.state.value.errorSeverity == ErrorSeverity.NONE) return false
-                }
+                if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                    kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
                 return super.dispatchTouchEvent(event)
             }
         }.apply {
             background = roundedBg(Color.WHITE, 210f)
             outlineProvider = roundedOutline(210f)
             clipToOutline = true
-            contentDescription = "Muse と話す"
         }
         portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -790,7 +786,6 @@ class MainActivity : Activity() {
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
         talk = label("", 25, true).apply {
             setTextColor(ink)
-            setOnClickListener { standbyPrimaryCard.performClick() }
         }
         panel.place(talk, 40, 372, 438, 74)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand))
@@ -1043,7 +1038,7 @@ class MainActivity : Activity() {
             tapArea.option(name) {
                 talkButtonOnly = index == 0
                 getPreferences(MODE_PRIVATE).edit().putBoolean("talkButtonOnly", talkButtonOnly).apply()
-                renderSettings(EchoMuseRuntime.state.value)
+                renderState(EchoMuseRuntime.state.value)
             }
         }
         wakeSwitch = android.widget.Switch(context).apply {
@@ -1257,6 +1252,26 @@ class MainActivity : Activity() {
             standbyNightBtn.icon(if (st.nightDimEnabled) R.drawable.ic_sun else R.drawable.ic_moon, 26)
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) "通常の明るさ" else "夜間モード"
         }
+        val onTap = View.OnClickListener {
+            when (st.errorSeverity) {
+                ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
+                ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
+                else -> EchoMuseRuntime.startVoiceCall()
+            }
+        }
+        talk.setOnClickListener(onTap)
+        // Errors keep the portrait's tap and long press whatever the setting is.
+        val portraitTaps = !talkButtonOnly || st.errorSeverity != ErrorSeverity.NONE
+        val networkError = st.errorSeverity == ErrorSeverity.NETWORK_WARNING
+        standbyPrimaryCard.setOnClickListener(if (portraitTaps) onTap else null)
+        standbyPrimaryCard.setOnLongClickListener(if (networkError) View.OnLongClickListener {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            true
+        } else null)
+        // Setting a listener, even null, makes the view clickable.
+        standbyPrimaryCard.isClickable = portraitTaps
+        standbyPrimaryCard.isLongClickable = networkError
+        standbyPrimaryCard.contentDescription = if (portraitTaps) "Muse と話す" else null
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
@@ -1268,30 +1283,12 @@ class MainActivity : Activity() {
                 standbyAvatarImage.visibility = View.GONE
             }
             showClip(standbyAvatarVideo, st.avatarAssets.idleClip, st.avatarAssets)
-            standbyPrimaryCard.setOnClickListener {
-                EchoMuseRuntime.startVoiceCall()
-            }
-            standbyPrimaryCard.setOnLongClickListener(null)
         } else {
             releaseClip()
             standbyAvatarVideo.visibility = View.GONE
             standbyAvatarImage.visibility = View.GONE
             standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName } +
                 if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) "\n長押しでWi-Fi設定" else ""
-            standbyPrimaryCard.setOnClickListener {
-                when (st.errorSeverity) {
-                    ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
-                    ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
-                    else -> EchoMuseRuntime.startVoiceCall()
-                }
-            }
-            standbyPrimaryCard.setOnLongClickListener(null)
-            if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) {
-                standbyPrimaryCard.setOnLongClickListener {
-                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                    true
-                }
-            }
         }
     }
 
