@@ -41,14 +41,17 @@ up() {
   # 並行して実行したコマンドが、dockerd やコンテナを二重に作らないようにする
   exec 8>/var/lib/claude-cloud/up.lock
   flock 8
-  if ! docker info >/dev/null 2>&1; then
-    # プロキシの設定は環境変数から引き継ぐ
-    # ロックを持ち続けないよう、dockerd には渡さない
-    setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 8>&- &
-    daemon=$!
-    for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 0.5; done
-    docker info >/dev/null 2>&1 || { echo "Docker を起動できません: /var/log/dockerd.log" >&2; exit 1; }
-  fi
+  for _ in $(seq 60); do
+    docker info >/dev/null 2>&1 && break
+    # 起動が遅くて前のコマンドが待ちきれなかった dockerd や、終了中の dockerd があれば、それを待つ
+    if [[ -z $daemon ]] && ! pgrep -x dockerd >/dev/null; then
+      # プロキシの設定は環境変数から引き継ぐ。ロックを持ち続けないよう、dockerd には渡さない
+      setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 8>&- &
+      daemon=$!
+    fi
+    sleep 0.5
+  done
+  docker info >/dev/null 2>&1 || { echo "Docker を起動できません: /var/log/dockerd.log" >&2; exit 1; }
   compose up -d --no-build
   exec 8>&-
 }
