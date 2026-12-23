@@ -8,6 +8,18 @@ Debian 13（amd64、OpenJDK 21 の JRE、GCC、make、patch、Python 3.13、curl
 
 リポジトリのルートで実行します。SDK の利用条件を確認のうえ、初回は依存パッケージ、Linux ソース、Android SDK、redroid 11 と音声 HAL 用の 12 をダウンロードします。
 
+### 1 コマンドで起動確認する
+
+```bash
+scripts/cloud-android/echo-uml smoke
+```
+
+初回の準備、Debug APK のビルド、仮想端末の起動、APK のインストールを順番に行います。Android 11（SDK 30）で Echo Muse の `MainActivity` が前面にあること、960×480 の画面を取得できること、端末が停止したことを確認します。成功すると `~/.local/share/echo-uml/smoke.png` に画面を保存します。
+
+再実行時は同じ端末データとビルドキャッシュを使います。起動中の端末がある場合は先に `scripts/cloud-android/echo-uml stop` で停止してください。新規端末で試す場合は `ECHO_UML_HOME` に専用の空ディレクトリを指定します。ゲストの外部通信は無効で、トークン登録は不要です。
+
+### 手動で起動して操作する
+
 ```bash
 scripts/cloud-android/echo-uml setup
 scripts/cloud-android/echo-uml run

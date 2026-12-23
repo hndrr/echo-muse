@@ -36,6 +36,8 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 
 ## ビルドとテスト
 
+Codex Cloud ではリポジトリのルートで `scripts/cloud-android/echo-uml smoke` を実行すると、Android 11 仮想端末の準備からアプリの起動確認・画面保存・停止までをまとめて行えます。[必要な環境と手動操作の手順](scripts/cloud-android/README.md)を参照してください。
+
 `app/build.gradle.kts` で JitPack 上の `com.github.nuitsjp.muse-gadget-android:media-rtc` および `wakeword`（`arm64-v8a` / `armeabi-v7a` 両 ABI 同梱）を参照しているため、Android NDK によるローカルネイティブビルドなしで単体テストと APK ビルドを実行できます。
 
 ```powershell

@@ -175,7 +175,7 @@ cleanup() {
   fi
 }
 
-run() {
+boot() {
   [[ $# == 0 || ( $# == 1 && $1 == --proxy ) ]] || { echo "使い方: echo-uml run [--proxy]" >&2; exit 2; }
   guest= server= relay=
   cd "$W"
@@ -222,8 +222,7 @@ run() {
         echo "Android の HTTP プロキシを有効にしました"
       fi
       echo "起動完了: $serial"
-      wait "$guest"
-      return
+      return 0
     fi
     sleep 2
   done
@@ -231,8 +230,51 @@ run() {
   exit 1
 }
 
+run() {
+  boot "$@"
+  wait "$guest"
+}
+
+# 1 つのシェルで初回セットアップから停止まで確認する。既存の端末には接続しない。
+smoke() {
+  [[ $# == 0 ]] || { echo "使い方: echo-uml smoke" >&2; exit 2; }
+  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk
+  [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
+  setup
+  (gradle :app:assembleDebug)
+  boot
+  sdk=$(device shell getprop ro.build.version.sdk)
+  [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
+  timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
+  device shell am start -W -n jp.nuits.echomuse/.ui.MainActivity | grep -F 'Status: ok' ||
+    { echo "MainActivity を起動できませんでした" >&2; exit 1; }
+  device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' ||
+    { echo "MainActivity が前面にありません" >&2; exit 1; }
+
+  device exec-out screencap -p > "$W/tmp/smoke.png"
+  python3 -I - "$W/tmp/smoke.png" <<'PYTHON'
+import struct
+import sys
+from pathlib import Path
+
+png = Path(sys.argv[1]).read_bytes()
+if (not png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 960, 480))
+        or not png.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")):
+    raise SystemExit("960×480 の PNG を取得できませんでした")
+PYTHON
+
+  device shell reboot -p || true
+  for _ in {1..100}; do kill -0 "$guest" 2>/dev/null || break; sleep .2; done
+  if kill -0 "$guest" 2>/dev/null || ! grep -q 'reboot: Power down' boot.log; then
+    echo "停止を確認できません: $W/boot.log" >&2
+    exit 1
+  fi
+  mv "$W/tmp/smoke.png" "$W/smoke.png"
+  echo "確認完了: SDK ${sdk}、MainActivity、960×480、端末停止 ($W/smoke.png)"
+}
+
 case ${1:-} in
-  setup|run)
+  setup|run|smoke)
     exec 9>"$W/lock"
     flock -n 9 || { echo "準備中または起動中です" >&2; exit 1; }
     echo "ログ: $W/*.log"
@@ -255,5 +297,5 @@ case ${1:-} in
       "${adb_cmd[@]}" -s "$serial" "$@"
     fi ;;
 
-  *) echo "使い方: echo-uml {setup|run [--proxy]|gradle ...|adb ...|stop}" >&2; exit 2 ;;
+  *) echo "使い方: echo-uml {setup|run [--proxy]|smoke|gradle ...|adb ...|stop}" >&2; exit 2 ;;
 esac
