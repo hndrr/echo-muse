@@ -18,7 +18,7 @@ echo-android stop   # 停止
 
 ### 待機画面・天気・カレンダーを確認する
 
-Muse の登録がなくても、アプリをインストールした後に次のコマンドで待機画面まで進めます。
+Muse の登録がなくても、アプリをインストールした後に次のコマンドで待機画面まで進めます。天気は [#2](https://github.com/hndrr/echo-muse/pull/2)、カレンダーは [#3](https://github.com/hndrr/echo-muse/pull/3) の変更を含むアプリで確認できます。
 
 ```bash
 echo-android demo             # ダミーの登録情報とサンプルの予定を入れてアプリを開く

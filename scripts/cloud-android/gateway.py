@@ -5,12 +5,13 @@ HTTPS_PROXY があればそこへ、なければ直接つなぐ。天気予報 A
 /opt/echo-android/weather の内容 (sample / live / error) で接続ごとに切り替わる。
 """
 import asyncio
+import base64
 import json
 import os
 import ssl
 import sys
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 WORK = "/opt/echo-android"
 FORECAST_HOST = "api.open-meteo.com"
@@ -42,6 +43,18 @@ def sample_forecast():
             "precipitation_probability_max": [10, 90, 70, 60, 0],
         },
     }
+
+
+async def connect_upstream(head):
+    secure = UPSTREAM.scheme == "https"
+    reader, writer = await asyncio.open_connection(
+        UPSTREAM.hostname, UPSTREAM.port or (443 if secure else 80),
+        ssl=ssl.create_default_context() if secure else None)
+    if UPSTREAM.username is not None:
+        login = f"{unquote(UPSTREAM.username)}:{unquote(UPSTREAM.password or '')}"
+        head = head[:-2] + b"Proxy-Authorization: Basic %s\r\n\r\n" % base64.b64encode(login.encode())
+    writer.write(head)
+    return reader, writer
 
 
 async def copy(reader, writer):
@@ -85,8 +98,7 @@ async def handle(reader, writer):
         if host == FORECAST_HOST and mode != "live":
             return await serve_forecast(reader, writer, mode)
         if UPSTREAM.hostname:
-            up_reader, up_writer = await asyncio.open_connection(UPSTREAM.hostname, UPSTREAM.port)
-            up_writer.write(head)
+            up_reader, up_writer = await connect_upstream(head)
         else:
             up_reader, up_writer = await asyncio.open_connection(host, int(port))
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -98,6 +110,7 @@ async def handle(reader, writer):
 
 async def main():
     async with await asyncio.start_server(handle, sys.argv[1], int(sys.argv[2])) as server:
+        print("ready", flush=True)
         await server.serve_forever()
 
 

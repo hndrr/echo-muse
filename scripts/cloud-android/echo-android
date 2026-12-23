@@ -13,24 +13,39 @@ tap() {
   [ -d /sys/class/net/tap0 ] || ip tuntap add dev tap0 mode tap || return 1
   ip addr replace $HOST/24 dev tap0 && ip link set tap0 up
 }
+# 終了を頼んだプログラムが実際に終わるまで待つ
+quit() {
+  pkill -f "$1"
+  for _ in $(seq 60); do
+    pgrep -f "$1" >/dev/null || return 0
+    sleep 0.5
+  done
+  echo "停止できませんでした: $1" >&2
+  return 1
+}
 root() { adb -s $D shell "su 0 sh -c '$1'"; }
 
 trust() {
   local name
-  name=$(openssl x509 -in "$1" -noout -subject_hash_old).0
-  adb -s $D push -q "$1" /data/local/tmp/ca.crt >/dev/null
-  root "cp /data/local/tmp/ca.crt /system/etc/security/cacerts/$name; chmod 644 /system/etc/security/cacerts/$name"
+  name=$(openssl x509 -in "$1" -noout -subject_hash_old).0 &&
+    adb -s $D push -q "$1" /data/local/tmp/ca.crt >/dev/null &&
+    root "cp /data/local/tmp/ca.crt /system/etc/security/cacerts/$name && chmod 644 /system/etc/security/cacerts/$name"
 }
 
 # 仮想端末からの HTTPS を gateway.py に通す
 network() {
   [ -f $W/forecast.crt ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Echo Muse forecast sample" \
     -addext subjectAltName=DNS:api.open-meteo.com -keyout $W/forecast.key -out $W/forecast.crt 2>/dev/null
-  pkill -f "$W/gateway.py"
+  quit "$W/gateway.py" || return 1
   setsid nohup python3 -I $W/gateway.py $HOST 3128 </dev/null >$W/gateway.log 2>&1 &
-  trust $W/forecast.crt
+  local gateway=$!
+  until grep -qx ready $W/gateway.log; do
+    kill -0 $gateway 2>/dev/null || { echo "中継を起動できませんでした: $W/gateway.log" >&2; return 1; }
+    sleep 0.2
+  done
+  trust $W/forecast.crt || return 1
   # Claude Code on the web のプロキシは HTTPS を検査するので、その CA も信頼する
-  [ ! -f /root/.ccr/agent-proxy-ca.crt ] || trust /root/.ccr/agent-proxy-ca.crt
+  [ ! -f /root/.ccr/agent-proxy-ca.crt ] || trust /root/.ccr/agent-proxy-ca.crt || return 1
   adb -s $D shell settings put global http_proxy $HOST:3128
 }
 
@@ -87,9 +102,8 @@ case "${1:-}" in
   stop)
     timeout 10 adb -s $D shell sync
     adb disconnect $D
-    pkill -f "^$W/linux "
-    pkill -f "$W/gateway.py"
-    exit 0 ;;
+    quit "^$W/linux " && quit "$W/gateway.py"
+    exit ;;
   demo) demo; exit ;;
   weather)
     case "${2:-}" in
@@ -118,7 +132,7 @@ for _ in $(seq 60); do
       for s in window_animation transition_animation animator_duration; do settings put global ${s}_scale 0; done
       settings put global hide_error_dialogs 1
       settings put system screen_off_timeout 86400000'
-    network
+    network || { echo "端末は起動しましたが、HTTPS 通信を設定できませんでした" >&2; exit 1; }
     echo "起動しました: adb -s $D"
     exit 0
   fi
