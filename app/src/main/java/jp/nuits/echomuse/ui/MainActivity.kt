@@ -263,6 +263,7 @@ class MainActivity : Activity() {
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var alarmPanel: AlarmPanel
+    private lateinit var weatherPanel: WeatherPanel
     private lateinit var alarmButton: TextView
     private lateinit var accountOverlay: FrameLayout
     private lateinit var accountName: TextView
@@ -353,6 +354,7 @@ class MainActivity : Activity() {
         }
         uiScope.launch {
             DeviceAlarms.get(this@MainActivity).alarms.collect { alarms ->
+                if (weatherPanel.isShown && alarms.any { it.ringingSince != null }) weatherPanel.close()
                 alarmPanel.update(alarms)
                 val next = alarms.mapNotNull { it.scheduledAt }.minOrNull()
                 alarmButton.icon(R.drawable.ic_alarm, 26, if (next == null) Color.WHITE else mint)
@@ -369,8 +371,9 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
+                if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
-                    !accountOverlay.isShown && !alarmPanel.isShown,
+                    !accountOverlay.isShown && !alarmPanel.isShown && !weatherPanel.isShown,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
             }
@@ -397,6 +400,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        weatherPanel.stop()
         DeviceAlarms.get(this).setScreenVisible(false)
         super.onStop()
     }
@@ -475,6 +479,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (alarmPanel.back()) return
+        if (weatherPanel.back(uiScope)) return
         if (accountOverlay.isShown) {
             if (switchingTo.isNotEmpty()) EchoMuseRuntime.cancelSwitch()
             closeAccounts()
@@ -565,6 +570,7 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFF11172E.toInt())
         }
 
+        weatherPanel = WeatherPanel(this)
         standbyContainer = buildStandbyLayout()
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
@@ -587,6 +593,7 @@ class MainActivity : Activity() {
         rootFrame.addView(callContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(weatherPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -688,10 +695,16 @@ class MainActivity : Activity() {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
             place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
-            pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(pinnedNoticeView, 9, 200, 426, 56)
+            dateTextView = label("", 24).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+            place(dateTextView, 9, 151, 222, 58)
+            place(weatherPanel.summary, 238, 151, 202, 58)
+            weatherPanel.summary.setOnClickListener { weatherPanel.open(uiScope) }
+            pinnedNoticeView = label("", 17).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            place(pinnedNoticeView, 9, 209, 426, 47)
         }
         panel.place(clock, 35, 105, 440, 256)
         clock.pivotY = 105f
@@ -1082,6 +1095,7 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
+        if (stage != ScreenStage.STANDBY && weatherPanel.isShown) weatherPanel.close()
         if (switchingTo != st.switchingTo) {
             switchingTo = st.switchingTo
             if (switchingTo.isNotEmpty()) showAccounts() else accountOverlay.visibility = View.GONE
