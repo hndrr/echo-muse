@@ -167,6 +167,64 @@ data class EchoMuseUiState(
         return copy(suspendedVmId = vmId, errorSeverity = ErrorSeverity.NONE, errorMessage = "")
     }
 
+    internal fun withoutPreview() = copy(
+        suspendedVmId = null,
+        pairingWindowOpen = false,
+        pairingRemainingSec = 0,
+        pairingStatusText = "",
+        switchingTo = "",
+        callPhase = CallPhase.IDLE,
+        transcriptText = "",
+        hangupSeconds = 0,
+        micRms = 0,
+        setupOverrideStep = null,
+        errorSeverity = ErrorSeverity.NONE,
+        errorMessage = "",
+    )
+
+    /** Null when the mode is unknown. */
+    internal fun preview(mode: String): EchoMuseUiState? {
+        val base = withoutPreview().copy(
+            hasSdkToken = true,
+            isPaired = true,
+            linkConnected = true,
+            linkStatusText = "Muse 接続済み",
+        )
+        return when (mode) {
+            "standby" -> base.copy(wakeWordEnabled = true)
+            "connecting" -> base.copy(callPhase = CallPhase.CONNECTING)
+            "waking" -> base.copy(callPhase = CallPhase.WAKING_VM)
+            "listening" -> base.copy(callPhase = CallPhase.LISTENING, micRms = 1100)
+            "countdown" -> base.copy(callPhase = CallPhase.LISTENING, hangupSeconds = 5)
+            "thinking" -> base.copy(callPhase = CallPhase.THINKING)
+            "speaking" -> base.copy(
+                callPhase = CallPhase.SPEAKING,
+                transcriptText = "おはようございます。今日の東京は晴れで最高気温は14度です。午前10時から設計レビューの予定が入っています。準備しておきたい資料や確認事項はありますか？",
+            )
+            "pairing" -> base.copy(
+                setupOverrideStep = 2,
+                pairingWindowOpen = true,
+                pairingRemainingSec = 581,
+                pairingStatusText = "BLEアドバタイズ開始中...",
+            )
+            "paired" -> base.copy(setupOverrideStep = 3)
+            "suspended" -> base.copy(linkConnected = false, suspendedVmId = "preview")
+            "switching" -> base.copy(linkConnected = false, switchingTo = "Muse")
+            "auth" -> "デバイストークンが拒否されました。再ペアリングしてください。".let {
+                base.copy(
+                    isPaired = false,
+                    linkConnected = false,
+                    linkStatusText = "未ペアリング",
+                    setupOverrideStep = 2,
+                    pairingStatusText = it,
+                    errorSeverity = ErrorSeverity.AUTH_REQUIRED,
+                    errorMessage = it,
+                )
+            }
+            else -> null
+        }
+    }
+
     val effectiveStage: ScreenStage
         get() = when {
             callPhase != CallPhase.IDLE -> ScreenStage.CALL
@@ -898,53 +956,25 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         restartLinkLoop()
     }
 
-    fun applyUiPreview(mode: String) {
-        when (mode) {
-            "alarm" -> if (BuildConfig.DEBUG) alarmPreview.tryEmit(Unit)
-            "standby" -> {
-                hangupCall("ui_preview")
-                _state.update {
-                    it.copy(
-                        hasSdkToken = true,
-                        isPaired = true,
-                        linkConnected = true,
-                        linkStatusText = "Muse 接続済み",
-                        wakeWordEnabled = true,
-                        callPhase = CallPhase.IDLE,
-                        hangupSeconds = 0,
-                        setupOverrideStep = null,
-                        errorSeverity = ErrorSeverity.NONE,
-                    )
-                }
-            }
-            "speaking" -> _state.update {
-                it.copy(
-                    callPhase = CallPhase.SPEAKING,
-                    transcriptText = "おはようございます。今日の東京は晴れで最高気温は14度です。午前10時から設計レビューの予定が入っています。準備しておきたい資料や確認事項はありますか？",
-                )
-            }
-            "listening" -> _state.update {
-                it.copy(
-                    callPhase = CallPhase.LISTENING,
-                    transcriptText = "",
-                    micRms = 1100,
-                )
-            }
-            "reset" -> {
-                hangupCall("ui_preview")
-                _state.update {
-                    it.copy(
-                        callPhase = CallPhase.IDLE,
-                        hangupSeconds = 0,
-                        transcriptText = "",
-                        setupOverrideStep = null,
-                        errorSeverity = ErrorSeverity.NONE,
-                        errorMessage = "",
-                    )
-                }
-                refreshStateFromDisk()
-            }
+    /** Shows a screen without its real cause. "reset" returns to the actual state. */
+    @Synchronized
+    fun applyUiPreview(mode: String): Boolean {
+        if (mode == "alarm") return BuildConfig.DEBUG && alarmPreview.tryEmit(Unit)
+        if (mode != "reset" && _state.value.preview(mode) == null) return false
+        // Leave a real account change alone; its screens are already showing.
+        if (switching != null || (::accounts.isInitialized && accounts.adding != null)) return false
+        if (isCallActive) hangupCall("ui_preview")
+        stopBlePairing()
+        if (mode == "reset") {
+            _state.update { it.withoutPreview() }
+            refreshStateFromDisk()
+            restartLinkLoop()
+        } else {
+            // The link loop would overwrite the preview with the real connection state.
+            stopLinkLoop()
+            _state.update { it.preview(mode) ?: it }
         }
+        return true
     }
 
     @Synchronized
@@ -1741,7 +1771,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     @Synchronized
-    private fun restartLinkLoop(forOwnerKey: String = store?.loadPairing()?.pairingId ?: "", clearVmCache: Boolean = false) {
+    private fun stopLinkLoop(clearVmCache: Boolean = false) {
         nextControlSessionSeq.incrementAndGet()
         clearPrewarmedVoiceLink(clearVmCache = clearVmCache)
         val oldStop = linkStopDeferred
@@ -1750,6 +1780,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         linkLoopJob?.cancel()
         linkLoopJob = null
         activeControlLink.set(null)
+    }
+
+    @Synchronized
+    private fun restartLinkLoop(forOwnerKey: String = store?.loadPairing()?.pairingId ?: "", clearVmCache: Boolean = false) {
+        stopLinkLoop(clearVmCache)
         _state.update { s ->
             if (s.isPaired && s.linkConnected) {
                 s.copy(
@@ -2657,9 +2692,9 @@ class AdminCommandReceiver : BroadcastReceiver() {
             }
             "jp.nuits.echomuse.ACTION_PREVIEW_UI" -> {
                 val mode = intent.getStringExtra("mode") ?: "reset"
-                EchoMuseRuntime.applyUiPreview(mode)
-                resultCode = 0
-                resultData = "OK: preview=$mode"
+                val shown = EchoMuseRuntime.applyUiPreview(mode)
+                resultCode = if (shown) 0 else 1
+                resultData = if (shown) "OK: preview=$mode" else "ERROR: preview=$mode"
             }
         }
     }

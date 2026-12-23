@@ -25,6 +25,19 @@ $c stop
 ## 状態を変える
 
 - 天気予報は、既定ではサンプルを返す。`$c weather error` で取得失敗、`$c weather live` で実際の予報、`$c weather sample` で元に戻る。アプリの「更新」を押すと反映される。`live` はクラウドの共有 IP が利用上限に達していると失敗する。
+- Muse への接続や通話が必要な画面は、`demo` のあとに見た目だけを表示できる。`MODE` を下の表から選び、見終わったら `reset` で実際の状態に戻す。表示中は Muse への接続を止める。実際の動作の確認にはならない。
+
+  ```bash
+  $c adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_PREVIEW_UI --es mode MODE
+  ```
+
+  | 画面 | `MODE` |
+  |---|---|
+  | 接続済みの待機 | `standby` |
+  | 通話 | `connecting` `waking` `listening` `countdown`（まもなく終了） `thinking` `speaking` |
+  | ペアリング | `pairing`（受付中） `paired`（接続完了） `auth`（認証切れ） |
+  | その他 | `suspended`（Muse の休止中） `switching`（アカウント切り替え中） `alarm`（鳴動） |
+
 - LineageOS 18.1 で見るときは、`$c stop` のあとに `$c start lineage` を実行する。設定画面など、OS 側の挙動を確かめるときに使う。同時に動かせるのは1台だけで、アプリとデータは端末ごとに別。
 
 ## うまくいかないとき
