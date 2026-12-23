@@ -36,7 +36,7 @@ $c stop
   | 接続済みの待機 | `standby` |
   | 通話 | `connecting` `waking` `listening` `countdown`（まもなく終了） `thinking` `speaking` |
   | ペアリング | `pairing`（受付中） `paired`（接続完了） `auth`（認証切れ） |
-  | その他 | `suspended`（Muse の休止中） `switching`（アカウント切り替え中） `alarm`（鳴動） |
+  | その他 | `suspended`（Muse の休止中） `accounts`（ほかのアカウントに接続できるかの表示。先に `$c demo 5` で、すべての状態が出る数のアカウントを登録する） `alarm`（鳴動） |
 
 - LineageOS 18.1 で見るときは、`$c stop` のあとに `$c start lineage` を実行する。設定画面など、OS 側の挙動を確かめるときに使う。同時に動かせるのは1台だけで、アプリとデータは端末ごとに別。
 
