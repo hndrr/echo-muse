@@ -1,6 +1,10 @@
 package jp.nuits.echomuse.alarm
 
 import jp.nuits.muse.protocol.CommandFailure
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +32,13 @@ class AlarmTest {
         }
     }
 
+    @Test fun callHoldsOneQuietLevelUntilNormalPlaybackRestarts() = runBlocking {
+        withTimeout(1_000L) {
+            assertTrue(AlarmVolume.quietLevels(inCall = true).single())
+            assertFalse(AlarmVolume.quietLevels(inCall = false).first())
+        }
+    }
+
     @Test fun onceDefaultsToNextLocalTimeAndStopsPermanently() {
         val alarm = parse("""{"time":"07:00"}""")
         assertEquals(friday.plusDays(1).ms(), alarm.nextAt)
@@ -41,6 +52,76 @@ class AlarmTest {
         assertEquals(stopped, stopped.advance(friday.plusDays(2)))
         assertEquals(friday.plusMinutes(1).ms(), parse("""{"time":"07:01"}""").nextAt)
         assertEquals(friday.plusDays(4).ms(), parse("""{"time":"07:00","date":"2026-12-29"}""").nextAt)
+    }
+
+    @Test fun missedOnceStartsOnlyIfLessThanTenMinutesLate() {
+        val once = restore(Alarm.create(seven, emptySet(), friday.minusHours(1)))
+        val edge = friday.plusMinutes(10)
+        val late = edge.minusNanos(1_000_000)
+        val ring = once.advance(late)
+        assertEquals(late.ms(), ring.ringingSince)
+        assertEquals(late.plusMinutes(10).ms(), ring.autoStopAt)
+        assertFalse(once.advance(edge).enabled)
+        assertFalse(once.advance(friday.plusHours(5)).enabled)
+    }
+
+    @Test fun missedRepeatsSkipOldDatesButRecoverTheLatestOccurrence() {
+        val daily = restore(Alarm.create(seven, DayOfWeek.entries.toSet(), friday.minusHours(1)))
+        val late = friday.plusDays(3).plusHours(5)
+        val skipped = daily.advance(late)
+        assertNull(skipped.ringingSince)
+        assertEquals(friday.plusDays(4).ms(), skipped.nextAt)
+        val recent = friday.plusDays(3).plusMinutes(9)
+        val ringing = daily.advance(recent)
+        assertEquals(recent.ms(), ringing.ringingSince)
+        assertEquals(friday.plusDays(4).ms(), ringing.nextAt)
+        val weekly = Alarm.create(seven, setOf(DayOfWeek.FRIDAY), friday.minusHours(1))
+        assertEquals(friday.plusWeeks(1).ms(), weekly.advance(friday.plusMinutes(10)).nextAt)
+        assertNull(weekly.advance(recent).ringingSince)
+    }
+
+    @Test fun autoStopSurvivesRestoreWithoutMovingTheDeadlineOrNextRepeat() {
+        val once = Alarm.create(seven, emptySet(), friday.minusHours(1)).advance(friday)
+        val repeat = Alarm.create(seven, setOf(DayOfWeek.FRIDAY), friday.minusHours(1)).advance(friday)
+        val end = friday.plusMinutes(10)
+        for (alarm in listOf(once, repeat)) {
+            val restored = restore(alarm).advance(end.minusNanos(1_000_000))
+            assertEquals(friday.ms(), restored.ringingSince)
+            assertEquals(end.ms(), restored.autoStopAt)
+            val stopped = restored.advance(end)
+            assertNull(stopped.ringingSince)
+            assertNull(stopped.snoozeAt)
+            assertNull(stopped.autoStopAt)
+            assertEquals(alarm.nextAt, stopped.nextAt)
+            assertEquals(stopped, restore(alarm).advance(friday.plusHours(5)))
+        }
+        assertFalse(once.advance(end).enabled)
+        assertEquals(friday.plusWeeks(1).ms(), repeat.advance(end).scheduledAt)
+    }
+
+    @Test fun snoozesAndOverlappingRingsExpireIndependently() {
+        val once = Alarm.create(seven, emptySet(), friday.minusHours(1)).advance(friday)
+        val snoozed = once.dismiss(friday.ms(), snooze = true)
+        assertNull(snoozed.autoStopAt)
+        assertFalse(restore(snoozed).advance(friday.plusMinutes(15)).enabled)
+        val later = restore(snoozed).advance(friday.plusMinutes(5))
+        val first = once.copy(id = "first")
+        val both = listOf(first, later)
+        assertEquals(friday.plusMinutes(10).ms(), both.nextAutoStop())
+        val remaining = both.map { it.advance(friday.plusMinutes(10)) }
+        assertEquals(friday.plusMinutes(15).ms(), remaining.nextAutoStop())
+        assertEquals(listOf(later).ringId(), remaining.ringId())
+        assertNull(remaining.dismissRing(both.ringId()!!, friday.plusMinutes(10).ms(), false))
+        assertNull(remaining.map { it.advance(friday.plusMinutes(15)) }.ringId())
+    }
+
+    @Test fun staleSnoozeDoesNotHideARecentRepeat() {
+        val repeat = Alarm.create(seven, setOf(DayOfWeek.FRIDAY), friday.minusHours(1))
+        val mixed = repeat.copy(snoozeAt = friday.minusDays(1).ms())
+        val ring = restore(mixed).advance(friday)
+        assertEquals(friday.ms(), ring.ringingSince)
+        assertNull(ring.snoozeAt)
+        assertEquals(friday.plusWeeks(1).ms(), ring.nextAt)
     }
 
     @Test fun weekdaysSkipWeekendDailyIncludesSaturdayAndWeeklyCanAdvanceSevenDays() {
