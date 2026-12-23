@@ -6,6 +6,13 @@
 build/
 app/build/
 local.properties
+google-services.json
+*.keystore
+*.jks
+*.p12
+*.lineage
+/.echo-muse/
+gha-creds-*.json
 *.iml
 .idea/
 

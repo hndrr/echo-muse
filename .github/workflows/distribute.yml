@@ -1,0 +1,237 @@
+name: Owner distribution
+
+on:
+  push:
+    branches: [develop]
+
+permissions: {}
+
+jobs:
+  eligible:
+    if: >-
+      github.repository_id == '1508056507' && github.repository_owner_id == '53109993' &&
+      github.ref_protected && !github.event.forced && !github.event.created &&
+      vars.ECHO_DISTRIBUTION_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.merge.outputs.code }}
+    steps:
+      - name: Require a merged PR at the current develop tip
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ vars.ECHO_VERSION_BASE }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
+          code=$((BASE + GITHUB_RUN_NUMBER))
+          (( code <= 2100000000 )) || exit 1
+          repo="repos/$GITHUB_REPOSITORY"
+          for delay in 0 5 15; do
+            sleep "$delay"
+            [[ "$(gh api "$repo/branches/develop" --jq .commit.sha)" == "$GITHUB_SHA" ]] || exit 0
+            if gh api "$repo/commits/$GITHUB_SHA/pulls" | jq -e --arg sha "$GITHUB_SHA" '
+              any(.[]; .merged_at != null and .base.ref == "develop" and
+                  .base.repo.id == 1508056507 and .merge_commit_sha == $sha)' >/dev/null; then
+              echo "code=$code" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo 'No matching merged PR. Skipping distribution.'
+
+  build:
+    needs: eligible
+    if: needs.eligible.outputs.code != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: echo-build
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Test the merged revision
+        run: |
+          python3 scripts/cloud-android/test_gateway.py
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - &install-age
+        name: Install verified age binary
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum --check
+          tar xzf age.tar.gz age/age
+      - name: Prepare the Firebase client configuration
+        env:
+          CLIENT: ${{ secrets.ECHO_CLIENT_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$CLIENT" | base64 -d > "$RUNNER_TEMP/google-services.json"
+      - name: Build and encrypt the unsigned APK
+        env:
+          CODE: ${{ needs.eligible.outputs.code }}
+          RECIPIENT: ${{ vars.ECHO_AGE_RECIPIENT }}
+          ECHO_FIREBASE_CONFIG: ${{ runner.temp }}/google-services.json
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assemblePersonal "-PechoVersionCode=$CODE" "-PechoVersionLabel=ci-${GITHUB_SHA:0:12}"
+          "$RUNNER_TEMP/age/age" -r "$RECIPIENT" -o "$RUNNER_TEMP/app.age" app/build/outputs/apk/personal/app-personal-unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: encrypted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/app.age
+          retention-days: 1
+          if-no-files-found: error
+
+  deliver:
+    needs: [eligible, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: echo-owner
+    concurrency:
+      group: echo-owner-distribution
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CODE: ${{ needs.eligible.outputs.code }}
+    steps:
+      # A fresh runner, no checkout, caches, Gradle, or code from the build job.
+      - *install-age
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/input
+          merge-multiple: true
+      - name: Check develop immediately before signing
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq .commit.sha)" == "$GITHUB_SHA" ]]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify package, build and certificate
+        if: steps.current.outputs.ok == 'true'
+        env:
+          IDENTITY: ${{ secrets.ECHO_AGE_IDENTITY }}
+          STORE_B64: ${{ secrets.ECHO_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ECHO_STORE_PASSWORD }}
+          PIN: ${{ secrets.ECHO_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          printf '%s\n' "$IDENTITY" | ./age/age -d -i - -o unsigned.apk input/app.age
+          printf '%s' "$STORE_B64" | base64 -d > owner.p12
+          trap 'rm -f owner.p12 unsigned.apk' EXIT
+          "$tools/apksigner" sign --ks owner.p12 --ks-key-alias owner --ks-pass env:STORE_PASSWORD \
+            --out signed.apk unsigned.apk >/dev/null 2>&1
+          digest=$("$tools/apksigner" verify --print-certs signed.apk 2>/dev/null |
+            awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+          [[ "$PIN" =~ ^[0-9a-f]{64}$ && "$digest" == "$PIN" ]] || exit 1
+          package=$("$tools/aapt" dump badging signed.apk 2>/dev/null | sed -n '1p')
+          [[ "$package" == "package: name='dev.hndr.echomuse' versionCode='$CODE' versionName='0.1.0-ci-${GITHUB_SHA:0:12}' "* ]] || exit 1
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        id: google
+        if: steps.current.outputs.ok == 'true'
+        with:
+          workload_identity_provider: ${{ vars.ECHO_WIF_PROVIDER }}
+          service_account: ${{ vars.ECHO_DISTRIBUTOR }}
+          token_format: access_token
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Distribute to the Firebase group
+        if: steps.current.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCESS: ${{ steps.google.outputs.access_token }}
+          APP_ID: ${{ secrets.ECHO_FIREBASE_APP_ID }}
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import time
+          from urllib import request, error
+
+          env = os.environ
+          code = int(env["CODE"])
+          app_id = env["APP_ID"]
+          base = "https://firebaseappdistribution.googleapis.com"
+          app = f"projects/{app_id.split(':')[1]}/apps/{app_id}"
+          releases = app + "/releases"
+
+          def current():
+              endpoint = f"repos/{env['GITHUB_REPOSITORY']}/branches/develop"
+              tip = subprocess.check_output(["gh", "api", endpoint, "--jq", ".commit.sha"],
+                                            env={"GH_TOKEN": env["GH_TOKEN"], "PATH": env["PATH"], "HOME": env["HOME"]},
+                                            text=True).strip()
+              return tip == env["GITHUB_SHA"]
+
+          def api(path, data=None):
+              headers = {"Authorization": "Bearer " + env["ACCESS"]}
+              prefix = "/v1/"
+              if isinstance(data, bytes):
+                  prefix = "/upload/v1/"
+                  headers.update({"X-Goog-Upload-Protocol": "raw", "X-Goog-Upload-File-Name": "app.apk",
+                                  "Content-Type": "application/octet-stream"})
+              elif data is not None:
+                  data = json.dumps(data).encode()
+                  headers["Content-Type"] = "application/json"
+              req = request.Request(base + prefix + path, data, headers)
+              with request.urlopen(req, timeout=90) as response:
+                  return json.loads(response.read() or b"{}")
+
+          def distribute():
+              if not re.fullmatch(r"1:[0-9]+:android:[a-f0-9]+", app_id):
+                  raise ValueError()
+              latest = api(releases + "?pageSize=1").get("releases", [])
+              if latest and int(latest[0]["buildVersion"]) >= code:
+                  print("Skipping existing or newer build.")
+                  return
+              apk = (Path(env["RUNNER_TEMP"]) / "signed.apk").read_bytes()
+              if not current():
+                  return
+              operation = api(releases + ":upload", apk)
+              for _ in range(60):
+                  if operation.get("done"):
+                      break
+                  time.sleep(3)
+                  operation = api(operation["name"])
+              result = operation["response"]
+              release = result["release"]
+              if (result["result"] != "RELEASE_CREATED" or int(release["buildVersion"]) != code or
+                      not release["name"].startswith(releases + "/")):
+                  raise ValueError()
+              if current():
+                  api(release["name"] + ":distribute", {"groupAliases": ["echo-muse"]})
+                  print(f"Distributed build {code}.")
+
+          try:
+              distribute()
+          except error.HTTPError as exc:
+              raise SystemExit(f"Distribution failed (HTTP {exc.code}).") from None
+          except Exception:
+              raise SystemExit("Distribution failed. Check the private Firebase console.") from None

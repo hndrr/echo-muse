@@ -1,6 +1,6 @@
 # echo-android と echo-uml が共通で使う、画面確認用の設定とサンプルデータ。
 # 読み込む側で W（作業先）と device（起動中の端末への adb）を用意しておく。
-APP=jp.nuits.echomuse
+APP=dev.hndr.echomuse
 
 root() { device shell "su 0 sh -c '$1'"; }
 

@@ -19,8 +19,8 @@ $c stop
 
 - `start` と `gradle` は時間がかかるので、バックグラウンドで並行して実行する。`gradle` は端末がなくても動くが、初回だけは SDK を用意する `start` が終わってから実行する。
 - 撮った画像は必ず自分で開いて確かめ、ユーザーにも送る。起動直後は描画前のことがあるので、空の画面なら数秒待って撮り直す。
-- 操作は `$c adb shell input tap X Y`、ログは `$c adb logcat -d`、アプリの起動は `$c adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity`。`Status: timeout` は遅いだけのことが多いので、画面で判断する。
-- 登録前の画面を見るときは `demo` を使わずに起動する。`demo` のあとに戻すには `$c adb shell pm clear jp.nuits.echomuse` を実行し、権限を付けるためにインストールし直す。サンプルの予定は OS 側に残るので、`$c adb shell pm clear com.android.providers.calendar` で消す（カレンダーの予定がすべて消える）。
+- 操作は `$c adb shell input tap X Y`、ログは `$c adb logcat -d`、アプリの起動は `$c adb shell am start -W -n dev.hndr.echomuse/.ui.MainActivity`。`Status: timeout` は遅いだけのことが多いので、画面で判断する。
+- 登録前の画面を見るときは `demo` を使わずに起動する。`demo` のあとに戻すには `$c adb shell pm clear dev.hndr.echomuse` を実行し、権限を付けるためにインストールし直す。サンプルの予定は OS 側に残るので、`$c adb shell pm clear com.android.providers.calendar` で消す（カレンダーの予定がすべて消える）。
 
 ## 状態を変える
 
@@ -28,7 +28,7 @@ $c stop
 - Muse への接続や通話が必要な画面は、`demo` のあとに見た目だけを表示できる。`MODE` を下の表から選び、見終わったら `reset` で実際の状態に戻す。表示中は Muse への接続を止める。`alarm` だけは `reset` では閉じないので、画面のボタンで閉じる。実際の動作の確認にはならない。
 
   ```bash
-  $c adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_PREVIEW_UI --es mode MODE
+  $c adb shell am broadcast -n dev.hndr.echomuse/.service.AdminCommandReceiver -a dev.hndr.echomuse.ACTION_PREVIEW_UI --es mode MODE
   ```
 
   | 画面 | `MODE` |
@@ -44,7 +44,7 @@ $c stop
 
 - **接続が拒否される:** 環境の許可先に `dl.google.com`、`maven.google.com`、`jitpack.io`、`pkg-containers.githubusercontent.com` が必要。天気には `api.open-meteo.com` と `geocoding-api.open-meteo.com` も使う。足りなければ、環境の設定変更としてユーザーに承認してもらう。
 - **「コンテナのイメージと…内容が違います」と表示される:** 手元のイメージが古ければ `docker pull ghcr.io/hndrr/echo-muse-dev:latest` のあとに `$c start` をやり直す。それでも出るなら、そのブランチがカーネル関連のファイルを変えているので、変更が意図したものか確かめる。
-- **インストールで署名が一致しないと言われる:** 別の環境でビルドしたアプリが入っている。`$c adb uninstall jp.nuits.echomuse` のあとに入れ直す。
+- **インストールで署名が一致しないと言われる:** 別の環境でビルドしたアプリが入っている。`$c adb uninstall dev.hndr.echomuse` のあとに入れ直す。
 - ログは `/var/log/dockerd.log` と、コンテナの `/var/lib/echo-uml/*.log` にある。
 
 Claude Code のクラウド以外での使い方と仕組みは、`scripts/cloud-android/README.md` にある。

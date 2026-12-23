@@ -1,15 +1,41 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
 }
 
 val museGadgetSdkVersion = "v0.1.0"
+val personalConfig = providers.environmentVariable("ECHO_FIREBASE_CONFIG")
+    .map { file(it) }.orElse(rootProject.file(".echo-muse/google-services.json"))
+val personalVersion = providers.gradleProperty("echoVersionCode").orNull?.toInt()
+val personalLabel = providers.gradleProperty("echoVersionLabel").orNull ?: "local"
+require(personalLabel.matches(Regex("[A-Za-z0-9.-]{1,48}")))
+
+// Only the personal variant requires a client configuration. Keep ordinary builds
+// independent even when the local file is missing or belongs to a different app.
+val firebaseValues = runCatching {
+    val json = JsonSlurper().parse(personalConfig.get()) as Map<*, *>
+    val project = json["project_info"] as Map<*, *>
+    val client = (json["client"] as List<*>).map { it as Map<*, *> }.single {
+        val info = it["client_info"] as Map<*, *>
+        (info["android_client_info"] as Map<*, *>)["package_name"] == "dev.hndr.echomuse"
+    }
+    val info = client["client_info"] as Map<*, *>
+    val apiKey = (client["api_key"] as List<*>).first() as Map<*, *>
+    mapOf(
+        "google_app_id" to info["mobilesdk_app_id"] as String,
+        "google_api_key" to apiKey["current_key"] as String,
+        "project_id" to project["project_id"] as String,
+        "gcm_defaultSenderId" to project["project_number"] as String,
+    ).also { require(it.values.none(String::isBlank)) }
+}.getOrDefault(emptyMap())
 
 android {
-    namespace = "jp.nuits.echomuse"
+    namespace = "dev.hndr.echomuse"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "jp.nuits.echomuse"
+        applicationId = "dev.hndr.echomuse"
         minSdk = 30
         targetSdk = 34
         versionCode = 1
@@ -19,6 +45,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        resValues = true
     }
 
     compileOptions {
@@ -27,6 +54,13 @@ android {
     }
 
     buildTypes {
+        create("personal") {
+            // This build is signed outside Gradle, never with the machine's debug key.
+            isDebuggable = false
+            signingConfig = null
+            matchingFallbacks += "release"
+            firebaseValues.forEach { (key, value) -> resValue("string", key, value) }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -35,6 +69,11 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    sourceSets {
+        getByName("debug").kotlin.directories.add("src/standard/kotlin")
+        getByName("release").kotlin.directories.add("src/standard/kotlin")
     }
 
     testOptions {
@@ -47,7 +86,24 @@ android {
     }
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType("personal")) { variant ->
+    variant.outputs.forEach {
+        it.versionCode.set(personalVersion ?: 1)
+        it.versionName.set("0.1.0-" + personalLabel)
+    }
+}
+
+val verifyPersonal = tasks.register("verifyPersonal") {
+    val configured = firebaseValues.isNotEmpty()
+    doLast {
+        check(configured) { "本人用の google-services.json を指定してください (ECHO_FIREBASE_CONFIG)" }
+        check(personalVersion != null && personalVersion > 0) { "指定が必要です: -PechoVersionCode=<positive integer>" }
+    }
+}
+tasks.matching { it.name == "prePersonalBuild" }.configureEach { dependsOn(verifyPersonal) }
+
 dependencies {
+    "personalImplementation"("com.google.firebase:firebase-appdistribution:16.0.0-beta21")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.github.nuitsjp.muse-gadget-android:media-rtc:$museGadgetSdkVersion")
