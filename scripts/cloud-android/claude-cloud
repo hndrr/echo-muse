@@ -1,0 +1,96 @@
+#!/bin/bash
+# Claude Code のクラウドで、開発用コンテナ（compose.claude.yaml）と仮想端末を使う。
+#   claude-cloud setup                    イメージ、SDK、端末を用意する（環境のセットアップスクリプト用）
+#   claude-cloud start [redroid|lineage]  端末を起動し、操作できるまで待つ。省略時は redroid
+#   claude-cloud gradle|adb|demo|weather|stop ...  コンテナの中の echo-uml に渡す
+set -euo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+export COMPOSE_PROJECT_NAME=echo-muse
+compose() { docker compose --progress quiet -f "$ROOT/compose.yaml" -f "$ROOT/compose.claude.yaml" "$@"; }
+# 今動いている echo-uml run の起動が終わったか
+booted() { compose exec -T android sh -c 'pgrep -f "echo-uml run" | grep -qx "$(cat /var/lib/echo-uml/booted 2>/dev/null)"'; }
+uml() { compose exec -T android echo-uml "$@"; }
+
+# 環境のセットアップスクリプトとセッションでは、プロキシも CA の置き場所も違う。
+# ないパスを直接マウントすると Docker がそこに空のディレクトリを作ってしまうので、あるものだけを集める。
+# 並行して実行したコマンドが読んでいる途中のファイルを変えないよう、内容が違うときだけ置き換える。
+place() { cmp -s "$1" "$2" || cat "$1" > "$2"; }
+certificates() (
+  ca=/var/lib/claude-cloud/ca session=/root/.ccr
+  mkdir -p $ca/java $ca/android
+  exec 9>$ca/../ca.lock
+  flock 9
+  file=$session/ca-bundle.crt
+  [[ -f $file ]] || file=/etc/ssl/certs/ca-certificates.crt
+  place "$file" $ca/ca-bundle.crt
+  place /etc/ssl/certs/java/cacerts $ca/java/cacerts
+  names=" "
+  for file in /usr/local/share/ca-certificates/*.crt $session/agent-proxy-ca.crt; do
+    [[ -f $file ]] || continue
+    place "$file" "$ca/android/${file##*/}"
+    names+="${file##*/} "
+  done
+  for file in $ca/android/*; do
+    [[ $names == *" ${file##*/} "* ]] || rm -f "$file"
+  done
+)
+
+daemon= # このスクリプトが起動した dockerd の PID
+up() {
+  certificates
+  if ! docker info >/dev/null 2>&1; then
+    # プロキシの設定は環境変数から引き継ぐ
+    setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 &
+    daemon=$!
+    for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 0.5; done
+    docker info >/dev/null 2>&1 || { echo "Docker を起動できません: /var/log/dockerd.log" >&2; exit 1; }
+  fi
+  compose up -d --no-build
+}
+
+prepare() {
+  uml setup "$1" || {
+    echo "端末を準備できませんでした" >&2
+    compose exec -T android sh -c 'cd /var/lib/echo-uml; for log in sdk.log image.log; do [ ! -f $log ] || { echo "== $log"; tail -n 5 $log; }; done' >&2
+    exit 1
+  }
+}
+
+case "${1:-}" in
+  setup)
+    up
+    prepare redroid
+    # 書き込みを終えてから、環境のスナップショットに残す
+    compose down
+    # もともと動いていた dockerd は、ほかのコンテナが使っているかもしれないので止めない
+    if [[ -n $daemon ]]; then
+      kill "$daemon"
+      for _ in $(seq 60); do kill -0 "$daemon" 2>/dev/null || break; sleep 0.5; done
+    fi ;;
+  start)
+    device=${2:-redroid}
+    [[ $device == redroid || $device == lineage ]] || { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
+    up
+    result=起動しました
+    if compose exec -T android pgrep -f 'echo-uml run' >/dev/null; then
+      running=$(compose exec -T android cat /var/lib/echo-uml/.device)
+      [[ $running == "$device" ]] ||
+        { echo "$running が起動中です。先に claude-cloud stop を実行してください" >&2; exit 1; }
+      result=起動済み
+    else
+      prepare "$device"
+      compose exec -T android rm -f /var/lib/echo-uml/run.log
+      compose exec -T -d android sh -c "exec echo-uml run $device --proxy >/var/lib/echo-uml/run.log 2>&1"
+    fi
+    # adb は Android の起動やプロキシの設定より先に応答するので、起動完了の記録を待つ
+    for _ in $(seq 100); do
+      if booted; then echo "$result: $device"; exit; fi
+      sleep 2
+      compose exec -T android pgrep -f 'echo-uml run' >/dev/null || break
+    done
+    echo "起動できませんでした" >&2
+    compose exec -T android cat /var/lib/echo-uml/run.log >&2 || true
+    exit 1 ;;
+  gradle | adb | demo | weather | stop) up; uml "$@" ;;
+  *) sed -n '3,5s/^# *//p' "$0" >&2; exit 2 ;;
+esac

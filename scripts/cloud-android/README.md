@@ -44,8 +44,14 @@ docker compose exec android echo-uml stop
 - カーネル関連のファイルとイメージの内容が違うと、`echo-uml` は起動前に止まり、イメージの更新方法を表示します。
 - `docker compose down` でコンテナを消しても、SDK と端末のデータは残ります。端末の起動中は、先に `echo-uml stop` を実行してください。
 - VS Code の Dev Containers と Codespaces でも、同じコンテナを使えます。
-- 端末から外部への通信は、既定では無効です。天気の取得などを試すには、認証不要の HTTP プロキシを `HTTPS_PROXY` としてコンテナに渡し、`echo-uml run --proxy` で起動します。
-- `echo-android` の `demo` と `weather` は使えません。
+- 端末から外部への通信は、既定では無効です。`echo-uml run --proxy` で起動すると、アプリから HTTPS で外部に接続できます。`HTTPS_PROXY` をコンテナに渡している場合は、そのプロキシを通ります。
+- `echo-uml demo` と `echo-uml weather` で、[待機画面・天気・カレンダー](#待機画面天気カレンダーを確認する)を確認できます。天気には `run --proxy` での起動が必要です。
+
+### Claude Code のクラウドで使う
+
+`claude-cloud` が、Docker の起動、セッションのプロキシと証明書の引き継ぎ（[`compose.claude.yaml`](../../compose.claude.yaml)）、端末の起動をまとめて行います。Claude は `.claude/skills/android-device` の手順に従ってこれを使います。
+
+環境のセットアップスクリプトで `claude-cloud setup` を実行しておくと、イメージ、SDK、端末が次のセッションから用意済みになります。許可先には、既定のものに加えて `dl.google.com`、`maven.google.com`、`jitpack.io`、`pkg-containers.githubusercontent.com` が必要です。天気の確認には `api.open-meteo.com` と `geocoding-api.open-meteo.com` も使います。
 
 ## Codex Cloud で一般ユーザーとして使う
 
@@ -87,7 +93,7 @@ uml=scripts/cloud-android/echo-uml
 
 - 作業先は `~/.local/share/echo-uml` です。変更する場合は両方のシェルで `ECHO_UML_HOME` に専用の短い絶対パスを指定します。設定や端末データを分けたい場合も別の空ディレクトリを使ってください。
 - `setup` は Debian のパッケージを作業先に展開し、Android の所有者とモードを ext4 内に復元します。失敗時は作業先の `packages.log`、`sdk.log`、`kernel.log`、`image.log`、起動時は `boot.log`、`net.log`、`adb.log` を確認してください。
-- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。既定ではゲストからの外部接続は無効です。下記の `demo` と `weather` は root 版専用です。
+- UML の `vec0` と libslirp を BESS の Unix ソケットでつなぎ、`127.0.0.1:15555` を端末の 5555 番へ転送します。ADB は認証なしなので専用 VM で使い、ポートを公開しないでください。既定ではゲストからの外部接続は無効です。
 
 ### ゲストから HTTPS に接続する
 
@@ -97,9 +103,10 @@ uml=scripts/cloud-android/echo-uml
 scripts/cloud-android/echo-uml run --proxy
 ```
 
-- VM の `HTTPS_PROXY` または `https_proxy` に認証不要の `http://` プロキシが必要です。設定がない場合は起動を中止します。直接接続への切り替えはありません。
+- VM の `HTTPS_PROXY` または `https_proxy` にプロキシが必要です。設定がない場合や、`http://ホスト:ポート` の形になっていない場合は起動を中止します。直接接続への切り替えはありません。
+- 天気予報（`api.open-meteo.com`）だけは、既定でサンプルを返します。実際の予報を使うには、起動後に `scripts/cloud-android/echo-uml weather live` を実行します。
 - ゲストの `127.0.0.1:3128` を `adb reverse` と専用 Unix ソケットで中継します。ゲストのアプリは VM のプロキシで許可された宛先に接続できます。独自の通信経路を使うアプリ、UDP、任意の TCP 接続は対象外です。
-- Codex Cloud の公開 CA（`/usr/local/share/ca-certificates/environment-proxy-ca.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
+- VM に追加された公開 CA（`/usr/local/share/ca-certificates/*.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
 - `起動完了` の後にアプリを起動します。別シェルで `scripts/cloud-android/echo-uml adb shell settings get global http_proxy` が `127.0.0.1:3128` を返すことを確認できます。`stop` で設定を解除し、CA は電源断で消えます。中継のエラーは作業先の `proxy.log` に記録されます。
 
 ## root と TAP を使える環境での使い方
@@ -138,7 +145,7 @@ Waydroid 向けの配布版なので、実機用のビルドそのものでは�
 
 ### 待機画面・天気・カレンダーを確認する
 
-Muse の登録がなくても、アプリをインストールした後に次のコマンドで待機画面まで進めます。天気は [#2](https://github.com/hndrr/echo-muse/pull/2)、カレンダーは [#3](https://github.com/hndrr/echo-muse/pull/3) の変更を含むアプリで確認できます。
+Muse の登録がなくても、アプリをインストールした後に次のコマンドで待機画面まで進めます。Docker と一般ユーザーの環境では、`echo-android` を `echo-uml` に読み替えてください。天気は [#2](https://github.com/hndrr/echo-muse/pull/2)、カレンダーは [#3](https://github.com/hndrr/echo-muse/pull/3) の変更を含むアプリで確認できます。
 
 ```bash
 echo-android demo             # ダミーの登録情報とサンプルの予定を入れてアプリを開く
@@ -176,7 +183,9 @@ Linux カーネルを通常のプロセスとして動かす User-mode Linux の
 | `kernel.config` / `kernel.patch` | Linux 6.19.14（`ARCH=um`）の設定と変更。Android 11 の `init` に必要な `mmap_rnd_compat_bits` と、seccomp で拒否される `time` システムコールを使わない vDSO を追加しています |
 | `rootfs.py` | redroid 11 を 64bit 専用に変換。32bit 版しかない音声 HAL サービスは redroid 12 のものを使います |
 | `lineage.py` / `lineage-init.c` | [Waydroid](https://waydro.id/) が配布する LineageOS 18.1 と redroid 11 を組み合わせた端末イメージの作成 |
-| `echo-android` | 仮想端末の起動・停止、確認用データの投入 |
+| `echo-android` | root と TAP を使う仮想端末の起動・停止 |
 | `echo-uml` | 一般ユーザーと Docker 向けの準備・ビルド・起動・確認 |
+| `claude-cloud` | Claude Code のクラウドで Docker 版を使うための準備と起動 |
+| `demo.sh` | `echo-android` と `echo-uml` で共通の、確認用データの投入 |
 | [`Dockerfile.dev`](../../Dockerfile.dev) / [`compose.yaml`](../../compose.yaml) | ビルド済みのカーネルと JDK を入れた開発環境 |
 | `gateway.py` | 仮想端末からの HTTPS の中継と、天気予報のサンプル応答 |

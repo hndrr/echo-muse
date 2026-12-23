@@ -84,7 +84,7 @@ mkdir -p "$HOME/.gradle/init.d"
 install -m 644 "$HERE/central-mirror.gradle" "$HOME/.gradle/init.d/central-mirror.gradle"
 install -m 755 "$HERE/echo-android" /usr/local/bin/echo-android
 mkdir -p "$W"
-install -m 644 "$HERE/gateway.py" "$W/gateway.py"
+install -m 644 "$HERE/gateway.py" "$HERE/demo.sh" "$W/"
 
 export -f sdk kernel device
 status=0
