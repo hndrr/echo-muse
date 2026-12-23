@@ -1,5 +1,6 @@
 package jp.nuits.echomuse.service
 
+import jp.nuits.echomuse.BuildConfig
 import jp.nuits.muse.audio.AndroidSoundPlayer
 import jp.nuits.muse.audio.SoundPlayer
 import jp.nuits.muse.protocol.CommandFailure
@@ -26,7 +27,11 @@ class DeviceControlsTest {
         ownerKey = "owner",
         player = object : SoundPlayer {
             override val state = SoundPlayer.State.IDLE
-            override suspend fun play(mp3: ByteArray, limitMs: Int): Int = 0
+            override val interruptions = 0L
+            override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int {
+                beforeStart()
+                return 0
+            }
         },
     )
 
@@ -42,10 +47,11 @@ class DeviceControlsTest {
 
     @Test fun registersExpectedCommandsAndGuide() {
         val description = EchoMuseRuntime.buildDeviceDescription("test")
-        assertTrue(description.guide.toByteArray(Charsets.UTF_8).size in 1..4096)
-        assertTrue(description.guide.contains("echomuse.health"))
-        assertTrue(description.guide.contains("sdk_version"))
-        assertTrue(description.guide.contains("sound.play"))
+        val guide = requireNotNull(description.guide)
+        assertTrue(guide.toByteArray(Charsets.UTF_8).size in 1..4096)
+        assertTrue(guide.contains("echomuse.health"))
+        assertTrue(guide.contains("sdk_version"))
+        assertTrue(guide.contains("sound.play"))
 
         val names = dummyCommands().map { it.name }.toSet()
         assertEquals(
@@ -99,6 +105,7 @@ class DeviceControlsTest {
     @Test fun healthReportsValidSdkVersionTag() {
         val health = EchoMuseRuntime.executeDeviceCommand("echomuse.health", JSONObject())
         val sdkVersion = health.getString("sdk_version")
+        assertEquals(BuildConfig.MUSE_GADGET_SDK_VERSION, sdkVersion)
         assertTrue("Expected v-prefixed SemVer tag, got $sdkVersion", Regex("^v\\d+\\.\\d+\\.\\d+$").matches(sdkVersion))
         assertTrue(health.has("uptime_seconds"))
         assertTrue(health.has("jvm_used_mb"))
@@ -121,8 +128,10 @@ class DeviceControlsTest {
             var playCalls: Int = 0
             var closeCalls: Int = 0
 
-            override suspend fun play(mp3: ByteArray, limitMs: Int): Int {
+            override val interruptions get() = closeCalls.toLong()
+            override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int {
                 check(state != SoundPlayer.State.CLOSED) { "closed player should not be reused" }
+                beforeStart()
                 playCalls += 1
                 return mp3.size
             }
@@ -139,7 +148,12 @@ class DeviceControlsTest {
         try {
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(3, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1, 2, 3), 5_000) })
+            val generation = EchoMuseRuntime.runtimeSoundPlayer.interruptions
+            var started = false
+            assertEquals(3, runBlocking {
+                EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1, 2, 3), 5_000) { started = true }
+            })
+            assertTrue(started)
             assertEquals(1, created.size)
             assertEquals(1, created[0].playCalls)
 
@@ -147,18 +161,29 @@ class DeviceControlsTest {
             assertEquals(SoundPlayer.State.BUSY, EchoMuseRuntime.runtimeSoundPlayer.state)
 
             EchoMuseRuntime.closeSoundPlayer()
+            assertEquals(generation + 1, EchoMuseRuntime.runtimeSoundPlayer.interruptions)
             assertEquals(1, created[0].closeCalls)
             assertEquals(SoundPlayer.State.CLOSED, created[0].state)
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(2, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(4, 5), 3_000) })
+            val failure = expectFailure {
+                runBlocking {
+                    EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1), 3_000) {
+                        if (generation != EchoMuseRuntime.runtimeSoundPlayer.interruptions)
+                            throw CommandFailure("interrupted", "The call interrupted the download")
+                    }
+                }
+            }
+            assertEquals("interrupted", failure.code)
+            assertEquals(0, created[1].playCalls)
+            assertEquals(2, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(4, 5), 3_000) {} })
             assertEquals(2, created.size)
             assertEquals(1, created[1].playCalls)
 
             created[1].state = SoundPlayer.State.CLOSED
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(1, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(6), 1_000) })
+            assertEquals(1, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(6), 1_000) {} })
             assertEquals(3, created.size)
             assertEquals(1, created[2].playCalls)
         } finally {

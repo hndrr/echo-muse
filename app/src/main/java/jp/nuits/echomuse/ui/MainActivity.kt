@@ -1190,8 +1190,8 @@ class MainActivity : Activity() {
                     setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.stopBlePairing() }
                 } else {
                     setupStatus.text = st.pairingStatusText.ifEmpty { "受付を開始すると、10分間接続できます。" }
-                    setupPrimaryBtn.text = "受付を開始（10分間）"
-                    setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.startBlePairing() }
+                    setupPrimaryBtn.text = if (st.isPaired) "再ペアリングを開始（10分間）" else "受付を開始（10分間）"
+                    setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.startBlePairing(force = st.isPaired) }
                 }
                 setupSecondaryBtn.visibility = View.VISIBLE
                 setupSecondaryBtn.text = "◀ トークン"
@@ -1202,7 +1202,7 @@ class MainActivity : Activity() {
 
                 setupHelpTitle.text = "スマホの Muse アプリで接続"
                 setupHelp.text = "Settings → Devices → Developer mode で「Allow community devices」を有効にします。\n" +
-                    "「Add Device」から上のデバイスを選び、表示されたWi-Fiに接続してください。"
+                    "「Add Device」から上のデバイスを選び、現在の Wi-Fi 接続を確認してください。"
             }
             else -> {
                 setupStepHeader.text = "接続完了"

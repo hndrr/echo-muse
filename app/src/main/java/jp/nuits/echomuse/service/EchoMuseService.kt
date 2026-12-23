@@ -61,6 +61,7 @@ import jp.nuits.muse.protocol.AvatarSync
 import jp.nuits.muse.protocol.CallSilenceTimer
 import jp.nuits.muse.protocol.Command
 import jp.nuits.muse.protocol.CommandFailure
+import jp.nuits.muse.protocol.CommandSlots
 import jp.nuits.muse.protocol.DeviceDescription
 import jp.nuits.muse.protocol.GadgetIdentity
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -76,11 +77,13 @@ import jp.nuits.muse.protocol.SavedPairing
 import jp.nuits.muse.protocol.ServerHosts
 import jp.nuits.muse.protocol.VoiceCallEvent
 import jp.nuits.muse.protocol.VoicePcmSource
+import jp.nuits.muse.protocol.isEndCallAcknowledged
 import jp.nuits.muse.rtc.RealtimeVideoCall
 import jp.nuits.muse.rtc.VideoCallEvent
 import jp.nuits.muse.video.AndroidH264SurfaceDecoder
 import jp.nuits.muse.wakeword.PreRollFrameBuffer
 import jp.nuits.muse.wakeword.WakeSensitivity
+import jp.nuits.muse.wakeword.WakeWordBacklogException
 import jp.nuits.muse.wakeword.WakeWordDetector
 import org.json.JSONObject
 import java.io.Closeable
@@ -170,6 +173,24 @@ data class EchoMuseUiState(
         get() = setupOverrideStep ?: if (!hasSdkToken) 1 else if (!isPaired) 2 else 3
 }
 
+internal class CallInput(
+    private val buffer: PreRollFrameBuffer,
+    fromWakeWord: Boolean,
+    private val active: () -> Boolean,
+) : VoicePcmSource {
+    override val realtime = true
+    override val wakePreRollBytes = if (fromWakeWord) buffer.preRollBytesAtTrigger else null
+    override fun backlogBytes() = buffer.backlogBytes()
+
+    override suspend fun nextFrame(): ByteArray? {
+        while (active()) {
+            buffer.pollTriggeredFrame()?.let { return it }
+            delay(10L)
+        }
+        return null
+    }
+}
+
 @SuppressLint("StaticFieldLeak")
 object EchoMuseRuntime {
     private const val TAG = "EchoMuse"
@@ -185,6 +206,8 @@ object EchoMuseRuntime {
     private var store: GadgetStateStore? = null
     private var storeDir: File? = null
     private val soundPlayerLock = Any()
+    private val soundInterruptions = AtomicLong()
+    private val commandSlots = CommandSlots()
     private var soundPlayer: SoundPlayer? = null
     internal var soundPlayerFactory: () -> SoundPlayer = ::AndroidSoundPlayer
     private var bleServer: AndroidBlePairingServer? = null
@@ -209,17 +232,32 @@ object EchoMuseRuntime {
     }
 
     internal val runtimeSoundPlayer: SoundPlayer = object : SoundPlayer {
+        override val interruptions get() = soundInterruptions.get()
         override val state: SoundPlayer.State
-            get() = synchronized(soundPlayerLock) {
-                soundPlayer?.state?.takeIf { it != SoundPlayer.State.CLOSED } ?: SoundPlayer.State.IDLE
+            get() {
+                if (isCallActive) return SoundPlayer.State.BUSY
+                if (isMediaMuted()) return SoundPlayer.State.MUTED
+                return synchronized(soundPlayerLock) {
+                    soundPlayer?.state?.takeIf { it != SoundPlayer.State.CLOSED } ?: SoundPlayer.State.IDLE
+                }
             }
 
-        override suspend fun play(mp3: ByteArray, limitMs: Int): Int =
-            obtainSoundPlayer().play(mp3, limitMs)
+        override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int =
+            obtainSoundPlayer().play(mp3, limitMs) {
+                if (isCallActive) throw CommandFailure("interrupted", "Call started")
+                if (isMediaMuted()) throw CommandFailure("muted", "Sound is muted")
+                beforeStart()
+            }
+    }
+
+    private fun isMediaMuted(): Boolean {
+        val audio = appContext?.getSystemService(AudioManager::class.java) ?: return false
+        return audio.isStreamMute(AudioManager.STREAM_MUSIC) || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
     }
 
     internal fun closeSoundPlayer() {
         val current = synchronized(soundPlayerLock) {
+            soundInterruptions.incrementAndGet()
             soundPlayer.also { soundPlayer = null }
         }
         try {
@@ -245,16 +283,20 @@ object EchoMuseRuntime {
     @Volatile
     private var activeCallOwnerKey: String = ""
     private var activeCallJob: Job? = null
-    private var activeCallTrack: AndroidPcm24kTrack? = null
+    @Volatile
+    private var closingCallJob: Job? = null
 
-    private data class PendingEndCall(
+    internal data class PendingEndCall(
         val ownerKey: String,
+        val vmId: String,
         val callId: String,
         val bodyBytes: ByteArray,
         val createdAtElapsedMs: Long,
         var attempts: Int = 0,
     )
     private val pendingEndCallsLock = Any()
+    private const val END_PENDING = "通話の終了を確認できず、起動語の待機を一時停止しています"
+    private val wakePausedForEnd = AtomicReference<PendingEndCall?>(null)
     private val pendingEndCalls = ArrayDeque<PendingEndCall>()
     private val endCallFlushMutex = Mutex()
 
@@ -502,7 +544,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        _state.update { it.copy(wakeWordEnabled = enabled) }
+        if (enabled) wakePausedForEnd.set(null)
+        _state.update { it.copy(wakeWordEnabled = enabled).clearEndWarning() }
         detectorResetRequested.set(true)
     }
 
@@ -516,7 +559,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
     }
 
-    fun startBlePairing(timeoutSec: Int = 600) {
+    fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
         val ctx = appContext ?: return
         val st = store ?: return
         stopBlePairing()
@@ -536,7 +579,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             onClosed = ::handleBleServerClosed,
         )
         try {
-            val ident: GadgetIdentity = server.start(timeoutSec)
+            val ident: GadgetIdentity = server.start(timeoutSec, force = force)
             bleServer = server
             _state.update {
                 it.copy(
@@ -600,13 +643,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return ""
     }
 
-    internal fun pendingEndCallCountForTest(ownerKey: String? = null): Int =
+    internal fun pendingEndCallsFor(ownerKey: String, vmId: String): List<PendingEndCall> =
         synchronized(pendingEndCallsLock) {
-            if (ownerKey == null) pendingEndCalls.size
-            else pendingEndCalls.count { it.ownerKey == ownerKey }
+            val liveOwner = prunePendingEndCallsLocked()
+            if (store != null && liveOwner != ownerKey) emptyList()
+            else pendingEndCalls.filter { it.ownerKey == ownerKey && it.vmId == vmId }
         }
 
     private fun evictStaleOwnerResources(newOwnerKey: String) {
+        wakePausedForEnd.updateAndGet { it?.takeIf { item -> item.ownerKey == newOwnerKey } }
         if (newOwnerKey.isEmpty() || (activeLinkOwnerKey.isNotEmpty() && activeLinkOwnerKey != newOwnerKey)) {
             closeSoundPlayer()
         }
@@ -794,17 +839,18 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    fun startVoiceCall() {
-        if (_state.value.suspendedVmId != null) return
+    fun startVoiceCall(threadId: String? = null, fromWakeWord: Boolean = false): Boolean {
+        if (threadId != null && threadId.isBlank()) return false
+        if (_state.value.suspendedVmId != null) return false
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed < _state.value.postHangupGuardUntilElapsedMs) {
-            return
+            return false
         }
-        val st = store ?: return
+        val st = store ?: return false
         val pairing = st.loadPairing()
         if (pairing == null) {
             _state.update { it.copy(setupOverrideStep = if (it.hasSdkToken) 2 else 1) }
-            return
+            return false
         }
         if (!_state.value.hasMicPermission) {
             _state.update {
@@ -813,16 +859,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     errorMessage = "マイク権限が許可されていません",
                 )
             }
-            return
+            return false
         }
 
         val callGen: Long
         synchronized(callLock) {
-            if (activeCallGen != 0L) {
-                return
+            if (activeCallGen != 0L || closingCallJob?.isCompleted == false) {
+                return false
             }
             if (SystemClock.elapsedRealtime() < _state.value.postHangupGuardUntilElapsedMs) {
-                return
+                return false
             }
             callGen = ++nextCallGen
             activeCallGen = callGen
@@ -883,10 +929,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     var targetToken = ""
                     var targetNoiseHost = ServerHosts.noiseHost(pairing.noiseHost)
 
+                    val connectedVm = activeControlLink.get()?.takeIf { it.ownerKey == ownerKey }?.session?.vmId
                     val cached = cachedVmTarget
                     if (allowCache &&
                         cached != null &&
                         cached.ownerKey == ownerKey &&
+                        (connectedVm == null || cached.vmId == connectedVm) &&
                         (SystemClock.elapsedRealtime() - cached.cachedAtElapsedMs) < VM_CACHE_MAX_AGE_MS
                     ) {
                         targetVmId = cached.vmId
@@ -925,7 +973,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             }
                             return null
                         }
-                        val targetVm: MuseVmEntry = MuseApi.selectVm(vms, pairing.preferredVmId) ?: vms.first()
+                        val targetVm: MuseVmEntry = if (connectedVm != null) MuseApi.requireVm(vms, connectedVm)
+                            else requireNotNull(MuseApi.selectVm(vms, pairing.preferredVmId))
                         targetVmId = MuseApi.vmSessionId(targetVm)
                         targetToken = targetVm.vmAuthToken
                         if (targetVmId.isEmpty()) {
@@ -992,12 +1041,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                                 if (!isCallGenActive(callGen)) return null
                                 val latestAccess = st.loadPairing()?.takeIf { it.pairingId == ownerKey }?.accessToken ?: return null
                                 val refreshedVms = MuseApi.fetchVmsWithStatus(latestAccess, apiRoot).first
-                                val updated = MuseApi.selectVm(refreshedVms, targetVmId)
-                                if (updated != null) {
-                                    targetVmId = MuseApi.vmSessionId(updated).ifEmpty { targetVmId }
-                                    targetToken = updated.vmAuthToken
-                                    cacheVmTarget(ownerKey, targetVmId, targetToken, targetNoiseHost, apiRoot)
-                                }
+                                val updated = MuseApi.requireVm(refreshedVms, targetVmId)
+                                targetToken = updated.vmAuthToken
+                                cacheVmTarget(ownerKey, targetVmId, targetToken, targetNoiseHost, apiRoot)
                             }
                         }
                     }
@@ -1020,24 +1066,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         return@launch
                     }
                     track = createdTrack
-                    activeCallTrack = createdTrack
                 }
 
-                val pcmSource = object : VoicePcmSource {
-                    override suspend fun nextFrame(): ByteArray? {
-                        while (isCallGenActive(callGen)) {
-                            val frame = preRollBuffer.pollTriggeredFrame()
-                            if (frame != null) return frame
-                            delay(10L)
-                        }
-                        return null
-                    }
-
-                    override fun backlogBytes(): Int? {
-                        val b = preRollBuffer.backlogBytes()
-                        return if (b > RealtimeVoiceCall.FRAME_BYTES) b else null
-                    }
-                }
+                val pcmSource = CallInput(preRollBuffer, fromWakeWord) { isCallGenActive(callGen) }
 
                 val silenceTimer = CallSilenceTimer { seconds ->
                     if (isCallGenActive(callGen)) {
@@ -1047,24 +1078,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 }
                 var activeRespId: String? = null
                 val transcriptBuilder = StringBuilder()
-                var readyReceived = false
+                var admissionSent = false
 
                 fun buildCall(session: LinkSession, usedPrewarmed: Boolean): RealtimeVoiceCall =
                     RealtimeVoiceCall(
                         session = session,
                         deviceId = pairing.nodeId,
+                        threadId = threadId,
                         screen = true,
                         halfDuplex = true,
                         silenceTimer = silenceTimer,
                         overallTimeoutSec = 300.0,
                         onRemoteCleanupFailed = { failedCallId, bodyBytes ->
-                            enqueuePendingEndCall(ownerKey, failedCallId, bodyBytes)
+                            enqueuePendingEndCall(ownerKey, session.vmId, failedCallId, bodyBytes)
                         },
                         onEvent = { ev ->
                             if (!isCallGenActive(callGen)) return@RealtimeVoiceCall
                             when (ev) {
                                 is VoiceCallEvent.Ready -> {
-                                    readyReceived = true
                                     val elapsed = SystemClock.elapsedRealtime() - callStartMs
                                     Log.i(TAG, "VoiceCall READY in ${elapsed}ms (prewarmed=$usedPrewarmed)")
                                     preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
@@ -1132,7 +1163,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                                         } else s
                                     }
                                 }
-                                is VoiceCallEvent.InputSuppressed -> Unit
+                                is VoiceCallEvent.ResponseStarted,
+                                is VoiceCallEvent.ResponseDone,
+                                is VoiceCallEvent.AudioChunk,
+                                VoiceCallEvent.InputSuppressed -> Unit
                             }
                         },
                     )
@@ -1142,22 +1176,26 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                 suspend fun runOnSession(session: LinkSession, usedPrewarmed: Boolean) {
                     if (!isCallGenActive(callGen)) return
+                    val control = activeControlLink.get()
+                    check(control == null || control.ownerKey == ownerKey && control.session.vmId == session.vmId) {
+                        "接続先が変更されたため、通話を中止しました"
+                    }
                     if (useVideoCall) {
                         val vcall = RealtimeVideoCall(
                             session = session,
                             deviceId = pairing.nodeId,
                             videoSink = h264Decoder,
+                            threadId = threadId,
                             halfDuplex = true,
                             silenceTimer = silenceTimer,
                             overallTimeoutSec = 300.0,
                             onRemoteCleanupFailed = { failedCallId, bodyBytes ->
-                                enqueuePendingEndCall(ownerKey, failedCallId, bodyBytes)
+                                enqueuePendingEndCall(ownerKey, session.vmId, failedCallId, bodyBytes)
                             },
                             onEvent = { ev ->
                                 if (!isCallGenActive(callGen)) return@RealtimeVideoCall
                                 when (ev) {
                                     is VideoCallEvent.Connected -> {
-                                        readyReceived = true
                                         val elapsed = SystemClock.elapsedRealtime() - callStartMs
                                         Log.i(TAG, "VideoCall READY in ${elapsed}ms via ${ev.transport} (prewarmed=$usedPrewarmed)")
                                         preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
@@ -1194,7 +1232,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             if (!isCallGenActive(callGen)) return
                             currentVideoCall = vcall
                         }
-                        val reason = vcall.run(pcmSource, track!!)
+                        val reason = try {
+                            vcall.run(pcmSource, track!!)
+                        } finally {
+                            admissionSent = vcall.admissionSent
+                        }
                         Log.i(TAG, "Call finished: $reason")
                     } else {
                         val vcall = buildCall(session, usedPrewarmed)
@@ -1202,7 +1244,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             if (!isCallGenActive(callGen)) return
                             currentVoiceCall = vcall
                         }
-                        val reason = vcall.run(pcmSource, track!!)
+                        val reason = try {
+                            vcall.run(pcmSource, track!!)
+                        } finally {
+                            admissionSent = vcall.admissionSent
+                        }
                         Log.i(TAG, "Call finished: $reason")
                     }
                 }
@@ -1216,8 +1262,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (readyReceived || !isCallGenActive(callGen)) throw e
-                        Log.w(TAG, "Prewarmed session failed before Ready (${e.message}); retrying with fresh session")
+                        if (admissionSent || !isCallGenActive(callGen)) throw e
+                        Log.w(TAG, "Prewarmed transport failed before admission, reopening")
                         synchronized(callLock) {
                             if (isCallGenActive(callGen)) {
                                 currentVoiceCall = null
@@ -1237,11 +1283,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     Log.i(TAG, "startVoiceCall: fresh Noise transport ready in ${SystemClock.elapsedRealtime() - callStartMs}ms (video=$useVideoCall)")
                     runOnSession(fresh.first, usedPrewarmed = false)
                 }
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (isCallGenActive(callGen)) _state.update {
+                    if (it.errorMessage == END_PENDING) it else it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = "通話処理がタイムアウトしました")
+                }
             } catch (_: CancellationException) {
             } catch (e: Exception) {
                 if (isCallGenActive(callGen)) {
                     _state.update {
-                        it.copy(
+                        if (it.errorMessage == END_PENDING) it else it.copy(
                             errorSeverity = ErrorSeverity.NETWORK_WARNING,
                             errorMessage = "通話エラー: ${e.message ?: "切断されました"}",
                         )
@@ -1254,10 +1305,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         endedAsActiveCall = true
                         activeCallGen = 0L
                         activeCallOwnerKey = ""
+                        closingCallJob = activeCallJob
                         activeCallJob = null
                         currentVoiceCall = null
                         currentVideoCall = null
-                        activeCallTrack = null
                     }
                 }
                 voiceLinkStop?.complete(Unit)
@@ -1302,6 +1353,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 launchedJob.cancel()
             }
         }
+        return true
     }
 
     private fun wakeDisplayAndBringToFront() {
@@ -1348,7 +1400,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         var jobToCancel: Job? = null
         var voiceToStop: RealtimeVoiceCall? = null
         var videoToStop: RealtimeVideoCall? = null
-        var trackToRelease: AndroidPcm24kTrack? = null
         var wasActive = false
         val guardUntil = SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
 
@@ -1363,8 +1414,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 currentVoiceCall = null
                 videoToStop = currentVideoCall
                 currentVideoCall = null
-                trackToRelease = activeCallTrack
-                activeCallTrack = null
+                closingCallJob = jobToCancel
             }
         }
 
@@ -1387,18 +1437,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             EarconPlayer.playEndChime()
         }
 
-        val tr = trackToRelease
-        if (tr != null) {
-            scope.launch {
-                try {
-                    tr.close()
-                } catch (_: Exception) {
-                }
-            }
-        }
+        // Leave the transport and playback owner alive until end-call completes.
         voiceToStop?.requestHangup(reason)
         videoToStop?.requestHangup(reason)
-        jobToCancel?.cancel()
+        if (voiceToStop == null && videoToStop == null) jobToCancel?.cancel()
 
         if (wasActive && _state.value.isPaired && _state.value.linkConnected) {
             ensurePrewarmedVoiceLink(delayMs = 700L)
@@ -1406,19 +1448,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    private fun EchoMuseUiState.clearEndWarning() =
+        if (errorMessage == END_PENDING) copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "") else this
+
     private fun clearPendingEndCalls() {
         synchronized(pendingEndCallsLock) {
             pendingEndCalls.clear()
+            wakePausedForEnd.set(null)
         }
     }
 
     internal fun enqueuePendingEndCall(
         ownerKey: String,
+        vmId: String,
         callId: String,
         bodyBytes: ByteArray,
         autoFlush: Boolean = true,
     ) {
-        if (ownerKey.isEmpty()) return
+        if (ownerKey.isEmpty() || vmId.isBlank()) return
         val st = store
         if (st != null && !st.matchesPairing(ownerKey)) return
         val now = SystemClock.elapsedRealtime()
@@ -1438,16 +1485,23 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 pendingEndCalls.addLast(
                     PendingEndCall(
                         ownerKey = ownerKey,
+                        vmId = vmId,
                         callId = callId,
                         bodyBytes = bodyBytes,
                         createdAtElapsedMs = now,
-                    )
+                    ).also(wakePausedForEnd::set)
                 )
                 true
             }
         }
         if (!queued) return
-        Log.w(TAG, "Queued fallback /voice/end-call cleanup for call_id=$callId")
+        Log.w(TAG, "Waiting for end-call acknowledgement")
+        _state.update { s ->
+            if (s.pairedOwnerKey != ownerKey) s else s.copy(
+                wakeListeningActive = false, errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                errorMessage = END_PENDING,
+            )
+        }
         if (autoFlush) {
             scope.launch {
                 flushPendingEndCalls(ownerKey)
@@ -1471,16 +1525,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val ctrlSession = link.session
         if (!ctrlSession.isReadyAndOpen) return@withLock
         onBeforeSnapshotLockForTest?.invoke()
-        val now = SystemClock.elapsedRealtime()
-        val snapshot = synchronized(pendingEndCallsLock) {
-            val liveOwner = prunePendingEndCallsLocked(now)
-            if (st != null && liveOwner != ownerKey) {
-                emptyList()
-            } else {
-                pendingEndCalls.filter { it.ownerKey == ownerKey }
-            }
-        }
-        for (item in snapshot) {
+        for (item in pendingEndCallsFor(ownerKey, ctrlSession.vmId)) {
             if (item.ownerKey != link.ownerKey) continue
             if (st != null && !st.matchesPairing(ownerKey)) break
             if (activeControlLink.get() !== link || !ctrlSession.isReadyAndOpen) break
@@ -1493,13 +1538,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     headers = listOf(NoiseHeader("Content-Type", "application/json")),
                     timeoutMs = requestTimeoutMs,
                 )
-                if (status in 200..299) {
-                    val json = runCatching { JSONObject(String(resp, Charsets.UTF_8)) }.getOrNull()
-                    val res = json?.optJSONObject("result")
-                    if (json?.optBoolean("ok", false) == true && res?.optBoolean("ok", false) == true) {
-                        done = true
-                        Log.i(TAG, "Fallback /voice/end-call acknowledged for call_id=${item.callId}")
+                if (isEndCallAcknowledged(status, resp)) {
+                    done = true
+                    if (wakePausedForEnd.compareAndSet(item, null)) {
+                        detectorResetRequested.set(true)
+                        _state.update { if (it.pairedOwnerKey == ownerKey) it.clearEndWarning() else it }
                     }
+                    Log.i(TAG, "End-call acknowledged")
                 } else if (status in 400..499) {
                     done = true
                 }
@@ -1513,7 +1558,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
             synchronized(pendingEndCallsLock) {
                 prunePendingEndCallsLocked()
-                val match = pendingEndCalls.firstOrNull { it.callId == item.callId && it.ownerKey == ownerKey }
+                val match = pendingEndCalls.firstOrNull { it === item }
                 if (match != null) {
                     if (done || match.attempts + 1 >= 3) {
                         pendingEndCalls.remove(match)
@@ -1913,6 +1958,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     vmAuthToken = chosen.vmAuthToken,
                     device = buildDeviceDescription(pairing.nodeId),
                     registerDevice = true,
+                    commandSlots = commandSlots,
                     ownerGuard = { st.matchesPairing(ownerKey) },
                     onRegistered = { resolvedMuseName ->
                         handleControlRegistered(
@@ -2155,6 +2201,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     val max = audio.getStreamMaxVolume(stream)
                     audio.setStreamVolume(stream, levelForPercent(value.toInt(), max), 0)
                     val actual = audio.getStreamVolume(stream)
+                    if (actual == 0) closeSoundPlayer()
                     payload.put("percent", (actual * 100.0 / max).roundToInt())
                         .put("level", actual).put("max_level", max)
                 } else {
@@ -2281,7 +2328,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         val callActive = isCallActive
                         if (callActive) {
                             val pcmBytes = AndroidMic24kCapture.shortsToLittleEndianBytes(frameShorts, readTotal)
-                            preRollBuffer.pushFrame(pcmBytes, nowElapsed)
+                            try {
+                                preRollBuffer.pushFrame(pcmBytes, nowElapsed)
+                            } catch (_: WakeWordBacklogException) {
+                                hangupCall("input_overflow")
+                                _state.update { it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                    errorMessage = "通話の接続を待つ間に録音の上限を超えました") }
+                                continue
+                            }
                         }
 
                         if (detectorResetRequested.compareAndSet(true, false)) {
@@ -2290,7 +2344,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         val inCooldown = nowElapsed < _state.value.postHangupGuardUntilElapsedMs
                         val curState = _state.value
-                        val shouldDetect = !callActive &&
+                        val shouldDetect = !callActive && closingCallJob?.isCompleted != false &&
+                            wakePausedForEnd.get() == null &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
@@ -2317,7 +2372,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         if (woke && !isCallActive) {
                             detector.reset()
-                            startVoiceCall()
+                            startVoiceCall(fromWakeWord = true)
                         }
                     }
                 } catch (e: CancellationException) {
@@ -2422,6 +2477,12 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_START_CALL = "jp.nuits.echomuse.ACTION_START_CALL"
         const val ACTION_HANGUP = "jp.nuits.echomuse.ACTION_HANGUP"
         const val ACTION_TOGGLE_WAKEWORD = "jp.nuits.echomuse.ACTION_TOGGLE_WAKEWORD"
+
+        internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
+            if (!intent.hasExtra("thread_id")) return start(null)
+            val threadId = intent.getStringExtra("thread_id")?.takeIf { it.isNotBlank() } ?: return false
+            return start(threadId)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -2440,9 +2501,10 @@ class AdminCommandReceiver : BroadcastReceiver() {
             }
             ACTION_START_PAIRING -> {
                 EchoMuseRuntime.openSetupStep(2)
-                EchoMuseRuntime.startBlePairing()
-                resultCode = 0
-                resultData = "OK: BLE advertising as ${EchoMuseRuntime.state.value.bleName}"
+                EchoMuseRuntime.startBlePairing(force = intent.getBooleanExtra("force", false))
+                val state = EchoMuseRuntime.state.value
+                resultCode = if (state.pairingWindowOpen) 0 else 1
+                resultData = if (state.pairingWindowOpen) "OK: BLE advertising as ${state.bleName}" else state.pairingStatusText
             }
             ACTION_STOP_PAIRING -> {
                 EchoMuseRuntime.stopBlePairing()
@@ -2450,9 +2512,9 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 resultData = "OK: stopped"
             }
             ACTION_START_CALL -> {
-                EchoMuseRuntime.startVoiceCall()
-                resultCode = 0
-                resultData = "OK: starting call"
+                val started = startCall(intent) { EchoMuseRuntime.startVoiceCall(threadId = it) }
+                resultCode = if (started) 0 else 1
+                resultData = if (started) "OK: starting call" else "ERROR: invalid thread_id or call unavailable"
             }
             ACTION_HANGUP -> {
                 EchoMuseRuntime.hangupCall()
