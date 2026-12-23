@@ -58,6 +58,9 @@ internal data class Alarm(
 
     fun reschedule(now: ZonedDateTime): Alarm {
         if (nextAt == null) return this
+        // A repeat that is already due has not been handled yet. Let advance decide
+        // whether it rings or is skipped before moving to the next occurrence.
+        if (days.isNotEmpty() && nextAt <= now.toInstant().toEpochMilli()) return this
         val next = date?.atTime(time)?.atZone(now.zone)?.toInstant()?.toEpochMilli()
             ?: nextOccurrence(time, days, now)
         return copy(nextAt = next)

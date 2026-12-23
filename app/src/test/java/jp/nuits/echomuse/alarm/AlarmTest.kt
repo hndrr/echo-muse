@@ -165,6 +165,21 @@ class AlarmTest {
         assertNull(alarm.copy(nextAt = null).reschedule(differentZone).scheduledAt)
     }
 
+    @Test fun clockCorrectionKeepsADueRepeatWithinTheGracePeriod() {
+        val daily = Alarm.create(seven, DayOfWeek.entries.toSet(), friday.minusHours(1))
+        val tomorrow = friday.plusDays(1).ms()
+        val late = friday.plusMinutes(5)
+        val ringing = daily.reschedule(late).advance(late)
+        assertEquals(late.ms(), ringing.ringingSince)
+        assertEquals(tomorrow, ringing.nextAt)
+        val tooLate = friday.plusMinutes(10)
+        val skipped = daily.reschedule(tooLate).advance(tooLate)
+        assertNull(skipped.ringingSince)
+        assertEquals(tomorrow, skipped.nextAt)
+        val stopped = daily.advance(friday).dismiss(friday.ms(), snooze = false)
+        assertNull(stopped.reschedule(late).advance(late).ringingSince)
+    }
+
     @Test fun voiceCommandsCanSnoozeAndStopOnlyTheCurrentRing() {
         val device = object : AlarmActions {
             var list = emptyList<Alarm>()
