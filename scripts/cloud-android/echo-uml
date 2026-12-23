@@ -156,13 +156,12 @@ enable_proxy() {
 
   # Android の /dev は tmpfs。システム CA はゲストの起動中だけ追加する。
   device shell "su 0 sh -ec 'cp -R /system/etc/security/cacerts /dev/echo-ca; chmod 755 /dev/echo-ca'"
-  for ca in "$W/forecast.crt" /usr/local/share/ca-certificates/environment-proxy-ca.crt; do
+  for ca in "$W/forecast.crt" /usr/local/share/ca-certificates/*.crt; do
     [[ -f $ca ]] || continue
     hash=$(openssl x509 -in "$ca" -noout -subject_hash_old)
     [[ $hash =~ ^[0-9a-f]{8}$ ]]
     openssl x509 -in "$ca" | device shell -T "su 0 sh -ec '
       file=/dev/echo-ca/$hash.0
-      test ! -e \"\$file\"
       cat > \"\$file\"
       chmod 644 \"\$file\"
     '"

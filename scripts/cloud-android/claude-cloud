@@ -9,7 +9,23 @@ export COMPOSE_PROJECT_NAME=echo-muse
 compose() { docker compose --progress quiet -f "$ROOT/compose.yaml" -f "$ROOT/compose.claude.yaml" "$@"; }
 uml() { compose exec -T android echo-uml "$@"; }
 
+# 環境のセットアップスクリプトとセッションでは、プロキシも CA の置き場所も違う。
+# ないパスを直接マウントすると Docker がそこに空のディレクトリを作ってしまうので、あるものだけを集める。
+certificates() {
+  local ca=/var/lib/claude-cloud/ca session=/root/.ccr file
+  mkdir -p $ca/java $ca/android
+  file=$session/ca-bundle.crt
+  [[ -f $file ]] || file=/etc/ssl/certs/ca-certificates.crt
+  cp -L "$file" $ca/ca-bundle.crt
+  cp -L /etc/ssl/certs/java/cacerts $ca/java/cacerts
+  rm -f $ca/android/*
+  for file in /usr/local/share/ca-certificates/*.crt $session/agent-proxy-ca.crt; do
+    [[ ! -f $file ]] || cp -L "$file" $ca/android/
+  done
+}
+
 up() {
+  certificates
   if ! docker info >/dev/null 2>&1; then
     # プロキシの設定は環境変数から引き継ぐ
     setsid nohup dockerd </dev/null >/var/log/dockerd.log 2>&1 &
@@ -19,10 +35,18 @@ up() {
   compose up -d --no-build
 }
 
+prepare() {
+  uml setup "$1" || {
+    echo "端末を準備できませんでした" >&2
+    compose exec -T android sh -c 'cd /var/lib/echo-uml; for log in sdk.log image.log; do [ ! -f $log ] || { echo "== $log"; tail -n 5 $log; }; done' >&2
+    exit 1
+  }
+}
+
 case "${1:-}" in
   setup)
     up
-    uml setup
+    prepare redroid
     # 書き込みを終えてから、環境のスナップショットに残す
     compose down
     pkill -x dockerd || true
@@ -38,7 +62,7 @@ case "${1:-}" in
       echo "起動済み: $running"
       exit
     fi
-    uml setup "$device"
+    prepare "$device"
     compose exec -T -d android sh -c "exec echo-uml run $device --proxy >/var/lib/echo-uml/run.log 2>&1"
     for _ in $(seq 100); do
       sleep 2

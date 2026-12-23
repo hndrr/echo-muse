@@ -106,7 +106,7 @@ scripts/cloud-android/echo-uml run --proxy
 - VM の `HTTPS_PROXY` または `https_proxy` にプロキシが必要です。設定がない場合は起動を中止します。直接接続への切り替えはありません。
 - 天気予報（`api.open-meteo.com`）だけは、既定でサンプルを返します。実際の予報を使うには、起動後に `scripts/cloud-android/echo-uml weather live` を実行します。
 - ゲストの `127.0.0.1:3128` を `adb reverse` と専用 Unix ソケットで中継します。ゲストのアプリは VM のプロキシで許可された宛先に接続できます。独自の通信経路を使うアプリ、UDP、任意の TCP 接続は対象外です。
-- Codex Cloud の公開 CA（`/usr/local/share/ca-certificates/environment-proxy-ca.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
+- VM に追加された公開 CA（`/usr/local/share/ca-certificates/*.crt`）がある場合は、ゲスト内の `su` で一時的にシステム CA に追加します。TLS 検証は有効です。証明書ピンニングを使うアプリは接続できない場合があります。
 - `起動完了` の後にアプリを起動します。別シェルで `scripts/cloud-android/echo-uml adb shell settings get global http_proxy` が `127.0.0.1:3128` を返すことを確認できます。`stop` で設定を解除し、CA は電源断で消えます。中継のエラーは作業先の `proxy.log` に記録されます。
 
 ## root と TAP を使える環境での使い方

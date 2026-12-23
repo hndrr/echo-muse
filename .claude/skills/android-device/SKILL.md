@@ -30,7 +30,7 @@ $c stop
 ## うまくいかないとき
 
 - **接続が拒否される:** 環境の許可先に `dl.google.com`、`maven.google.com`、`jitpack.io`、`pkg-containers.githubusercontent.com` が必要。天気には `api.open-meteo.com` と `geocoding-api.open-meteo.com` も使う。足りなければ、環境の設定変更としてユーザーに承認してもらう。
-- **「コンテナのイメージと…内容が違います」と表示される:** カーネル関連のファイルを変えたブランチ。公開イメージでは動かないので、変更が意図したものか確かめる。
+- **「コンテナのイメージと…内容が違います」と表示される:** 手元のイメージが古ければ `docker pull ghcr.io/hndrr/echo-muse-dev:latest` のあとに `$c start` をやり直す。それでも出るなら、そのブランチがカーネル関連のファイルを変えているので、変更が意図したものか確かめる。
 - **インストールで署名が一致しないと言われる:** 別の環境でビルドしたアプリが入っている。`$c adb uninstall jp.nuits.echomuse` のあとに入れ直す。
 - ログは `/var/log/dockerd.log` と、コンテナの `/var/lib/echo-uml/*.log` にある。
 
