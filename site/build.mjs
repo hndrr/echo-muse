@@ -257,7 +257,7 @@ await page('/notes', 'Echo Muse 開発ノート', 'Echo Show 5 で AI「Muse」�
  cssKeys: ['common', 'hero', 'note-shared', 'notes'],
  jsKey: 'notes',
 });
-await page('/devices', '使える機種 | Echo Muse 開発ノート', 'Echo Muse の動作確認済み機種、OS を入れ替えられる候補、標準の Fire OS のまま使える可能性をまとめています。', read('devices.html'), {
+await page('/devices', '使える機種 | Echo Muse 開発ノート', 'Echo Muse の開発者が動作を確認した機種、利用者から動作報告がある機種、標準の Fire OS のまま使える可能性をまとめています。', read('devices.html'), {
  cssKeys: ['common', 'paper', 'devices'],
 });
 for (const [key, category, label, description, hint] of [
