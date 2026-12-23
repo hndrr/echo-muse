@@ -1107,6 +1107,7 @@ class MainActivity : Activity() {
 
     private fun openSettings() {
         // The settings belong to the current account, so it must not change behind them.
+        standbyPrimaryCard.cancelSwipe()
         EchoMuseRuntime.cancelSwitch()
         renderSettings(EchoMuseRuntime.state.value)
         settingsOverlay.visibility = View.VISIBLE
