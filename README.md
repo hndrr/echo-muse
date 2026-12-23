@@ -13,7 +13,7 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 | パス | 役割 |
 | --- | --- |
 | `app/src/main/java/jp/nuits/echomuse/audio/` | Echo Muse 固有の 24kHz モノラル `AudioRecord` マイク入力（`AndroidMic24kCapture`）、24kHz PCM 合成チャイム（`EarconPlayer`：検知・接続完了・終了） |
-| `app/src/main/java/jp/nuits/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
+| `app/src/main/java/jp/nuits/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・会話先（`chat.*`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
 | `app/src/main/java/jp/nuits/echomuse/ui/` | Echo Show 5 の 960×480 横長タッチ画面向け UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
 | `scripts/set-sdk-token.ps1` | PC から ADB 経由で SDK トークン（`mgst_...`）の登録と BLE ペアリング受付開始を行う補助スクリプト |
 | `scripts/gpio-privacy-button.kl` | 本体上部マイクミュートボタン（`gpio-privacy-button` / `key 116`）が `Generic.kl` で `POWER`（画面消灯・ロック）に割り当てられるのを防ぎ、`WAKEUP` に分離するためのキーレイアウト定義（`/system/usr/keylayout/gpio-privacy-button.kl`） |
@@ -67,7 +67,17 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 
 ## サイドチャットを指定して通話する
 
-「Hey Muse」や画面のタップからはメインチャットに発信します。サイドチャットを指定する場合は、端末の管理用発信操作に `thread_id` を渡します。下の `SIDE_CHAT_ID` を、使いたいチャットの ID に置き換えてください。音声と映像の切り替えはアプリの設定に従います。
+初めはメインチャットで話せます。話題を分けたくなったら、通話中に「リビングというサイドチャットを作って、次からそこで話したい」と頼みます。ID の取得や入力は不要です。
+
+1. Muse に呼び名と切り替えの希望を伝えます。初回の送信を許可すると、新しいチャットに「このチャットを Echo Muse での会話に使います。」と送ります。作成を確認できなかった場合は選択を変えず、自動で再送もしません。
+2. 今の通話はそのまま続きます。一度通話を終え、「Hey Muse」か画面のタップで次の通話を始めると、選んだ会話先につながります。音声・映像で共通です。それまでの会話はコピーされません。
+3. 「今と次の会話先を教えて」「会話先を一覧にして」「次からメインに戻して」と頼めます。設定の **会話先** からも切り替えられます。画面で作るときは **＋ 新規作成** → 呼び名を入力 → **作成して切り替え** を選びます。
+
+呼び名はこの端末で使う名前です。Muse 上のタイトルとは別に、1〜32文字で重複しない名前を付けてください。一覧にはメインと、この端末で現在のペアリング中に作った会話先が並びます。アプリを再起動しても選択は残ります。別のペアリングには引き継ぎません。
+
+### 管理用に1回だけ指定する
+
+既存のチャットの ID を直接指定して発信するには、下の `SIDE_CHAT_ID` を置き換えてください。音声と映像の切り替えはアプリの設定に従います。
 
 ```powershell
 adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_START_CALL --es thread_id SIDE_CHAT_ID

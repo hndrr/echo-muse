@@ -78,6 +78,7 @@ import jp.nuits.muse.protocol.ServerHosts
 import jp.nuits.muse.protocol.VoiceCallEvent
 import jp.nuits.muse.protocol.VoicePcmSource
 import jp.nuits.muse.protocol.isEndCallAcknowledged
+import jp.nuits.muse.protocol.sendChat
 import jp.nuits.muse.rtc.RealtimeVideoCall
 import jp.nuits.muse.rtc.VideoCallEvent
 import jp.nuits.muse.video.AndroidH264SurfaceDecoder
@@ -85,7 +86,9 @@ import jp.nuits.muse.wakeword.PreRollFrameBuffer
 import jp.nuits.muse.wakeword.WakeSensitivity
 import jp.nuits.muse.wakeword.WakeWordBacklogException
 import jp.nuits.muse.wakeword.WakeWordDetector
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -124,6 +127,8 @@ data class EchoMuseUiState(
     val isPaired: Boolean = false,
     val needsPairingRepair: Boolean = false,
     val pairedOwnerKey: String = "",
+    val chats: ChatTargets? = ChatTargets(),
+    val activeChatName: String = "",
     val pairedUsername: String = "",
     val museName: String = "Muse",
     val linkConnected: Boolean = false,
@@ -370,6 +375,8 @@ object EchoMuseRuntime {
 A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
 
 - Supports hands-free realtime voice conversations and live captions on screen.
+- Use `chat.current` for the active and next destinations and `chat.list` for local names. Never speak IDs. `chat.switch` selects a listed chat or メイン. Changes persist for future voice and video calls, never move a live call or copy its history.
+- For a new side chat, ask its local name and whether to select it. Before `chat.create`, confirm with the user that the device will send "${ChatTargets.FIRST_MESSAGE}" to the new chat. Only pass confirmed=true after consent. Never retry a failed creation automatically. Report success only from the result.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
@@ -492,6 +499,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 isPaired = pairing != null,
                 needsPairingRepair = pairing == null && st.hasUnreadablePairing(),
                 pairedOwnerKey = ownerKey,
+                chats = if (sameOwner) prev.chats else ChatTargets.load(baseDir, ownerKey),
                 pairedUsername = pairing?.username ?: "",
                 museName = effectiveName,
                 linkConnected = effectiveConnected,
@@ -775,6 +783,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             else prev.copy(
                 isPaired = false,
                 pairedOwnerKey = "",
+                chats = ChatTargets(),
+                activeChatName = "",
                 pairedUsername = "",
                 linkConnected = false,
                 suspendedVmId = null,
@@ -864,6 +874,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return false
         }
 
+        // Capture once, before any connection work. Changes while dialing apply to the next call.
+        val state = _state.value
+        if (state.pairedOwnerKey != pairing.pairingId) return false
+        val chats = state.chats
+        if (threadId == null && chats == null) {
+            _state.update { it.copy(errorMessage = "会話先を読み込めないため発信できません") }
+            return false
+        }
+        val destination = threadId ?: chats?.threadId
         val callGen: Long
         synchronized(callLock) {
             if (activeCallGen != 0L || closingCallJob?.isCompleted == false) {
@@ -893,6 +912,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (isCallGenActive(callGen)) {
                 s.copy(
                     callPhase = CallPhase.CONNECTING,
+                    activeChatName = if (threadId != null) "一時指定" else requireNotNull(chats).selected,
                     hangupSeconds = 0,
                     transcriptText = "",
                     liveVideoActive = false,
@@ -1086,7 +1106,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     RealtimeVoiceCall(
                         session = session,
                         deviceId = pairing.nodeId,
-                        threadId = threadId,
+                        threadId = destination,
                         screen = true,
                         halfDuplex = true,
                         silenceTimer = silenceTimer,
@@ -1182,12 +1202,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     check(control == null || control.ownerKey == ownerKey && control.session.vmId == session.vmId) {
                         "接続先が変更されたため、通話を中止しました"
                     }
+                    if (threadId == null && destination != null) {
+                        check(chats?.vmId == session.vmId) { "会話先の Muse が変わったため通話を中止しました" }
+                    }
                     if (useVideoCall) {
                         val vcall = RealtimeVideoCall(
                             session = session,
                             deviceId = pairing.nodeId,
                             videoSink = h264Decoder,
-                            threadId = threadId,
+                            threadId = destination,
                             halfDuplex = true,
                             silenceTimer = silenceTimer,
                             overallTimeoutSec = 300.0,
@@ -1851,6 +1874,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 prev.copy(
                     isPaired = true,
                     pairedOwnerKey = ownerKey,
+                    chats = if (sameOwner) prev.chats else ChatTargets.load(baseDir, ownerKey),
                     pairedUsername = pairingUsername,
                     museName = name,
                     linkConnected = true,
@@ -2073,6 +2097,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { s ->
             if (s.isPaired || st?.loadPairing() != null) s else s.copy(
                 pairedOwnerKey = "",
+                chats = ChatTargets(),
+                activeChatName = "",
                 pairedUsername = "",
                 linkConnected = false,
                 linkStatusText = "未ペアリング",
@@ -2109,6 +2135,91 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             modelName = "Amazon Echo Show 5 2nd Gen",
             guide = DEVICE_GUIDE_MD,
         )
+
+    private val chatEdit = Mutex()
+
+    private fun chatsFor(owner: String, session: LinkSession?): ChatTargets {
+        val state = _state.value
+        if (owner.isEmpty() || state.pairedOwnerKey != owner || store?.matchesPairing(owner) != true) {
+            throw CommandFailure("unpaired", "登録が変わりました")
+        }
+        if (session != null && (activeControlLink.get()?.session !== session || !session.isReadyAndOpen)) {
+            throw CommandFailure("disconnected", "Muse に接続してからお試しください")
+        }
+        return state.chats ?: throw CommandFailure("invalid_chats", "会話先の設定を読み込めません")
+    }
+
+    internal suspend fun changeChat(
+        owner: String,
+        name: String,
+        action: ChatAction,
+        session: LinkSession? = activeControlLink.get()?.session,
+    ): ChatTargets = withContext(Dispatchers.IO) {
+        if (!chatEdit.tryLock()) throw CommandFailure("busy", "会話先を変更中です")
+        try {
+            val current = chatsFor(owner, session)
+            val dir = storeDir ?: throw CommandFailure("unpaired", "未登録です")
+            val next = if (action == ChatAction.SELECT) {
+                current.select(name)
+            } else {
+                if (session == null) throw CommandFailure("disconnected", "Muse に接続してからお試しください")
+                current.create(name, action == ChatAction.CREATE_AND_SELECT, session.vmId) { message, id ->
+                    try {
+                        session.sendChat(message, sessionId = id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        throw CommandFailure("create_unconfirmed", "作成を確認できません。自動で再送せず、Muse で確認してください")
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            chatsFor(owner, session)
+            if (next != current) {
+                try {
+                    next.save(dir, owner)
+                } catch (_: IOException) {
+                    throw CommandFailure("storage_error", "端末に会話先を保存できませんでした")
+                }
+                _state.update { if (it.pairedOwnerKey == owner) it.copy(chats = next) else it }
+            }
+            next
+        } finally {
+            chatEdit.unlock()
+        }
+    }
+
+    private fun chatCommands(session: LinkSession, owner: String): List<Command> {
+        val name = Parameter(JsonType.STRING, "Exact local chat name, up to 32 characters.")
+        fun status(chats: ChatTargets): JSONObject {
+            val state = _state.value
+            return JSONObject().put("next", chats.selected)
+                .put("active", if (state.callPhase == CallPhase.IDLE) JSONObject.NULL else state.activeChatName)
+        }
+        return listOf(
+            Command("chat.current", "Get the active call and next call destinations.") {
+                status(chatsFor(owner, session))
+            },
+            Command("chat.list", "List chat names registered on this Echo Muse only.") {
+                val chats = chatsFor(owner, session)
+                status(chats).put("names", JSONArray(listOf(ChatTargets.MAIN) + chats.threads.keys))
+            },
+            Command("chat.switch", "Select a listed name for future calls only. Use メイン for the main chat.",
+                required = mapOf("name" to name)) {
+                status(changeChat(owner, it.getString("name"), ChatAction.SELECT, session))
+            },
+            Command("chat.create", "Confirm with the user before sending “${ChatTargets.FIRST_MESSAGE}” to a new chat. Never retry automatically.",
+                required = mapOf(
+                    "name" to name,
+                    "select" to Parameter(JsonType.BOOLEAN, "Use for future calls if true."),
+                    "confirmed" to Parameter(JsonType.BOOLEAN, "User confirmed sending the initial message."),
+                )) {
+                if (!it.getBoolean("confirmed")) throw CommandFailure("confirmation_required", "作成の確認が必要です")
+                val action = if (it.getBoolean("select")) ChatAction.CREATE_AND_SELECT else ChatAction.CREATE
+                status(changeChat(owner, it.getString("name"), action, session))
+            },
+        )
+    }
 
     internal fun buildDeviceCommands(
         session: LinkSession,
@@ -2147,7 +2258,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
-        ) + MediaControls.descriptions.map { (name, description) ->
+        ) + chatCommands(session, ownerKey) + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
     }

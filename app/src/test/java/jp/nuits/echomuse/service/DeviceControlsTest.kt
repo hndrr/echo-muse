@@ -56,6 +56,7 @@ class DeviceControlsTest {
         val names = dummyCommands().map { it.name }.toSet()
         assertEquals(
             setOf(
+                "chat.create", "chat.list", "chat.switch", "chat.current",
                 "sound.play",
                 "echomuse.health",
                 "display.card",
