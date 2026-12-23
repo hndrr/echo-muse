@@ -18,7 +18,7 @@ P=${ECHO_UML_PREBUILT:-}
 L=$W/local/usr
 J=${P:+/usr}
 export HOME=$W/home ANDROID_HOME=$W/sdk JAVA_HOME=${J:-$L}/lib/jvm/java-21-openjdk-amd64
-export GRADLE_USER_HOME=$HOME/.gradle ANDROID_USER_HOME=$HOME/.android
+export GRADLE_USER_HOME=${ECHO_UML_GRADLE_HOME:-$HOME/.gradle} ANDROID_USER_HOME=$HOME/.android
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$L/bin:$L/sbin:$PATH
 export LD_LIBRARY_PATH=$L/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 mkdir -p "$HOME" "$W/tmp"
@@ -91,7 +91,7 @@ for scheme in ("http", "https"):
 PY
   )
   export GRADLE_OPTS="${GRADLE_OPTS:-} -Duser.home=$HOME ${proxy//$'\n'/ }"
-  ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
+  exec ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
 }
 
 # イメージが古いまま動かないよう、手元のソースから作られたものか確かめてから使う。
@@ -129,8 +129,16 @@ select_device() {
 
 setup() {
   [[ $# == 0 ]] || { echo "使い方: echo-uml setup [redroid|lineage]" >&2; exit 2; }
+  tools
+  image
+}
+
+tools() {
   [[ -n $P ]] || compile
   sdk >"$W/sdk.log" 2>&1
+}
+
+image() {
   if [[ ! -f $READY || ! -f $IMAGE ]]; then
     python3 -I "$HERE/$SCRIPT" "$W" >"$W/image.log" 2>&1
     touch "$READY"
@@ -190,6 +198,7 @@ clear_proxy() {
 cleanup() {
   trap - EXIT INT TERM
   set +e
+  if [[ -n ${build:-} ]]; then kill "$build" 2>/dev/null; fi
   if [[ -n ${guest:-} ]] && kill -0 "$guest" 2>/dev/null; then
     if kill -0 "$server" 2>/dev/null; then
       clear_proxy
@@ -279,11 +288,19 @@ run() {
 # 1 つのシェルで初回セットアップから停止まで確認する。既存の端末には接続しない。
 smoke() {
   [[ $# == 0 ]] || { echo "使い方: echo-uml smoke [redroid|lineage]" >&2; exit 2; }
-  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt
+  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt built=0
   [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
-  setup
-  (gradle :app:assembleDebug)
+  tools
+  # 端末の準備と起動を待つ間にビルドする
+  gradle :app:assembleDebug >"$W/gradle.log" 2>&1 &
+  build=$!
+  trap 'kill "$build" 2>/dev/null' EXIT
+  image
   boot
+  wait "$build" || built=$?
+  build=
+  cat "$W/gradle.log"
+  [[ $built == 0 ]] || { echo "ビルドに失敗しました: $W/gradle.log" >&2; exit 1; }
   sdk=$(device shell getprop ro.build.version.sdk)
   [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
   timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
