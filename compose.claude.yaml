@@ -1,0 +1,24 @@
+# Claude Code のクラウド用。compose.yaml に重ねて使う:
+#   docker compose -f compose.yaml -f compose.claude.yaml up -d
+services:
+  android:
+    # ソースが root 所有で置かれるため。特権は付けない
+    user: "0:0"
+    # 外への通信は、セッション内の 127.0.0.1 で動くプロキシを通る
+    network_mode: host
+    environment:
+      # 値はセッションごとに変わるので、書かずに引き継ぐ
+      HTTPS_PROXY:
+      https_proxy:
+      NO_PROXY:
+      no_proxy:
+      JAVA_TOOL_OPTIONS:
+      SSL_CERT_FILE: /etc/ssl/session-ca.crt
+      CURL_CA_BUNDLE: /etc/ssl/session-ca.crt
+      GIT_SSL_CAINFO: /etc/ssl/session-ca.crt
+    volumes:
+      # プロキシは HTTPS を検査するので、その CA を信頼する
+      - /root/.ccr/ca-bundle.crt:/etc/ssl/session-ca.crt:ro
+      - /etc/ssl/certs/java/cacerts:/etc/ssl/certs/java/cacerts:ro
+      # Android の中でも信頼する（echo-uml run --proxy が読む）
+      - /root/.ccr/agent-proxy-ca.crt:/usr/local/share/ca-certificates/environment-proxy-ca.crt:ro

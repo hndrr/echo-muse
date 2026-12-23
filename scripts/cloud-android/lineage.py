@@ -39,7 +39,7 @@ HEALTH_MANIFEST = """<manifest version="1.0" type="device">
 </manifest>
 """
 
-# root でない場合に、ext4 内で復元する所有者と権限
+# rootfs.KEEP_OWNER でない場合に、ext4 内で復元する所有者と権限
 attributes = {}
 
 
@@ -80,7 +80,7 @@ def image_entries(image):
 
 
 def dump_from_image(name, *paths):
-    """root でない場合のコピー。Android の属性は attributes に残し、ext4 内で復元する。"""
+    """マウントを使わないコピー。Android の属性は attributes に残し、ext4 内で復元する。"""
     image = f"{PARTS}/{name}.img"
     entries = image_entries(image)
     for source, target in paths:
@@ -103,7 +103,7 @@ def dump_from_image(name, *paths):
 
 def copy_from_image(name, *paths):
     """イメージを読み取り専用で開き、(元, 先) の組をコピーする。"""
-    if os.geteuid() != 0:
+    if not rootfs.KEEP_OWNER:
         return dump_from_image(name, *paths)
     mount = f"{PARTS}/{name}"
     os.makedirs(mount)

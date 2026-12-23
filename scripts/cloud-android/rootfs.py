@@ -18,6 +18,9 @@ IMAGE = f"{WORK}/android.ext4"
 REGISTRY = "https://mirror.gcr.io/v2/redroid/redroid"
 ANDROID_11 = "11.0.0-latest"
 ANDROID_12 = "12.0.0_64only-latest"
+# 展開時に Android の所有者と権限をそのまま付けるか。一般ユーザーと、root でもマウントできない
+# 開発用コンテナの中では付けず、ext4 内で復元する
+KEEP_OWNER = os.geteuid() == 0 and not os.environ.get("ECHO_UML_PREBUILT")
 AUDIO_HAL = "vendor/bin/hw/android.hardware.audio.service"
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
@@ -73,7 +76,7 @@ def unpack():
                 if member.issym():
                     links.append(member)
                 elif not member.isdev():
-                    if os.geteuid() == 0:
+                    if KEEP_OWNER:
                         tar.extract(member, ROOT, filter=keep_owner)
                     else:
                         # ホストでは編集可能な状態で展開し、Android の属性は ext4 内で復元する。
