@@ -396,7 +396,7 @@ case ${1:-} in
       fi
     elif [[ $1 == demo ]]; then
       limit=120
-      demo
+      demo "${2:-}"
     else
       shift
       "${adb_cmd[@]}" -s "$serial" "$@"
@@ -404,5 +404,5 @@ case ${1:-} in
   weather)
     [[ -S $W/proxy.sock ]] || { echo "echo-uml run --proxy で起動してください" >&2; exit 1; }
     weather "${2:-}" ;;
-  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|demo|weather sample|live|error|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
+  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|demo [アカウント数]|weather sample|live|error|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
 esac
