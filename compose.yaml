@@ -1,0 +1,17 @@
+services:
+  android:
+    # 公開済みのイメージを取得し、なければ手元でビルドする
+    image: ghcr.io/hndrr/echo-muse-dev:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    platform: linux/amd64
+    init: true
+    # ソースの所有者が UID 1000 でない場合は HOST_UID と HOST_GID で合わせる
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - .:/workspace
+      - echo-uml:/var/lib/echo-uml
+
+volumes:
+  echo-uml:

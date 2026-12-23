@@ -1,0 +1,5 @@
+*
+!scripts/cloud-android/kernel.patch
+!scripts/cloud-android/kernel.config
+!scripts/cloud-android/uml-slirp.c
+!scripts/cloud-android/lineage-init.c

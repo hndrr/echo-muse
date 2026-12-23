@@ -2,6 +2,51 @@
 
 KVM のないクラウドコンテナ（Claude Code on the web など）で、Echo Muse をビルドして Android 11 上で動かすための一式です。アプリのコードやビルド設定は変更しないため、実機向けの手順はそのまま使えます。
 
+## Docker で使う
+
+開発、検証、PR のレビューに使えるコンテナです。x86_64 の環境で Docker と Docker Compose を使えれば動き、`--privileged`、KVM、TAP は不要です。Apple Silicon などの ARM 環境では動きません。
+
+最初にコンテナを起動します。イメージ（`ghcr.io/hndrr/echo-muse-dev`）を取得できない場合は、その場でビルドします。
+
+```bash
+docker compose up -d
+```
+
+**検証:** APK のビルド、端末の起動、アプリの表示確認、画面の保存、停止までをまとめて行います。
+
+```bash
+docker compose exec android echo-uml smoke
+docker compose cp android:/var/lib/echo-uml/smoke.png .
+```
+
+**レビュー:** PR のブランチをチェックアウトしてから、同じ `smoke` を実行します。操作して確かめる場合は、次の開発用の手順で起動します。
+
+**開発:** 端末を起動したままにして、別のターミナルでコードを直し、ビルドとインストールを繰り返します。
+
+```bash
+docker compose exec android echo-uml setup    # 初回のみ
+docker compose exec android echo-uml run      # このターミナルは開いたままにする
+```
+
+```bash
+docker compose exec android echo-uml gradle :app:testDebugUnitTest :app:assembleDebug
+docker compose exec android echo-uml adb install -r -d -g app/build/outputs/apk/debug/app-debug.apk
+docker compose exec android echo-uml adb shell am start -W -n jp.nuits.echomuse/.ui.MainActivity
+docker compose exec -T android echo-uml adb exec-out screencap -p > screen.png
+docker compose exec android echo-uml stop
+```
+
+端末は redroid 11 です。`setup`、`run`、`smoke` のあとに `lineage` を付けると、[LineageOS 18.1](#lineageos-181-で動かす) を使います（例: `echo-uml smoke lineage`）。同時に起動できるのは1台です。
+
+- イメージには、ビルド済みのカーネル、JDK、起動に使うツールが入っています。Android SDK と端末イメージは入れていません。初回に `echo-uml` が配布元からダウンロードし、Docker のボリュームに保存します。[Android SDK の利用条件](https://developer.android.com/studio/terms)を確認してから使ってください。
+- 端末は `adb` で root を取れ、SELinux も許可モードです。本物の Muse の SDK トークンは登録しないでください。
+- ソースの所有者が UID 1000 でない場合は、`HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up -d` で起動します。あとから UID を変えるときは、先に `docker compose down -v` でボリュームを消してください。端末のデータも消えます。
+- カーネル関連のファイルとイメージの内容が違うと、`echo-uml` は起動前に止まり、イメージの更新方法を表示します。
+- `docker compose down` でコンテナを消しても、SDK と端末のデータは残ります。端末の起動中は、先に `echo-uml stop` を実行してください。
+- VS Code の Dev Containers と Codespaces でも、同じコンテナを使えます。
+- 端末から外部への通信は、既定では無効です。天気の取得などを試すには、認証不要の HTTP プロキシを `HTTPS_PROXY` としてコンテナに渡し、`echo-uml run --proxy` で起動します。
+- `echo-android` の `demo` と `weather` は使えません。
+
 ## Codex Cloud で一般ユーザーとして使う
 
 Debian 13（amd64、OpenJDK 21 の JRE、GCC、make、patch、Python 3.13、curl、unzip、apt がある環境）向けです。root、KVM、TAP は不要です。UML が子プロセスに対して ptrace を使える必要があります。
@@ -132,4 +177,6 @@ Linux カーネルを通常のプロセスとして動かす User-mode Linux の
 | `rootfs.py` | redroid 11 を 64bit 専用に変換。32bit 版しかない音声 HAL サービスは redroid 12 のものを使います |
 | `lineage.py` / `lineage-init.c` | [Waydroid](https://waydro.id/) が配布する LineageOS 18.1 と redroid 11 を組み合わせた端末イメージの作成 |
 | `echo-android` | 仮想端末の起動・停止、確認用データの投入 |
+| `echo-uml` | 一般ユーザーと Docker 向けの準備・ビルド・起動・確認 |
+| [`Dockerfile.dev`](../../Dockerfile.dev) / [`compose.yaml`](../../compose.yaml) | ビルド済みのカーネルと JDK を入れた開発環境 |
 | `gateway.py` | 仮想端末からの HTTPS の中継と、天気予報のサンプル応答 |

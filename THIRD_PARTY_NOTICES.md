@@ -157,3 +157,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **Kotlin Coroutines** (`org.jetbrains.kotlinx:kotlinx-coroutines-*`) — Apache License 2.0
 - **OkHttp** (`com.squareup.okhttp3:okhttp`, transitive via `muse-gadget-android:core`) — Apache License 2.0
 - **Bouncy Castle Provider** (`org.bouncycastle:bcprov-jdk18on`, transitive via `muse-gadget-android:core`) — MIT License
+
+---
+
+## 7. Development Container Image (`ghcr.io/hndrr/echo-muse-dev`, not part of the app)
+
+- **Linux kernel 6.19.14** (User-mode Linux binary `/opt/echo-uml/linux`) — GPL-2.0. Built from [`gregkh/linux`](https://github.com/gregkh/linux) at the commit pinned in [`Dockerfile.dev`](Dockerfile.dev), with [`kernel.patch`](scripts/cloud-android/kernel.patch) and [`kernel.config`](scripts/cloud-android/kernel.config). The license, patch, configuration, and source location are also included in the image under `/opt/echo-uml/source/`.
+- **libslirp** (used by `/opt/echo-uml/uml-slirp`) — BSD 3-Clause License
+- **Ubuntu 24.04 packages**, including OpenJDK 21 — see `/usr/share/doc/*/copyright` in the image
+- The Android SDK and the Android device image are not included. They are downloaded from their distributors on first use.

@@ -1,0 +1,6 @@
+{
+  "name": "Echo Muse",
+  "dockerComposeFile": "../compose.yaml",
+  "service": "android",
+  "workspaceFolder": "/workspace"
+}

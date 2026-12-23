@@ -1,5 +1,6 @@
 #!/bin/bash
 # Codex Cloud (Debian 13 amd64) の一般ユーザー向け。システムにはインストールしない。
+# Dockerfile.dev のコンテナ (Ubuntu 24.04) では ECHO_UML_PREBUILT にあるビルド済みのカーネルなどを使う。
 set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -10,8 +11,10 @@ if [[ -d $W && ! -f $W/.echo-uml && -n $(ls -A "$W") ]]; then
   echo "作業専用の空ディレクトリを指定してください: $W" >&2
   exit 1
 fi
+P=${ECHO_UML_PREBUILT:-}
 L=$W/local/usr
-export HOME=$W/home ANDROID_HOME=$W/sdk JAVA_HOME=$L/lib/jvm/java-21-openjdk-amd64
+J=${P:+/usr}
+export HOME=$W/home ANDROID_HOME=$W/sdk JAVA_HOME=${J:-$L}/lib/jvm/java-21-openjdk-amd64
 export GRADLE_USER_HOME=$HOME/.gradle ANDROID_USER_HOME=$HOME/.android
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$L/bin:$L/sbin:$PATH
 export LD_LIBRARY_PATH=$L/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
@@ -88,21 +91,46 @@ PY
   ./gradlew --no-daemon --max-workers=2 -I "$HERE/central-mirror.gradle" "$@"
 }
 
-setup() {
+# イメージが古いまま動かないよう、手元のソースから作られたものか確かめてから使う。
+prebuilt() {
+  (cd "$HERE" && sha256sum --status -c "$P/source.sha256") || {
+    echo "コンテナのイメージと scripts/cloud-android の内容が違います。" \
+      "docker compose build（公開版に合わせるなら docker compose pull）のあと、docker compose up -d を実行してください" >&2
+    exit 1
+  }
+  ln -sfn "$P/linux" "$W/linux"
+  ln -sfn "$P/uml-slirp" "$W/uml-slirp"
+}
+
+compile() {
   if [[ ! -e $W/.packages-ready ]]; then
     packages >"$W/packages.log" 2>&1
     touch "$W/.packages-ready"
   fi
-  sdk >"$W/sdk.log" 2>&1
   gcc -Wall -O2 -I"$L/include" -L"$L/lib/x86_64-linux-gnu" \
     "$HERE/uml-slirp.c" -lslirp -o "$W/uml-slirp"
   if [[ ! -x $W/linux ]]; then
     kernel >"$W/kernel.log" 2>&1
   fi
-  if [[ ! -f $W/.image-ready || ! -f $W/android.ext4 ]]; then
-    export MKE2FS_CONFIG=$W/local/etc/mke2fs.conf
-    python3 -I "$HERE/rootfs.py" "$W" >"$W/image.log" 2>&1
-    touch "$W/.image-ready"
+  export MKE2FS_CONFIG=$W/local/etc/mke2fs.conf
+}
+
+# 端末を選ぶ。省略時は redroid。
+select_device() {
+  if [[ $1 == lineage ]]; then
+    IMAGE=$W/lineage.ext4 READY=$W/.lineage-ready SCRIPT=lineage.py INIT=/preinit PROXY_MARK=$W/.lineage-proxy-enabled
+  else
+    IMAGE=$W/android.ext4 READY=$W/.image-ready SCRIPT=rootfs.py INIT=/init PROXY_MARK=$W/.proxy-enabled
+  fi
+}
+
+setup() {
+  [[ $# == 0 ]] || { echo "使い方: echo-uml setup [redroid|lineage]" >&2; exit 2; }
+  [[ -n $P ]] || compile
+  sdk >"$W/sdk.log" 2>&1
+  if [[ ! -f $READY || ! -f $IMAGE ]]; then
+    python3 -I "$HERE/$SCRIPT" "$W" >"$W/image.log" 2>&1
+    touch "$READY"
   fi
   echo "準備完了: $W"
 }
@@ -140,20 +168,20 @@ enable_proxy() {
   fi
 
   device reverse --no-rebind tcp:3128 "localfilesystem:$W/proxy.sock" >/dev/null
-  touch "$W/.proxy-enabled"
+  touch "$PROXY_MARK"
   device shell settings put global http_proxy 127.0.0.1:3128
   [[ $(device shell settings get global http_proxy) == 127.0.0.1:3128 ]]
 }
 
 clear_proxy() {
-  [[ -f $W/.proxy-enabled ]] || return 0
+  [[ -f $PROXY_MARK ]] || return 0
   device shell '
     if [ "$(settings get global http_proxy)" = 127.0.0.1:3128 ]; then
       settings put global http_proxy :0
       for key in http_proxy global_http_proxy_host global_http_proxy_port global_http_proxy_exclusion_list global_proxy_pac_url; do
         settings delete global "$key" >/dev/null
       done
-    fi' && rm -f "$W/.proxy-enabled"
+    fi' && rm -f "$PROXY_MARK"
 }
 
 cleanup() {
@@ -175,11 +203,11 @@ cleanup() {
 }
 
 boot() {
-  [[ $# == 0 || ( $# == 1 && $1 == --proxy ) ]] || { echo "使い方: echo-uml run [--proxy]" >&2; exit 2; }
+  [[ $# == 0 || ( $# == 1 && $1 == --proxy ) ]] || { echo "使い方: echo-uml run [redroid|lineage] [--proxy]" >&2; exit 2; }
   guest= server= relay=
   cd "$W"
-  [[ -x ./linux && -x ./uml-slirp && -f .image-ready && -f android.ext4 ]] ||
-    { echo "先に echo-uml setup を実行してください" >&2; exit 1; }
+  [[ -x ./linux && -x ./uml-slirp && -f $READY && -f $IMAGE ]] ||
+    { echo "先に echo-uml setup$([[ $SCRIPT != lineage.py ]] || echo " lineage") を実行してください" >&2; exit 1; }
   [[ $(printf %s "$W" | wc -c) -le 95 ]] || { echo "ECHO_UML_HOME のパスが長すぎます" >&2; exit 1; }
   rm -f net.sock adb.sock
   ./uml-slirp >net.log 2>&1 &
@@ -215,7 +243,7 @@ boot() {
   fi
 
   env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin \
-    "$W/linux" ubd0="$W/android.ext4" root=/dev/ubda rw init=/init mem=4096M seccomp=on \
+    "$W/linux" ubd0="$IMAGE" root=/dev/ubda rw init="$INIT" mem=4096M seccomp=on \
     con0=fd:0,fd:1 con=null printk.devkmsg=on "vec0:transport=bess,dst=$W/net.sock,depth=128" \
     ip=192.168.100.50::192.168.100.1:255.255.255.0:redroid:vec0:off androidboot.hardware=redroid \
     androidboot.selinux=permissive androidboot.redroid_gpu_mode=guest </dev/null >boot.log 2>&1 &
@@ -247,8 +275,8 @@ run() {
 
 # 1 つのシェルで初回セットアップから停止まで確認する。既存の端末には接続しない。
 smoke() {
-  [[ $# == 0 ]] || { echo "使い方: echo-uml smoke" >&2; exit 2; }
-  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk
+  [[ $# == 0 ]] || { echo "使い方: echo-uml smoke [redroid|lineage]" >&2; exit 2; }
+  local apk=$PWD/app/build/outputs/apk/debug/app-debug.apk sdk started attempt
   [[ -x ./gradlew ]] || { echo "リポジトリのルートで実行してください" >&2; exit 1; }
   setup
   (gradle :app:assembleDebug)
@@ -256,22 +284,23 @@ smoke() {
   sdk=$(device shell getprop ro.build.version.sdk)
   [[ $sdk == 30 ]] || { echo "Android 11 を期待しましたが SDK $sdk です" >&2; exit 1; }
   timeout 120 "${adb_cmd[@]}" -s "$serial" install -r -g "$apk"
-  timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n jp.nuits.echomuse/.ui.MainActivity |
-    grep -F 'Status: ok' ||
+  # 遅いマシンでは am start -W が先に時間切れになるので、結果は前面の画面と描画で確かめる。
+  started=$(timeout 120 "${adb_cmd[@]}" -s "$serial" shell am start -W -n jp.nuits.echomuse/.ui.MainActivity)
+  echo "$started"
+  grep -qE 'Status: (ok|timeout)' <<<"$started" ||
     { echo "MainActivity を起動できませんでした" >&2; exit 1; }
-  # am start -W が成功しても、最初のフレームはまだ空のことがある。
-  for attempt in {1..10}; do
-    device exec-out screencap -p > "$W/tmp/smoke.png"
-    if java -Djava.awt.headless=true "$HERE/CheckScreen.java" "$W/tmp/smoke.png"; then
+  for attempt in {1..30}; do
+    # 起動直後は、前面にあっても最初のフレームがまだ空のことがある。
+    if device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' &&
+      device exec-out screencap -p > "$W/tmp/smoke.png" &&
+      java -Djava.awt.headless=true "$HERE/CheckScreen.java" "$W/tmp/smoke.png"; then
       break
-    elif [[ $? != 2 || $attempt == 10 ]]; then
-      echo "アプリの描画を確認できません: $W/tmp/smoke.png" >&2
+    elif [[ $attempt == 30 ]]; then
+      echo "アプリの表示を確認できません: $W/tmp/smoke.png" >&2
       exit 1
     fi
     sleep 1
   done
-  device shell dumpsys activity activities | grep -E 'ResumedActivity:.*jp\.nuits\.echomuse/.*\.ui\.MainActivity ' ||
-    { echo "MainActivity が前面にありません" >&2; exit 1; }
 
   device shell reboot -p || true
   for _ in {1..100}; do kill -0 "$guest" 2>/dev/null || break; sleep .2; done
@@ -287,13 +316,20 @@ case ${1:-} in
   setup|run|smoke)
     exec 9>"$W/lock"
     flock -n 9 || { echo "準備中または起動中です" >&2; exit 1; }
+    [[ -z $P ]] || prebuilt
     echo "ログ: $W/*.log"
-    "$@" 9>&- ;;
+    command=$1; shift
+    device=redroid
+    if [[ ${1:-} == redroid || ${1:-} == lineage ]]; then device=$1; shift; fi
+    select_device "$device"
+    echo "$device" > "$W/.device"
+    "$command" "$@" 9>&- ;;
   gradle) shift; gradle "$@" ;;
   adb|stop)
     if [[ ! -S $W/adb.sock ]] || flock -n "$W/lock" true; then
       echo "端末が起動していません" >&2; exit 1
     fi
+    select_device "$(cat "$W/.device" 2>/dev/null)"
     if [[ $1 == stop ]]; then
       clear_proxy || echo "プロキシ設定は次回起動時に解除します" >&2
       # 電源断により adb が終了コードを受け取る前に切断されることがある。
@@ -307,5 +343,5 @@ case ${1:-} in
       "${adb_cmd[@]}" -s "$serial" "$@"
     fi ;;
 
-  *) echo "使い方: echo-uml {setup|run [--proxy]|smoke|gradle ...|adb ...|stop}" >&2; exit 2 ;;
+  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
 esac
