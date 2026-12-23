@@ -149,6 +149,7 @@ Muse の登録がなくても、アプリをインストールした後に次の
 
 ```bash
 echo-android demo             # ダミーの登録情報とサンプルの予定を入れてアプリを開く
+echo-android demo 5           # ダミーのアカウントを5つ登録する（アカウントの切り替え画面の確認用）
 echo-android weather error    # 天気の取得を失敗させる（sample でサンプル、live で実際の予報）
 ```
 

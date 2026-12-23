@@ -10,7 +10,7 @@ class UiPreviewTest {
         errorMessage = "Wi-Fiが切断されています",
     )
     private val modes = listOf("standby", "connecting", "waking", "listening", "countdown", "thinking", "speaking",
-        "pairing", "paired", "suspended", "switching", "auth")
+        "pairing", "paired", "suspended", "accounts", "auth")
 
     @Test
     fun standbyClearsThePreviousError() {

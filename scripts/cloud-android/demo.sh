@@ -34,7 +34,9 @@ event() { # タイトル 開始 終了 [追加の列...]
     "--bind eventTimezone:s:${TZ_EVENT:-Asia/Tokyo} $*"
 }
 
-demo() {
+demo() { # [アカウントの数。省略時は1]
+  local count=${1:-1} extra= i
+  [[ $count == [1-9] ]] || { echo "アカウントの数は1〜9で指定してください" >&2; exit 2; }
   local files=/data/data/$APP/files owner tmp pairing token registered
   device shell pm path $APP >/dev/null || { echo "先に Echo Muse をインストールしてください" >&2; exit 1; }
   # 読み取りに失敗したときは、登録がないとみなさずに止める
@@ -51,6 +53,23 @@ demo() {
     none | demo) ;;
     other) echo "登録済みの SDK トークンがあるため中止しました" >&2; exit 1 ;;
     *) echo "SDK トークンを確認できないため中止しました" >&2; exit 1 ;;
+  esac
+  # 前回のダミーを選んで、トークンの変更や再ペアリングをしていることがある
+  registered=$(root "for d in $files/accounts/demo[2-9]; do
+      [ -e \$d ] || continue
+      if [ -e \$d/pairing.json ]; then
+        p=\$(cat \$d/pairing.json) || exit 1
+        case \$p in *\\\"pairing_id\\\":\\\"\${d##*/}\\\"*) ;; *) echo other; exit ;; esac
+      fi
+      if [ -e \$d/sdk_token ]; then
+        t=\$(cat \$d/sdk_token) || exit 1
+        [ \"\$t\" = $token ] || { echo other; exit; }
+      fi
+    done; echo demo") || registered=
+  case "${registered%$'\r'}" in
+    demo) ;;
+    other) echo "追加したダミーのアカウントに別の登録やトークンがあるため中止しました" >&2; exit 1 ;;
+    *) echo "追加したダミーのアカウントを確認できないため中止しました" >&2; exit 1 ;;
   esac
   tmp=$(mktemp -d)
   # 接続先は存在しない .invalid なので、Muse には接続しない
@@ -79,7 +98,14 @@ E
   rm -rf "$tmp"
   device shell am force-stop $APP
   owner=$(root "stat -c %u:%g /data/data/$APP" | tr -d '\r')
-  root "mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+  for ((i = 2; i <= count; i++)); do
+    extra+="d=$files/accounts/demo$i; mkdir -p \$d; cp sdk_token \$d/; touch \$d/registered; echo Muse$i > \$d/muse-name
+      sed s/\\\"pairing_id\\\":\\\"demo/\&$i/ pairing.json > \$d/pairing.json
+      "
+  done
+  root "set -e; mkdir -p $files/musegadget; cd /data/local/tmp; cp pairing.json sdk_token $files/musegadget/
+    rm -rf $files/accounts/demo[2-9] # 前回のダミーだけを消す。実際のアカウントのフォルダ名は UUID
+    $extra
     chmod 600 $files/musegadget/*; chown -R $owner $files; rm pairing.json sdk_token"
   device shell 'sh /data/local/tmp/calendar.sh; rm /data/local/tmp/calendar.sh'
   # 遅いマシンでは -W が先に時間切れになるが、起動は続いている
