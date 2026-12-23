@@ -25,61 +25,32 @@ export const updates = [
  <h2>手間をかけずに最新の Muse へ対応</h2>
  <p>一度この変更を取り込めば、通常は通信部品のバージョン番号を変更してアプリを再ビルドするだけで更新できます。</p>
  <p>導入後の変更点と更新手順は、<a href="${sdkReleases}" target="_blank" rel="noopener">通信部品のリリース一覧（GitHub）</a>で確認できます。複数の版をまとめて更新するときは、今お使いの版より新しい各版の「更新手順」を古い順に確認してください。</p>
+ <h2>初めて通信部品を導入するには</h2>
+ <p>通信部品は、開発者が Echo Show 5 の実機で動作を確認してから正式に公開します。<a href="#step-1">STEP 1</a> では、今のプロジェクトをバックアップし、通信部品を組み込んだ公式の最新版を別のフォルダーに取得して、Echo Show に上書きインストールします。</p>
+ <p><strong>STEP 1 の直後は、独自に追加した機能は使えません。</strong>カスタマイズがある方は、公式版の動作を確認してから、<a href="#step-2">STEP 2</a> でバックアップから独自の変更だけを公式版に反映し直します。カスタマイズがない方は、STEP 1 で導入完了です。</p>
  <h2>大事な更新が出たときだけ Muse がお知らせ</h2>
  <p>通信の仕組みが変わって接続できなくなるのを防ぐ更新や、セキュリティホールを修正する更新が出たときに、Muse が理由と更新手順をお知らせします。普段の細かな改善のたびに通知が届くことはありません。</p>
- <p>通信部品は、開発者が Echo Show 5 の実機で動作を確認してから正式に公開します。初めて導入する方や移行途中の方は、<a href="#step-1">STEP 1</a> の依頼文をコーディング AI に渡すと、その時点の最新正式版を使った APK を作れます。できあがった APK を実機にインストールしてください。移行済みの方は STEP 1 を省略できます。</p>
- <p>通知を受け取るには、<a href="#step-2">STEP 2</a> の依頼文を <a href="https://muse.ai/" target="_blank" rel="noopener">muse.ai</a> のチャットに一度貼り付けてください。登録の成否と初回の確認結果が届きます。その後は1日1回、Echo Muse の接続中に確認します。つながらないときは、リリース一覧で更新情報を確認できます。</p>
- <p>以前の依頼文で通知を登録した方も、STEP 2 を一度貼り直してください。更新のお知らせが届くと、チャットから最新版のリリースページを開けます。途中の版で追加の作業が必要なときは、その版の手順へのリンクも届きます。</p>
+ <p>通知を受け取るには、<a href="#step-3">STEP 3</a> の依頼文を <a href="https://muse.ai/" target="_blank" rel="noopener">muse.ai</a> のチャットに一度貼り付けてください。登録の成否と初回の確認結果が届きます。その後は1日1回、Echo Muse の接続中に確認します。つながらないときは、リリース一覧で更新情報を確認できます。</p>
+ <p>以前の依頼文で通知を登録した方も、STEP 3 を一度貼り直してください。更新のお知らせが届くと、チャットから最新版のリリースページを開けます。途中の版で追加の作業が必要なときは、その版の手順へのリンクも届きます。</p>
  <h2>そのほかの改善とご注意</h2>
  <p>Muse が用意した短い効果音や通知音を Echo のスピーカーから鳴らせるようになりました。また、一般的な Android タブレットやスマートフォン向けの部品も同梱しています。</p>
  <blockquote><strong>更新するときの注意</strong>
  <p>以前と違う PC などでビルドすると、APK の署名が異なり上書きできない場合があります。アンインストールするとペアリング情報も消えるため、まず以前と同じ署名でビルドできるか確認してください。</p>
  <p>古いバージョンから更新したあと画面に「未ペアリング」と出た場合は、スマートフォンの Muse アプリからもう一度ペアリングし直してください。</p></blockquote>
  <h2>動作確認の範囲</h2>
- <p>Echo Show 5（第2世代 / LineageOS 18.1）実機で、ペアリング、「Hey Muse」の呼びかけとミュート切り替え、音声通話、効果音の再生、音量や音楽などの音声操作を確認済みです。重要な更新が出たときの通知（チャットと待機画面への表示）は従来の依頼文で確認しました。改訂した STEP 2 での登録・更新と、Echo Show 5 以外の端末での実機動作は未確認です。</p>`,
- goal:`Echo Show で Android アプリ「Echo Muse」を使っています。Muse の仕様変更やセキュリティ修正のたびに通信処理を書き直す手間を省きたいです。接続・通話・「Hey Muse」の呼びかけ検知を muse-gadget-android（以下 SDK）に移行し、通常の更新は SDK のバージョンを1か所変えて再ビルドするだけで済むようにしてください。`,
- preflight:`最初に、手元の Gradle 設定とアプリのコードだけで次の2点を確認してください。配布版と構成や名前が違う場合は依存関係と呼び出し元をたどってください。
-・media-rtc と wakeword が同じ SDK バージョンを参照しているか。
-・接続・通話・呼びかけ検知に SDK を使い、sound.play で効果音を再生し、echomuse.health の sdk_version にそのバージョンを返すようになっているか。
+ <p>Echo Show 5（第2世代 / LineageOS 18.1）実機で、ペアリング、「Hey Muse」の呼びかけとミュート切り替え、音声通話、効果音の再生、音量や音楽などの音声操作を確認済みです。重要な更新が出たときの通知（チャットと待機画面への表示）は従来の依頼文で確認しました。改訂した STEP 3 での登録・更新と、Echo Show 5 以外の端末での実機動作は未確認です。</p>`,
+ freshBuildPrompt:`Echo Show で使っている Echo Muse に、最新の機能を取り込みたいです。
 
-両方を満たしていれば移行済みです。現在の SDK の版、今回は版を変更していないこと、今後の更新手順の参照先（${sdkReleases}）を伝えて、ここで終了してください。外部への問い合わせ、ファイルの変更、テスト、ビルドは行わないでください。
+現在のソースコードをバックアップしてから、公式の最新版を別のフォルダーに取得し直し、ビルドして Echo Show に上書きインストールしてください。
 
-未導入または移行途中なら、SDK の最新正式版を導入してください。私が手を加えた画面やキャラクターの動き、独自の音声操作などを保ち、足りない部分だけを実装して、私が実機に入れる APK を作ってください。
+https://github.com/nuitsjp/echo-muse
 
-変更前に ${sdkReleasesApi}/latest で最新正式版を確認してください。必要な情報は、導入するタグ（tag_name）と報告用の URL（html_url）だけです。最新正式版を確認できない場合や、手元で移行中の版がそれより新しい場合は、変更せずに理由を報告して終了してください。`,
- task:`移行に必要な変更
-編集前に git merge-base HEAD 7d87cbcf~1 で移行前の配布版との共通の祖先を求め、そこからの変更を対象ファイルに絞って確認してください。コミット済み、未コミット、未追跡の変更をいずれも考慮してください。
-処理を分割・統合している場合も、同じ役割の実装を生かし、配布版のファイルやクラスを重ねて作らないでください。
+まずはカスタマイズを戻す前に、公式版のままで動作を確認したいです。`,
+ restorePrompt:`最新版の Echo Muse が正常に動作することを確認できました。
 
-1. 通信と呼びかけ検知を同じ版で更新できるようにする
-・依存関係の取得先（配布版では settings.gradle.kts）に JitPack を追加する際は、対象を com.github.nuitsjp.muse-gadget-android グループに絞ります。他のライブラリに必要な設定は保ってください。
-・確認した tag_name をそのまま1か所で定義し、JitPack から media-rtc と wakeword を同じ版で取得してください。アプリが返す sdk_version にも同じ値を使います。配布版では app/build.gradle.kts の museGadgetSdkVersion に設定し、buildConfig を有効にして BuildConfig.MUSE_GADGET_SDK_VERSION に渡します。
-・kotlinx-coroutines-* は配布版の 1.11.0 を基準に、互換性のある新しい版をすでに使っていれば維持してください。
-・arm64-v8a と armeabi-v7a の両方を同梱できるよう、必要に応じて ABI の制限（ndk.abiFilters）を見直します。
+最新版の機能を維持しながら、以前の Echo Muse で私が独自にカスタマイズしていた機能も引き続き使いたいです。
 
-2. これまでの通話や音声操作を保ち、効果音を鳴らせるようにする
-・接続・通話・呼びかけ検知、画面からの設定、権限確認と再試行、メディア操作を担う箇所（配布版では EchoMuseService.kt、MainActivity.kt、CommandPermissions.kt、MediaControls.kt など）を jp.nuits.muse.* の API に合わせてください。
-・ペアリングの識別には SavedPairing.pairingId、状態管理には GadgetStateStore の refresh / wake / crashReports、通話音声の解放には AndroidPcm24kTrack.close() を使います。旧 pairing.json の不足項目は自動補完しないでください。
-・sound.play は soundPlayCommand から AndroidSoundPlayer に再生を委譲します（配布版では runtimeSoundPlayer を経由）。通話開始、制御セッション終了、ペアリング解除、サービス終了の各時点で停止し、close() 後は次の再生時にプレーヤーを再生成してください。
-・独自コマンドは引数と動作を保ち、jp.nuits.muse.protocol.Command と Parameter / JsonType で定義します。名前は予約済みの system. / file. / device. / link. で始まる場合だけ変更し、呼び出し元も更新してください。成功時の ok と payload は SDK が付けるので、結果の JSONObject だけを返します。失敗時は CommandFailure(code, message, payload) を送出します。
-・端末の状態を返すコマンド（移行前の配布版では device.health）を echomuse.health として公開し、既存の応答項目に sdk_version を加えてください。Muse に渡す操作ガイド（配布版では DEVICE_GUIDE_MD）は、独自機能の説明も残して新しい使い方に合わせ、4,096 バイト以内に収めます。
-
-3. 手元の変更を失わずに重複を解消する
-・通話音声の再生処理（移行前の配布版では AndroidAudioEngine.kt）からは、SDK の AndroidPcm24kTrack と重複する部分だけを取り除きます。独自の音声処理は残してください。
-・旧実装に私が加えた独自機能や修正があるか、手元の差分と呼び出し元、関連テストから確認してください。配布版にない独自の動作とそのテストだけを新しい構成に移してください。配布版の旧プロトコル用テスト（RequestGatesTest.kt など）の移植や再実装は不要です。
-・SDK が代替する旧コード・旧テストと、不要になったネイティブライブラリ・テストデータだけを取り除きます（配布版では ble、protocol、rtc、video、wakeword、jniLibs、protocol のテスト、vectors など）。旧コードを整理してから、他の機能が使わない okhttp / bcprov の直接依存、interopClasspath タスク、SDK の AAR に移った縮小ルールを外します。
-・旧ビルドや検証の補助ファイル（native/、scripts/build_{opus,wakeword}.py、tools/interop/、upstream/、.agents/skills/muse-upstream-sync/、mise.toml）は、本文を読まずファイル名と変更履歴だけで旧実装専用と確認できるものに限り整理します。
-・どのファイルも、履歴の不足などで独自の用途や変更を判断できない場合は削除せず、パスと理由を報告してください。
-
-4. 更新後の動作をテストで確かめる
-・設定画面から戻ったときの再試行で、CommandFailure（permission_required、unpaired、no_active_media_session、その他）に応じて従来の案内が表示されることを確認します。配布版では CommandPermissions.Pending.retry が返す日本語メッセージを CommandPermissionsTest.kt で検証します。
-・独自コマンドを含む登録一覧と各操作の動作、成功時の応答と CommandFailure、SoundPlayer の close 後の再生を検証します。echomuse.health の sdk_version が導入したタグと一致することも確認してください（配布版では DeviceControlsTest.kt）。`,
- verification:`ビルドと検証
-・手元のモジュール名とビルド構成に合わせて、Gradle Wrapper で単体テスト、Lint、Debug と Release の APK ビルドをまとめて実行してください（配布版では :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease）。
-・media-rtc と wakeword が両方とも最初に確認した tag_name で解決されたこと、Release APK に arm64-v8a と armeabi-v7a の libmuse_opus.so と libmuse_wakeword.so が計4ファイル入っていることを確認してください。
-・私が実機で試せる署名済み APK（Release の署名が未設定なら Debug）の保存先と、そのパスを使った adb install -r コマンドを提示してください。署名が異なると上書きできず、アンインストールするとペアリング情報が消えることも説明してください。
-・完了報告には、導入した SDK のタグと最初に控えた公式リリースの URL（html_url）を載せてください。
-・次回バージョンを変えるファイルと設定項目、独自機能への影響、再ペアリングが必要な条件を教えてください。実機で接続、通話、「Hey Muse」、効果音、sdk_version を確かめる手順も添えてください。`,
+先ほどのバックアップからカスタマイズした内容を反映し直し、ビルドして Echo Show に上書きインストールしてください。`,
  musePrompt:`Echo Show で使っている「Echo Muse」が、Muse の通信仕様の変更で突然つながらなくなるのを防ぎたいです。セキュリティ上の重要な修正も見逃したくありません。通信部品（muse-gadget-android）の重要な更新が出たときだけ、私に理由と手順を知らせてください。アプリは私が更新します。
 
 1日1回の定期確認を登録し、今すぐ初回の確認も行ってください。同じ目的のタスクがあれば通知履歴を保って更新し、重複して登録しないでください。
@@ -183,6 +154,7 @@ export function commitUrl(sha){
  return 'https://github.com/nuitsjp/echo-muse/commit/'+sha;
 }
 export function promptFor(n){
+ if(n.freshBuildPrompt) return n.freshBuildPrompt;
  const references = n.commits?.length ? `配布版の実装例
 変更が必要な場合は、次のコミットを古い順に参照してください。手元にないコミットがあれば、git fetch https://github.com/nuitsjp/echo-muse.git main で配布元の履歴を取得してください。手元のブランチには取り込まず、git show --format= <SHA> -- <対象ファイル> で必要な差分だけを確認してください。
 ${n.commits.join('\n')}
@@ -191,11 +163,11 @@ ${n.commits.join('\n')}
  return `${n.goal}
 
 調査は対象機能の実装・テストとビルド設定に絞り、site/、worker/、docs/、.agents/ は全文検索や本文の読み取りから外してください。
-${n.preflight ?? '手元のカスタマイズを保ち、この目的に必要な部分だけを変更してください。すでに対応済みなら検証だけで構いません。'}実機へのインストールや権限の変更は行わないでください。
+手元のカスタマイズを保ち、この目的に必要な部分だけを変更してください。すでに対応済みなら検証だけで構いません。実機へのインストールや権限の変更は行わないでください。
 
 ${references}${n.task}
 
-${n.verification ?? '環境に合った Gradle Wrapper で testDebugUnitTest と assembleDebug を実行してください。'}
+環境に合った Gradle Wrapper で testDebugUnitTest と assembleDebug を実行してください。
 
 変更したこと、テストで確認できたこと、実機での動作など未確認のことを分けて教えてください。`;
 }
