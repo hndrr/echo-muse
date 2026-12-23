@@ -45,16 +45,11 @@ jobs:
           tags: ghcr.io/hndrr/echo-muse-dev:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: actions/cache@v6
-        with:
-          path: .gradle/home
-          key: smoke-gradle-${{ hashFiles('**/*.gradle*', 'gradle/**') }}
-          restore-keys: smoke-gradle-
       - name: Build the app and open it on the virtual device
         run: |
           export HOST_UID=$(id -u) HOST_GID=$(id -g)
           docker compose up -d --no-build --pull never
-          docker compose exec -T -e ECHO_UML_GRADLE_HOME=/workspace/.gradle/home android echo-uml smoke ${{ matrix.device }}
+          docker compose exec -T android echo-uml smoke ${{ matrix.device }}
       - name: Collect the screenshot and logs
         if: always()
         run: |

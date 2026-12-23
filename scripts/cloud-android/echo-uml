@@ -18,7 +18,7 @@ P=${ECHO_UML_PREBUILT:-}
 L=$W/local/usr
 J=${P:+/usr}
 export HOME=$W/home ANDROID_HOME=$W/sdk JAVA_HOME=${J:-$L}/lib/jvm/java-21-openjdk-amd64
-export GRADLE_USER_HOME=${ECHO_UML_GRADLE_HOME:-$HOME/.gradle} ANDROID_USER_HOME=$HOME/.android
+export GRADLE_USER_HOME=$HOME/.gradle ANDROID_USER_HOME=$HOME/.android
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$L/bin:$L/sbin:$PATH
 export LD_LIBRARY_PATH=$L/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 mkdir -p "$HOME" "$W/tmp"
