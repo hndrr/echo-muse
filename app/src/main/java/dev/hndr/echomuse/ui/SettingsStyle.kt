@@ -2,7 +2,9 @@ package dev.hndr.echomuse.ui
 
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.widget.TextView
+import dev.hndr.echomuse.R
 
 // Blue locates pages, mint marks the current value. Commands never look selected.
 internal object SettingsColors {
@@ -19,7 +21,21 @@ internal fun navigationBackground(radius: Float) =
 
 internal enum class SettingsButton { BACK, NAVIGATE, ACTION, PRIMARY, OPTION }
 
+internal fun TextView.setBackTarget(destination: CharSequence) {
+    text = destination
+    contentDescription = resources.getString(R.string.settings_back_to, destination)
+}
+
 internal fun TextView.styleButton(role: SettingsButton) {
+    if (role == SettingsButton.BACK) {
+        val arrow = requireNotNull(context.getDrawable(R.drawable.ic_back)).mutate()
+        arrow.setTint(SettingsColors.navigation)
+        arrow.setBounds(0, 0, 32, 32)
+        setCompoundDrawablesRelative(arrow, null, null, null)
+        compoundDrawablePadding = 4
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setBackTarget(text)
+    }
     setTextColor(when (role) {
         SettingsButton.BACK, SettingsButton.NAVIGATE -> SettingsColors.navigation
         SettingsButton.PRIMARY -> 0xFF11172E.toInt()

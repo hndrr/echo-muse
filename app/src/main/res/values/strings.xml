@@ -2,9 +2,10 @@
     <string name="weather_temp">%1$d°C</string>
     <string name="weather_high">↑ %1$d°</string>
     <string name="weather_low">↓ %1$d°</string>
-    <string name="alarm_sound_choice">アラーム音　%1$s　〉</string>
+    <string name="alarm_sound_choice">アラーム音　%1$s</string>
     <string name="web_call_summary">Webチャット  ・  %1$s  ・  音声メモ</string>
     <string name="note_test_prompt">話してください。録音の長さだけを確認し、Muse には送りません。</string>
     <string name="note_test_result">発話を検出しました（%1$d ms）。録音は送信せず破棄しました。</string>
-    <string name="opening_topic_button">話題　%1$s　›</string>
+    <string name="settings_back_to">%1$sに戻る</string>
+    <string name="opening_topic_button">話題　%1$s</string>
 </resources>

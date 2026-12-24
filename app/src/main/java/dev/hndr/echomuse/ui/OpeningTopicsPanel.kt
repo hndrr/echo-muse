@@ -48,7 +48,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         visibility = GONE
         isClickable = true
         setBackgroundColor(0xFF11172E.toInt())
-        place(button("‹  通話設定", SettingsButton.BACK) { close() }, 40, 19, 146, 52)
+        place(button("通話設定", SettingsButton.BACK) { close() }, 40, 19, 146, 52)
         place(context.label("開始時の話題", 27, true), 200, 19, 176, 52)
         place(button("＋ 話題を追加") { editTopic() }, 602, 19, 177, 52)
         place(save, 795, 19, 125, 52)
@@ -141,7 +141,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                 place(choice, 0, 0, if (fixed) 432 else 288, 57)
                 if (!fixed) {
                     val hours = draft.hoursFor(topic)
-                    val action = context.label("${hours.label}  ›", 17, true).apply {
+                    val action = context.label(hours.label, 17, true).apply {
                         setTextColor(SettingsColors.navigation)
                         background = roundedBg(0x5511172E, 12f)
                         contentDescription = "$topic の時間帯　${hours.label}"
@@ -210,7 +210,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         }
         hoursPanel = sheet
         place(sheet, 0, 0, 960, 480)
-        sheet.place(button("‹  話題", SettingsButton.BACK) { back() }, 40, 22, 126, 52)
+        sheet.place(button("話題", SettingsButton.BACK) { back() }, 40, 22, 126, 52)
         sheet.place(context.label("「${topicLabel(topic)}」の時間帯", 25, true).apply {
             contentDescription = "「$topic」の時間帯"
             maxLines = 1

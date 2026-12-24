@@ -1189,17 +1189,17 @@ class MainActivity : Activity() {
         isClickable = true
         place(label("設定", 30, true), 40, 28, 62, 54)
         bluetoothAudio = BluetoothAudioPanel(this@MainActivity, ::showCommandResult)
-        val back = menuButton("‹  設定", SettingsButton.BACK) { bluetoothAudio.visibility = View.GONE }
+        val back = menuButton("設定", SettingsButton.BACK) { bluetoothAudio.visibility = View.GONE }
         bluetoothAudio.place(back, 40, 22, 148, 52)
         bluetoothAudio.place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 21, 54, 54)
         fun openBluetoothAudio() {
-            back.text = if (callSettings.isShown) "‹  通話設定" else "‹  設定"
+            back.setBackTarget(if (callSettings.isShown) "通話設定" else "設定")
             bluetoothAudio.refresh()
             bluetoothAudio.visibility = View.VISIBLE
         }
         updates?.let { place(menuButton("更新を確認", SettingsButton.ACTION, it::open), 314, 30, 168, 50) }
-        place(menuButton("アラーム  ›") { alarmPanel.showList() }, 500, 30, 156, 50)
-        place(menuButton("アカウント  ›") { showAccounts() }, 674, 30, 168, 50)
+        place(menuButton("アラーム") { alarmPanel.showList() }, 500, 30, 156, 50)
+        place(menuButton("アカウント") { showAccounts() }, 674, 30, 168, 50)
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
         fun settingsEntry(title: String, y: Int) = FrameLayout(context).apply {
             background = navigationBackground(18f)
@@ -1207,28 +1207,24 @@ class MainActivity : Activity() {
                 setTextColor(SettingsColors.navigation)
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
             }, 24, 0, 204, 76)
-            place(label("›", 36).apply {
-                setTextColor(SettingsColors.navigation)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, 816, 0, 48, 72)
             overlay.place(this, 40, y, 880, 76)
         }
         val entry = settingsEntry("通話設定", 104)
         callSummary = label("", 20).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-        entry.place(callSummary, 150, 0, 656, 76)
+        entry.place(callSummary, 150, 0, 706, 76)
         settingsEntry("Bluetooth 音声", 192).setOnClickListener { openBluetoothAudio() }
         callSettings = FrameLayout(context).apply {
             setBackgroundColor(0xFF11172E.toInt())
             isClickable = true
             visibility = View.GONE
-            place(menuButton("‹  設定", SettingsButton.BACK) { callSettings.visibility = View.GONE }, 40, 12, 94, 52)
+            place(menuButton("設定", SettingsButton.BACK) { callSettings.visibility = View.GONE }, 40, 12, 94, 52)
             place(label("通話設定", 27, true), 142, 12, 119, 52)
             place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 11, 54, 54)
         }
         entry.setOnClickListener { callSettings.visibility = View.VISIBLE }
         val headerActions = LinearLayout(context).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            addView(menuButton("Bluetooth 音声  ›") { openBluetoothAudio() }, 190, 52)
+            addView(menuButton("Bluetooth 音声") { openBluetoothAudio() }, 190, 52)
             recordingTest = menuButton("録音テスト", SettingsButton.ACTION, chatSettings::testRecognition)
             addView(recordingTest, LinearLayout.LayoutParams(136, 52).apply { marginStart = 16 })
         }
