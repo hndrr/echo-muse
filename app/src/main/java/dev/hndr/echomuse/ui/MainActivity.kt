@@ -1287,7 +1287,23 @@ class MainActivity : Activity() {
             val topics = OpeningTopicsPanel(context)
             openingTopics = topics
             callSettings.place(topics, 0, 0, 960, 480)
-            topicsButton = greeting.option("話題を選ぶ", role = SettingsButton.NAVIGATE) { chatSettings.editTopics(topics) }
+            greeting.addView(label("話題", 19).apply {
+                setTextColor(SettingsColors.muted)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            val picker = label("", 19, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPaddingRelative(14, 0, 10, 0)
+                background = roundedBg(0xFF0C1226.toInt(), 8f, SettingsColors.navigation, 2)
+                val arrow = requireNotNull(context.getDrawable(R.drawable.ic_expand_more)).mutate()
+                arrow.setTint(SettingsColors.navigation)
+                arrow.setBounds(0, 0, 24, 24)
+                setCompoundDrawablesRelative(null, null, arrow, null)
+                compoundDrawablePadding = 8
+                setOnClickListener { chatSettings.editTopics(topics) }
+            }
+            greeting.addView(picker, LinearLayout.LayoutParams(212, 48).apply { marginStart = 12 })
+            topicsButton = picker
             greetingButtons = listOf(false, true).associateWith { on ->
                 greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
             }
@@ -1762,7 +1778,10 @@ class MainActivity : Activity() {
         sideOptions?.visibility = if (sideChat) View.VISIBLE else View.GONE
         sideButtons.forEach { (fresh, button) -> button.selectSetting(fresh == chatSettings.newSideChat(st.pairedOwnerKey)) }
         val options = chatSettings.optionsFor(st.pairedOwnerKey)
-        topicsButton?.text = getString(R.string.opening_topic_button, options.topics.mode.label)
+        topicsButton?.apply {
+            text = options.topics.mode.label
+            contentDescription = getString(R.string.opening_topic_button, text)
+        }
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
         nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
         callSummary.text = if (active != TalkMode.WEB) active.title else
