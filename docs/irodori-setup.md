@@ -25,8 +25,8 @@ mkdir -p "$HOME/.local/share/echo-muse"
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/25b3a16c17ab713c156a278f63de9305e4cda3b4/scripts/echo_voice_ready.py' -o "$tmp"
-echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/5ed77279a1c10ed608fd65c166e6a69aee4f8eee/scripts/echo_voice_ready.py' -o "$tmp"
+echo "f22d146cdc7b178f1aac501b49c52105b4167eda2594236912faf54c286a7c8d  $tmp" | sha256sum -c -
 if [ -e echo_voice_ready.py ]; then
   cmp "$tmp" echo_voice_ready.py
 else
@@ -41,13 +41,15 @@ python3 -I echo_voice_ready.py rules
 
 [導入するスクリプト](../scripts/echo_voice_ready.py) は対象端末を1台だけ登録します。既存の端末、モデル、声と設定が異なる場合は上書きを止めます。声の指定がない場合はモデルに任せます。
 
+以前の版を導入済みの場合、上の手順は既存のスクリプトとの違いを見つけて止まります。[導入済みのスクリプトを更新する](#導入済みのスクリプトを更新する)手順を使ってください。
+
 **すでに独自の合成処理がある場合**は、上の新規導入と併用せず、以下を Muse に送ります。
 
 ```text
 今の声、モデル、常駐処理を維持したまま、Echo Show の返信に字幕と最初の WAV の先行通知を追加したいです。
 既存スクリプトのバックアップを取り、次の Python モジュールの関数を合成処理から直接呼ぶ形でお願いします。
-https://raw.githubusercontent.com/hndrr/echo-muse/25b3a16c17ab713c156a278f63de9305e4cda3b4/scripts/echo_voice_ready.py
-SHA-256 は 0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b です。
+https://raw.githubusercontent.com/hndrr/echo-muse/5ed77279a1c10ed608fd65c166e6a69aee4f8eee/scripts/echo_voice_ready.py
+SHA-256 は f22d146cdc7b178f1aac501b49c52105b4167eda2594236912faf54c286a7c8d です。
 
 - 初回の発話前に ~/irodori/echo-voice-ready.json がなければ {"version":2} で初期化。既存の別方式の通知があれば変更前に相談。directory は ~/irodori/ の絶対パス。
 - メインとサイドの両方で、対象端末の今回の発話タグを parse_tag に渡す。device_id と utterance_time は戻り値を使い、推測や現在時刻での補完は禁止。
@@ -90,15 +92,18 @@ SHA-256 は 0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b で
 [voice](sandbox://irodori/reply_voice123.wav)
 ```
 
-新規導入用のスクリプトは短い返信1件につき WAV を1つ作ります。独自の合成処理で長い返信を分割する場合も、1回の返信につき最大8ファイル、1ファイルは60秒以内かつ6 MiB以内です。ファイル名は毎回変え、拡張子 .wav の前は半角英数字、ハイフン、アンダースコアだけで1〜160文字にします。サブフォルダや外部 URL の音声は再生できません。WAV と同名のテキストファイルには返信内容が残るため、保存期間や削除方法も Muse と決めておきます。
+新規導入用のスクリプトは、約180文字までの返信を1つの WAV にします。それより長い返信は文の区切りで分け、`reply_voice123.wav`、`reply_voice123_2.wav` のように順番に合成します。声の指定がない場合は、最初の WAV の声を残りにも使います。本文の上限は UTF-8 で 4096 バイト（日本語で約1,300文字）です。上限を超えると文字だけの返信になります。合成は90秒で打ち切り、それまでにできた WAV だけを返信に付けます。続きは字幕で読めます。
+
+独自の合成処理で長い返信を分割する場合も、1回の返信につき最大8ファイル、1ファイルは60秒以内かつ6 MiB以内です。ファイル名は毎回変え、拡張子 .wav の前は半角英数字、ハイフン、アンダースコアだけで1〜160文字にします。サブフォルダや外部 URL の音声は再生できません。WAV と同名のテキストファイルには返信内容が残るため、保存期間や削除方法も Muse と決めておきます。
 
 ## 先行通知の確認
 
-新規導入では、Muse が発話の日時と端末 ID のタグを `reply --tag` に、短い返信本文を標準入力に渡します。スクリプトが元の発話時刻を秒単位の ISO 8601 に変換し、同じ発話に対して次の順に処理します。
+新規導入では、Muse が発話の日時と端末 ID のタグを `reply --tag` に、返信本文を標準入力に渡します。スクリプトが元の発話時刻を秒単位の ISO 8601 に変換し、同じ発話に対して次の順に処理します。
 
 1. 返信本文を `reply_voice<数字>.txt` に保存し、合成前に `text` を含む通知を出します。
-2. WAV の書き込みと検査が終わったら、同じ JSON を `file` を含む通知で置き換えます。どちらの通知も、一時ファイルを書き終えてから差し替えます。
-3. 標準出力に本文と音声リンクを返します。通常の返信にもこのリンクを残すので、通知を取り逃しても再生できます。
+2. 最初の WAV の書き込みと検査が終わったら、同じ JSON を `file` を含む通知で置き換えます。どちらの通知も、一時ファイルを書き終えてから差し替えます。
+3. 長い返信では、続けて残りの WAV を作ります。
+4. 標準出力に本文と音声リンクを再生順に返します。通常の返信にもこのリンクを残すので、通知を取り逃しても再生できます。
 
 `echo-voice-ready.json` は最新の通知だけを保持します。最後に `file` だけが残るのは正常です。合成が速いと、Echo Show が `text` を読む前に `file` に切り替わることもあります。
 
@@ -111,6 +116,29 @@ adb logcat -T 1 -s EchoMuse:I | grep -E 'VM (caption|playbackRequest)'
 `VM caption source=text` が合成前の字幕、`VM playbackRequest source=notice` が先行再生の要求です。`source=chat` は通常の返信経由です。音声リンクが表示されただけでは、先行通知の成功は判定できません。
 
 **毎回のコマンド呼び出しと発話タグの受け渡しは Muse に依存します。** 不正なタグや別端末の ID を検出した場合、新規導入用のスクリプトは本文だけを返します。端末側でも発話を一意に特定できなければ先行再生を見送ります。[照合方法と通知形式](web-chat.md#端末-id-と発話時刻が分かる場合version-2)も参照してください。
+
+## 導入済みのスクリプトを更新する
+
+最初の版は、音声が約60秒を超える返信に音声を付けられません。上の手順で新規導入した場合は、Muse に次の文を送ると更新できます。端末、モデル、声の設定は変わりません。
+
+```text
+Echo Show の音声返信用スクリプトを更新し、長い返信にも音声が付くようにしてください。通話していない間に、VM で次を実行してください。
+
+set -eu
+umask 077
+cd "$HOME/.local/share/echo-muse"
+tmp=$(mktemp ./voice.XXXXXXXX)
+trap 'rm -f "$tmp"' EXIT
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/5ed77279a1c10ed608fd65c166e6a69aee4f8eee/scripts/echo_voice_ready.py' -o "$tmp"
+echo "f22d146cdc7b178f1aac501b49c52105b4167eda2594236912faf54c286a7c8d  $tmp" | sha256sum -c -
+echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  echo_voice_ready.py" | sha256sum -c -
+cp -p echo_voice_ready.py echo_voice_ready.previous.py
+mv "$tmp" echo_voice_ready.py
+python3 -I echo_voice_ready.py rules
+
+2つ目の確認が失敗した場合は、独自の変更があるか別の版なので、置き換えずに違いを教えてください。
+最後の rules の出力で、メインと新規サイドチャットが参照している以前の手順を置き換え、終わったら教えてください。
+```
 
 ## irodori-cpu の更新
 
