@@ -1,7 +1,9 @@
 """Muse VM voice replies and optional notification hooks for existing renderers."""
 import argparse
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 import hashlib
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -91,12 +93,20 @@ DEFAULT_MODEL = "irodori-tts-v5-mf"
 INSTALLER = "https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh"
 INSTALLER_SHA256 = "e6bba4e886ae479351ccea18352fa9881f0b19bbafe3f461ec3ea353d90a54cd"
 # Echo Show plays up to eight WAVs of 60 seconds per reply and waits 120 seconds
-# for the links. Dense Japanese takes about 0.27 seconds per character.
+# for the links. Measured with the default model, Japanese, digits, capitals and
+# symbols take up to 0.28 seconds each, English small letters up to 0.08.
+# Count them as 3 and 1: 540 is about 180 Japanese characters or 50 seconds.
 MAX_PARTS = 8
-PART_CHARS = 180
+PART_LENGTH = 540
+PART_LENGTH_MAX = 585
 SYNTHESIS_SECONDS = 90
 SENTENCE_END = re.compile(r"(?:[。！？!?]+|\.(?=\s))[」』）)]*|\n+")
-COMMA = re.compile(r"[、，]|,(?=\s)")
+COMMA = re.compile(r"、|，(?!\d)|,(?=\s)")
+SPACE = re.compile(r"\s+")
+# The last resort, between characters: not inside a word or a number, nor before its unit.
+UNBROKEN = r"[0-9０-９A-Za-zＡ-Ｚａ-ｚ.,．，:：/%+-]"
+NUMBER_END = r"[0-9０-９〇一二三四五六七八九十百千万億兆]"
+ANYWHERE = re.compile(rf"(?<=.)(?!(?<={UNBROKEN}){UNBROKEN})(?<!{NUMBER_END})", re.DOTALL)
 TAG = re.compile(
     r"\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) "
     r"(JST|UTC|Z|[+-]\d\d:\d\d)\]\s*\[device_id=([a-zA-Z0-9_-]{1,128})\]"
@@ -156,26 +166,42 @@ def prepare(directory, config):
         raise ValueError("Existing notification is not version 2. Check the current integration first.")
 
 
+def spoken_length(text):
+    return sum(1 if c.isspace() or "a" <= c <= "z" or c in ".,'\"!?" else 3 for c in text)
+
+
 def split_reply(text):
-    """Cut at sentence ends into at most MAX_PARTS parts, each well under one minute."""
-    limit = max(PART_CHARS, -(-len(text) // (MAX_PARTS - 1)))
+    """Cut into parts well under one minute, as few and as naturally as possible."""
+    limit = min(PART_LENGTH_MAX, max(PART_LENGTH, -(-spoken_length(text) // (MAX_PARTS - 1))))
     parts = []
-    while len(text) > limit:
-        # What is left must still fit in the remaining files.
-        least = max(limit // 3, len(text) - (MAX_PARTS - len(parts) - 1) * limit)
-        for ends in (SENTENCE_END, COMMA):
-            cuts = [m.end() for m in ends.finditer(text) if least <= m.end() <= limit]
+    while (rest := spoken_length(text)) > limit:
+        # What is left should still fit in the remaining files. A character
+        # counts as up to 3, so a part may have to end just short of the limit.
+        least = rest - (MAX_PARTS - len(parts) - 1) * (limit - 3)
+        least = max(limit // 3, least if least <= limit - 3 else 0)
+        ends = list(accumulate(map(spoken_length, text)))
+        low, high = bisect_left(ends, least) + 1, bisect_right(ends, limit)
+        cut = high
+        for boundary in (SENTENCE_END, COMMA, SPACE, ANYWHERE):
+            cuts = [m.end() for m in boundary.finditer(text) if low <= m.end() <= high]
             if cuts:
+                cut = cuts[-1]
                 break
-        cut = cuts[-1] if cuts else limit
         parts.append(text[:cut].strip())
         text = text[cut:].strip()
     return [part for part in (*parts, text) if part]
 
 
+def seconds_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Out of time")
+    return left
+
+
 def synthesize(config, voice, text, pending, wav, deadline):
     run_cli(config, "say", config["model"], "--voice", voice, "--text", text, "-o", str(pending),
-            timeout=max(1, deadline - time.monotonic()))
+            timeout=seconds_left(deadline))
     check_wav(pending.parent, pending.name)
     with wave.open(str(pending), "rb") as audio:
         frames = audio.getnframes()
@@ -222,14 +248,16 @@ def render(directory, config, tag, text):
                 # "none" draws another speaker for each request. Keep the first one.
                 voice = str(Path(tmp) / "reply.voice.gguf")
                 run_cli(config, "voice", str(pending), voice, "--model", config["model"],
-                        timeout=max(1, deadline - time.monotonic()))
-            for number, part in enumerate(parts[1:], 2):
+                        timeout=seconds_left(deadline))
+            for number, part in enumerate(parts[1:MAX_PARTS], 2):
                 name = f"{stem}_{number}.wav"
                 synthesize(config, voice, part, Path(tmp) / name, directory / name, deadline)
                 links.append(name)
         except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
             # The first part may already be playing. Keep every finished part.
-            print(f"Voice covers {len(links)} of {len(parts)} parts: {type(error).__name__}", file=sys.stderr)
+            print(f"Voice stopped: {type(error).__name__}", file=sys.stderr)
+    if len(links) < len(parts):
+        print(f"Voice covers {len(links)} of {len(parts)} parts", file=sys.stderr)
     return "\n".join([text, *(f"[voice](sandbox://irodori/{name})" for name in links)])
 
 

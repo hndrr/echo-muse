@@ -126,19 +126,55 @@ if args[0] == 'voice':
         self.assertEqual(1, len(links))
         self.assertIn("Voice covers 1 of 2 parts", stderr)
 
+    def test_expired_deadline_starts_no_further_work(self):
+        with patch.object(voice.time, "monotonic", return_value=100.0):
+            self.assertEqual(0.5, voice.seconds_left(100.5))
+            for deadline in [100.0, 99.0]:
+                with self.assertRaises(TimeoutError):
+                    voice.seconds_left(deadline)
+
+    def test_voice_never_exceeds_eight_files(self):
+        text = "12345、" * 450
+        self.assertGreater(len(voice.split_reply(text)), 8)
+        links, stderr = self.reply_parts(text)
+        self.assertEqual(8, len(links))
+        self.assertIn("Voice covers 8 of ", stderr)
+
+    def check_split(self, text, most=8):
+        parts = voice.split_reply(text)
+        self.assertLessEqual(len(parts), most)
+        self.assertLessEqual(max(map(voice.spoken_length, parts)), voice.PART_LENGTH_MAX)
+        self.assertEqual("".join(text.split()), "".join("".join(parts).split()))
+        return parts
+
     def test_split_respects_the_player_limits(self):
         sentence = "明日の天気は、晴れのち曇りだよ。"
         for text in ["短い返信。", sentence * 85, "あ" * 1365, "、".join(["あ" * 100] * 13),
-                     ("い" * 61 + "。") * 22, "Hello there. " * 300]:
-            text = text.strip()
-            parts = voice.split_reply(text)
-            self.assertLessEqual(len(parts), 8)
-            self.assertLessEqual(max(map(len, parts)), max(180, -(-len(text) // 7)))
-            self.assertEqual(text.replace(" ", ""), "".join(parts).replace(" ", ""))
+                     ("い" * 61 + "。") * 22, ("い" * 61 + "。" + "う" * 121 + "a") * 7, "Hello there. " * 300, "a" * 4096]:
+            self.check_split(text)
         self.assertEqual(["短い返信。"], voice.split_reply("短い返信。"))
         self.assertTrue(all(p.endswith("。") for p in voice.split_reply(sentence * 85)))
         quoted = "「" + "あ" * 150 + "。」と言っていたよ。" + "う" * 60
         self.assertTrue(voice.split_reply(quoted)[0].endswith("いたよ。"))
+
+    def test_trailing_english_does_not_lengthen_the_japanese(self):
+        japanese = "明日の天気は、晴れのち曇りだよ。" * 24
+        english = ("The quick brown fox jumps over the lazy dog. " * 52).strip()
+        for text in [japanese + "\n" + english, english + "\n" + japanese]:
+            parts = self.check_split(text)
+            self.assertLessEqual(max(len(p) for p in parts if "明日" in p and "fox" not in p), 195)
+            self.assertGreater(max(len(p) for p in parts if "明日" not in p), 400)
+
+    def test_split_keeps_numbers_and_words_whole(self):
+        prices = [f"{n}円" for n in range(10001, 10033)]
+        parts = self.check_split("本日の利用金額は次のとおりです。\n" + " ".join(prices))
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(prices, " ".join(parts).split()[1:])
+        for unit in ["12,345円と", "１２，３４５円と", "3.5%と", "irodoriで", "二千二十四年に"]:
+            for shift in range(len(unit)):
+                parts = self.check_split("あ" * shift + unit * 60)
+                self.assertGreater(len(parts), 1)
+                self.assertEqual(60, sum(part.count(unit[:-1]) for part in parts), unit)
 
     def test_no_unbound_notice(self):
         self.call(*self.setup_args)
