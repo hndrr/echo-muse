@@ -164,6 +164,8 @@ data class EchoMuseUiState(
     val wakeWordEnabled: Boolean = true,
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val wakeListeningActive: Boolean = false,
+    // Opaque generation only. A delayed confirmation must not resume a newer pause.
+    internal val wakePauseId: Long? = null,
     val hardwareMicMuted: Boolean = false,
     val micRms: Int = 0,
     val lastWakeScore: Float = 0f,
@@ -260,6 +262,9 @@ data class EchoMuseUiState(
             !hasSdkToken || !isPaired -> ScreenStage.SETUP
             else -> ScreenStage.STANDBY
         }
+
+    internal val forcePairing get() = !addingAccount && isPaired
+    internal val repairPairing get() = !addingAccount && needsPairingRepair
 
     val effectiveSetupStep: Int
         get() = setupOverrideStep ?: if (!hasSdkToken) 1 else if (!isPaired) 2 else 3
@@ -417,11 +422,11 @@ object EchoMuseRuntime {
         val callId: String,
         val bodyBytes: ByteArray,
         val createdAtElapsedMs: Long,
-        var attempts: Int = 0,
+        val pauseId: Long,
     )
     private val pendingEndCallsLock = Any()
     private const val END_PENDING = "通話の終了を確認できず、起動語の待機を一時停止しています"
-    private val wakePausedForEnd = AtomicReference<PendingEndCall?>(null)
+    private val nextWakePauseId = AtomicLong()
     private val pendingEndCalls = ArrayDeque<PendingEndCall>()
     private val endCallFlushMutex = Mutex()
 
@@ -886,6 +891,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 return@updateStatus prev
             }
             val sameOwner = ownerKey.isNotEmpty() && prev.pairedOwnerKey == ownerKey
+            val clearError = (!sameOwner && prev.wakePauseId != null) ||
+                (pairing != null && prev.errorSeverity == ErrorSeverity.AUTH_REQUIRED)
             val hasLiveSession = ownerKey.isNotEmpty() && hasLiveControlSession(ownerKey)
             val effectiveConnected = sameOwner && hasLiveSession && prev.linkConnected
             val effectiveName = when {
@@ -927,8 +934,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 } else {
                     "$effectiveName 接続待機中"
                 },
-                errorSeverity = if (pairing != null && prev.errorSeverity == ErrorSeverity.AUTH_REQUIRED) ErrorSeverity.NONE else prev.errorSeverity,
-                errorMessage = if (pairing != null && prev.errorSeverity == ErrorSeverity.AUTH_REQUIRED) "" else prev.errorMessage,
+                errorSeverity = if (clearError) ErrorSeverity.NONE else prev.errorSeverity,
+                errorMessage = if (clearError) "" else prev.errorMessage,
             )
         }
     }
@@ -980,8 +987,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     fun setWakeWordEnabled(enabled: Boolean) {
         appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
             ?.putBoolean("enabled", enabled)?.apply()
-        if (enabled) wakePausedForEnd.set(null)
-        updateStatus { it.copy(wakeWordEnabled = enabled) }
+        updateStatus { it.copy(wakeWordEnabled = enabled, wakePauseId = if (enabled) null else it.wakePauseId) }
         detectorResetRequested.set(true)
     }
 
@@ -1036,7 +1042,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             },
         )
         try {
-            val ident: GadgetIdentity = server.start(timeoutSec, force = force)
+            val ident: GadgetIdentity = server.start(timeoutSec, force = force && addition == null)
             bleServer = server
             _state.update {
                 it.copy(
@@ -1119,7 +1125,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     private fun evictStaleOwnerResources(newOwnerKey: String) {
         state.value.webChat?.takeIf { it.owner != newOwnerKey }?.let { endWebChat(it) }
-        wakePausedForEnd.updateAndGet { it?.takeIf { item -> item.ownerKey == newOwnerKey } }
         if (newOwnerKey.isEmpty() || (activeLinkOwnerKey.isNotEmpty() && activeLinkOwnerKey != newOwnerKey)) {
             closeSoundPlayer()
         }
@@ -1303,7 +1308,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     private fun handleWake() {
-        if (webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null) return
+        if (webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null || state.value.wakePauseId != null) return
         if (startSelectedCall(wake = true)) {
             if (state.value.webChat != null) {
                 wakeDisplayAndBringToFront()
@@ -1326,7 +1331,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     internal suspend fun resumeWebWake(owner: String, settings: CallPreferences, timeoutMs: Long = 8_000L): Boolean {
-        fun eligible(s: EchoMuseUiState) = s.pairedOwnerKey == owner && s.wakeWordEnabled &&
+        fun eligible(s: EchoMuseUiState) = s.pairedOwnerKey == owner && s.wakeWordEnabled && s.wakePauseId == null &&
             s.canTestRecognition && settings.webSelected
         val connected = withTimeoutOrNull(timeoutMs) {
             state.first { !eligible(it) || (it.linkConnected && hasLiveControlSession(owner)) }
@@ -2040,29 +2045,34 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    // The wake pause outlives the retry queue. Re-evaluate it inside the state update so
-    // a late reconnect, failed retry or ACK for an older call cannot hide the warning.
+    // Detection and the warning use the same state. A rejected request or expired retry
+    // is not proof that the remote call ended. The user can confirm directly on standby.
     private inline fun updateStatus(change: (EchoMuseUiState) -> EchoMuseUiState) {
         _state.update { previous ->
             val next = change(previous)
             when {
-                next.errorSeverity == ErrorSeverity.AUTH_REQUIRED -> next
-                wakePausedForEnd.get()?.ownerKey == next.pairedOwnerKey -> next.copy(
+                next.pairedOwnerKey != previous.pairedOwnerKey || next.errorSeverity == ErrorSeverity.AUTH_REQUIRED ->
+                    next.copy(wakePauseId = null)
+                next.wakePauseId != null -> next.copy(
                     wakeListeningActive = false, errorSeverity = ErrorSeverity.NETWORK_WARNING,
                     errorMessage = END_PENDING,
                 )
-                next.errorMessage == END_PENDING -> next.copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "")
+                previous.wakePauseId != null -> next.copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "")
                 else -> next
             }
         }
     }
 
+    internal fun confirmCallEnded(pauseId: Long) {
+        updateStatus { if (it.wakePauseId == pauseId) it.copy(wakePauseId = null) else it }
+        detectorResetRequested.set(true)
+    }
+
     private fun clearPendingEndCalls() {
         synchronized(pendingEndCallsLock) {
             pendingEndCalls.clear()
-            wakePausedForEnd.set(null)
+            updateStatus { it.copy(wakePauseId = null) }
         }
-        updateStatus { it }
     }
 
     internal fun enqueuePendingEndCall(
@@ -2089,21 +2099,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 while (pendingEndCalls.size >= 4) {
                     pendingEndCalls.removeFirst()
                 }
-                pendingEndCalls.addLast(
-                    PendingEndCall(
-                        ownerKey = ownerKey,
-                        vmId = vmId,
-                        callId = callId,
-                        bodyBytes = bodyBytes,
-                        createdAtElapsedMs = now,
-                    ).also(wakePausedForEnd::set)
+                val item = PendingEndCall(
+                    ownerKey = ownerKey,
+                    vmId = vmId,
+                    callId = callId,
+                    bodyBytes = bodyBytes,
+                    createdAtElapsedMs = now,
+                    pauseId = nextWakePauseId.incrementAndGet(),
                 )
+                pendingEndCalls.addLast(item)
+                updateStatus { if (it.pairedOwnerKey == ownerKey) it.copy(wakePauseId = item.pauseId) else it }
                 true
             }
         }
         if (!queued) return
         Log.w(TAG, "Waiting for end-call acknowledgement")
-        updateStatus { it }
         if (autoFlush) {
             scope.launch {
                 flushPendingEndCalls(ownerKey)
@@ -2142,10 +2152,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 )
                 if (isEndCallAcknowledged(status, resp)) {
                     done = true
-                    if (wakePausedForEnd.compareAndSet(item, null)) {
-                        detectorResetRequested.set(true)
-                        updateStatus { it }
-                    }
+                    confirmCallEnded(item.pauseId)
                     Log.i(TAG, "End-call acknowledged")
                 } else if (status in 400..499) {
                     done = true
@@ -2160,14 +2167,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
             synchronized(pendingEndCallsLock) {
                 prunePendingEndCallsLocked()
-                val match = pendingEndCalls.firstOrNull { it === item }
-                if (match != null) {
-                    if (done || match.attempts + 1 >= 3) {
-                        pendingEndCalls.remove(match)
-                    } else {
-                        match.attempts += 1
-                    }
-                }
+                // Retry transient failures on the next registration, bounded by the TTL.
+                if (done) pendingEndCalls.removeIf { it === item }
             }
         }
     }
@@ -3151,7 +3152,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             curState.webChat?.takeIf { nowElapsed >= it.muteUntilMs }?.offer(frameShorts)
                         }
                         val shouldDetect = !callActive && curState.webChat == null && closingCallJob?.isCompleted != false &&
-                            wakePausedForEnd.get()?.ownerKey != curState.pairedOwnerKey &&
+                            curState.wakePauseId == null &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
@@ -3170,7 +3171,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             val score = if (woke) detector.takePeakScore() else 0f
                             _state.update { s ->
                                 s.copy(
-                                    wakeListeningActive = shouldDetect && wakePausedForEnd.get()?.ownerKey != s.pairedOwnerKey,
+                                    wakeListeningActive = shouldDetect && s.wakePauseId == null,
                                     hardwareMicMuted = hwMuted,
                                     lastWakeScore = if (score > 0f) score else s.lastWakeScore,
                                 )

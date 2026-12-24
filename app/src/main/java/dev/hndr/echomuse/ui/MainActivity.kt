@@ -373,6 +373,7 @@ class MainActivity : Activity() {
     private lateinit var chatLabel: TextView
     private var chatDialog: AlertDialog? = null
     private var chatDialogOwner = ""
+    private var endConfirmation: Pair<Long, AlertDialog>? = null
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
 
     private var talkButtonOnly = true
@@ -625,6 +626,7 @@ class MainActivity : Activity() {
         callLiveSurface = null
         clockJob?.cancel()
         chatDialog?.dismiss()
+        endConfirmation?.second?.dismiss()
         uiScope.cancel()
         super.onDestroy()
     }
@@ -1555,6 +1557,9 @@ class MainActivity : Activity() {
             }
         }
         if (stage != ScreenStage.STANDBY || !st.isPaired || chatDialogOwner != st.pairedOwnerKey) chatDialog?.dismiss()
+        endConfirmation?.let { (pauseId, dialog) ->
+            if (stage != ScreenStage.STANDBY || st.wakePauseId != pauseId) dialog.dismiss()
+        }
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
             applyImmersiveFullscreen()
@@ -1614,6 +1619,21 @@ class MainActivity : Activity() {
         if (settingsOverlay.visibility == View.VISIBLE) renderSettings(st)
     }
 
+    private fun showEndConfirmation(pauseId: Long, wakeEnabled: Boolean) {
+        if (endConfirmation != null || EchoMuseRuntime.state.value.wakePauseId != pauseId) return
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("通話は終了しましたか？")
+            .setMessage("Muse で通話が終了したことを確認してください。わからない場合は再接続してください。")
+            .setPositiveButton(if (wakeEnabled) "待機を再開" else "終了を確認") { _, _ ->
+                EchoMuseRuntime.confirmCallEnded(pauseId)
+            }
+            .setNeutralButton("再接続") { _, _ -> EchoMuseRuntime.reconnectNow() }
+            .setNegativeButton("キャンセル", null)
+            .setOnDismissListener { endConfirmation = null }
+            .show()
+        endConfirmation = pauseId to dialog
+    }
+
     private fun renderStandby(st: EchoMuseUiState) {
         accountName.text = st.museName
         renderAccountBadges(st)
@@ -1626,7 +1646,7 @@ class MainActivity : Activity() {
         talk.isEnabled = !blocked
         val action = when (st.errorSeverity) {
             ErrorSeverity.AUTH_REQUIRED -> "再ペアリングを開始"
-            ErrorSeverity.NETWORK_WARNING -> "再接続"
+            ErrorSeverity.NETWORK_WARNING -> if (st.wakePauseId != null) "通話終了を確認" else "再接続"
             else -> if (blocked) "本体上部のボタンでマイクをON" else "タップして話す"
         }
         if (talk.text != action) {
@@ -1656,7 +1676,9 @@ class MainActivity : Activity() {
             standbyPrimaryCard.cancelSwipe()
             when (st.errorSeverity) {
                 ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
-                ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
+                ErrorSeverity.NETWORK_WARNING -> if (st.wakePauseId != null) {
+                    showEndConfirmation(st.wakePauseId, st.wakeWordEnabled)
+                } else EchoMuseRuntime.reconnectNow()
                 else -> if (!EchoMuseRuntime.startSelectedCall() && chatSettings.enabled)
                     showCommandResult(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE)
             }
@@ -1673,7 +1695,7 @@ class MainActivity : Activity() {
         // Setting a listener, even null, makes the view clickable.
         standbyPrimaryCard.isClickable = portraitTaps
         standbyPrimaryCard.isLongClickable = networkError
-        standbyPrimaryCard.contentDescription = if (portraitTaps) "Muse と話す" else null
+        standbyPrimaryCard.contentDescription = if (portraitTaps) action else null
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
@@ -1827,11 +1849,11 @@ class MainActivity : Activity() {
                     setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.stopBlePairing() }
                 } else {
                     setupStatus.text = st.pairingStatusText.ifEmpty {
-                        if (st.needsPairingRepair) "保存した登録情報を読み込めません。再ペアリングが完了すると新しい登録に置き換わります。"
+                        if (st.repairPairing) "保存した登録情報を読み込めません。再ペアリングが完了すると新しい登録に置き換わります。"
                         else "受付を開始すると、10分間接続できます。"
                     }
-                    setupPrimaryBtn.text = if (st.isPaired || st.needsPairingRepair) "再ペアリングを開始（10分間）" else "受付を開始（10分間）"
-                    setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.startBlePairing(force = st.isPaired) }
+                    setupPrimaryBtn.text = if (st.forcePairing || st.repairPairing) "再ペアリングを開始（10分間）" else "受付を開始（10分間）"
+                    setupPrimaryBtn.setOnClickListener { EchoMuseRuntime.startBlePairing(force = st.forcePairing) }
                 }
                 setupSecondaryBtn.visibility = View.VISIBLE
                 setupSecondaryBtn.text = "◀ トークン"

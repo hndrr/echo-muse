@@ -696,7 +696,7 @@ class ControlLinkTest {
         close(link)
     }
 
-    @Test fun wakeWarningSurvivesReconnectAndExhaustedRetriesUntilExplicitlyEnabled() = runBlocking {
+    @Test fun wakeWarningSurvivesRepeatedFailuresUntilExplicitlyEnabled() = runBlocking {
         endCall("unconfirmed")
         val warning = state.errorMessage
         assertTrue(warning.isNotBlank())
@@ -707,12 +707,13 @@ class ControlLinkTest {
         register(link)
         waitUntil { muse.requests.isNotEmpty() }
         repeat(2) { runtime.flushPendingEndCalls(owner) }
-        assertEquals(0, waiting())
+        assertEquals(1, waiting())
         assertEquals(3, muse.requests.size)
         assertEquals(warning, state.errorMessage)
         close(link)
         val another = open()
         register(another)
+        waitUntil { muse.requests.size == 4 }
         assertFalse(state.wakeListeningActive)
         assertEquals(ErrorSeverity.NETWORK_WARNING, state.errorSeverity)
         assertEquals(warning, state.errorMessage)
@@ -763,7 +764,7 @@ class ControlLinkTest {
         close(link)
     }
 
-    @Test fun unacknowledgedEndCallIsTriedThreeTimes() = runBlocking {
+    @Test fun transientEndFailuresStillRecoverOnALaterRegistration() = runBlocking {
         val link = open()
         register(link)
         val failures = listOf<Pair<Int, String>?>(null, 503 to "", 200 to """{"ok":true,"result":{"ok":false}}""")
@@ -771,13 +772,32 @@ class ControlLinkTest {
             muse.requests.clear()
             muse.answer = { failure }
             endCall("call-$index")
-            for (left in listOf(1, 1, 0)) {
+            repeat(3) {
                 runtime.flushPendingEndCalls(owner, requestTimeoutMs = if (failure == null) 200 else 5_000)
-                assertEquals("answer $failure", left, waiting())
+                assertEquals("answer $failure", 1, waiting())
             }
             assertEquals(List(3) { sent("call-$index") }, muse.requests)
+            muse.answer = { 200 to FakeMuse.ENDED }
+            register(link)
+            waitUntil { waiting() == 0 }
+            assertNull(state.wakePauseId)
+            assertEquals("", state.errorMessage)
         }
         close(link)
+    }
+
+    @Test fun staleConfirmationCannotReleaseANewerPauseOrEnableADisabledWakeWord() {
+        endCall("old")
+        val old = requireNotNull(state.wakePauseId)
+        endCall("new")
+        val current = requireNotNull(state.wakePauseId)
+        runtime.confirmCallEnded(old)
+        assertEquals(current, state.wakePauseId)
+        runtime.setWakeWordEnabled(false)
+        runtime.confirmCallEnded(current)
+        assertNull(state.wakePauseId)
+        assertFalse(state.wakeWordEnabled)
+        assertEquals(ErrorSeverity.NONE, state.errorSeverity)
     }
 
     @Test fun refusedEndCallIsNotRepeated() = runBlocking {
@@ -788,6 +808,10 @@ class ControlLinkTest {
         runtime.flushPendingEndCalls(owner)
         assertEquals(0, waiting())
         assertEquals(1, muse.requests.size)
+        runtime.confirmCallEnded(requireNotNull(state.wakePauseId))
+        assertNull(state.wakePauseId)
+        assertEquals("", state.errorMessage)
+        assertTrue(state.wakeWordEnabled)
         close(link)
     }
 

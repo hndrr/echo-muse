@@ -7,6 +7,19 @@ import org.junit.Test
 import java.nio.file.Files
 
 class PairingRepairTest {
+    @Test fun addingAnAccountNeverForcesOrRepairsTheSelectedAccount() {
+        val paired = EchoMuseUiState(isPaired = true)
+        val broken = EchoMuseUiState(needsPairingRepair = true)
+        assertTrue(paired.forcePairing)
+        assertTrue(broken.repairPairing)
+        assertFalse(broken.forcePairing)
+        for (previous in listOf(paired, broken)) {
+            val stopped = previous.copy(addingAccount = true, pairingWindowOpen = false)
+            assertFalse(stopped.forcePairing)
+            assertFalse(stopped.repairPairing)
+        }
+    }
+
     @Test fun setupDistinguishesAnOldUnreadableRegistrationFromANewDevice() {
         val dir = Files.createTempDirectory("pairing-ui").toFile()
         val runtime = EchoMuseRuntime
