@@ -68,7 +68,9 @@ class WebChatSession internal constructor(
     @Volatile internal var sideChatEstablished = false
         private set
 
+    @Synchronized
     internal fun acceptReceipt(receipt: ChatReceipt, input: ChatInput? = null) {
+        if (stopped) return
         if (sideSessionId == null) {
             check(!receipt.isThread)
         } else {

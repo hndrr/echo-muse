@@ -47,7 +47,10 @@ class WebChatSessionTest {
     @Test fun previousThreadChangesOnlyAfterTheFirstMatchingSideAcknowledgement() {
         val saved = mutableListOf<Pair<String, String>>()
         fun open() = WebChatSession("A", sideSessionId = "new", onSideCreated = { owner, id -> saved += owner to id })
-        open().stop()
+        val stopped = open()
+        stopped.stop()
+        stopped.acceptReceipt(ChatReceipt("late", "new", isThread = true))
+        assertFalse(stopped.sideChatEstablished)
         val chat = open()
         assertThrows(IllegalStateException::class.java) { chat.acceptReceipt(ChatReceipt("u", "main")) }
         assertThrows(IllegalStateException::class.java) { chat.acceptReceipt(ChatReceipt("u", "old", isThread = true)) }

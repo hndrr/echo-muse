@@ -92,6 +92,7 @@ class WebChatRepliesTest {
         val first = replies.earlyVoice("a.wav")!!
         assertEquals("a.wav", String(first.voices.single().single()))
         assertNull(replies.earlyVoice("a.wav"))
+        assertTrue(replies.awaitingText)
         val caption = feed("message.assistant", "a", "おはよう。[voice](sandbox://irodori/a.wav)", "mine")!!
         assertEquals("おはよう。", caption.text)
         assertTrue(caption.voices.isEmpty())
@@ -127,6 +128,35 @@ class WebChatRepliesTest {
         val row = feed("delta.message_done", "a", link, "mine")!!
         assertArrayEquals(byteArrayOf(1), row.voices.single().single())
         assertEquals(2, reads)
+    }
+
+    @Test fun progressDoesNotShortenTheWaitForTheAnswer() = runBlocking {
+        replies = WebChatReplies(ChatReceipt("mine", "main"), FirstVoice(this) { flowOf(it.toByteArray()) })
+        assertEquals("調べてみるね。", feed("message.assistant", "a", "調べてみるね。", "mine")?.text)
+        assertTrue(replies.awaitingText)
+        val final = feed("message.assistant", "b", "答え。[voice](sandbox://irodori/result.wav)", "mine")!!
+        assertEquals("答え。", final.text)
+        assertEquals("result.wav", String(final.voices.single().single()))
+        replies.feed(JSONObject("""{"type":"event","event":"task.status","payload":{"reply_to_message_id":"mine","status":"completed"}}"""))
+        assertTrue(replies.complete)
+    }
+
+    @Test fun aNoticeCanReplaceADifferentDraftOrRetryAMissingOne() = runBlocking {
+        for (draft in listOf("wrong.wav", "ready.wav")) {
+            val reads = mutableListOf<String>()
+            val audio = FirstVoice(this) { file -> flow {
+                reads.add(file)
+                if (reads.size == 1 && file == "ready.wav") throw VmVoiceNotFound()
+                emit(file.toByteArray())
+            } }
+            audio.prepare(draft)
+            yield()
+            val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+            audio.whenReadable("ready.wav") { ready.complete(Unit) }
+            kotlinx.coroutines.withTimeout(1000) { ready.await() }
+            assertEquals("ready.wav", String(audio.confirm("ready.wav").single()))
+            assertEquals(listOf(draft, "ready.wav"), reads)
+        }
     }
 
     @Test fun vmVoiceOnlyReplyCountsAsAnAnswer() = runBlocking {

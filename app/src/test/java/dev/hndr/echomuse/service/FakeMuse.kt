@@ -27,6 +27,8 @@ internal class FakeMuse : Closeable {
     @Volatile var answer: (body: String) -> Pair<Int, String>? = { 200 to ENDED }
     @Volatile var online = true
     @Volatile var holdChatOpen = false
+    @Volatile var finishChat: ((String) -> Unit)? = null
+        private set
 
     /** "path body" of every request, in the order received. */
     val requests = CopyOnWriteArrayList<String>()
@@ -113,7 +115,16 @@ internal class FakeMuse : Closeable {
             val end = !holdChatOpen || path != "/chat/subscribe"
             val response = NoiseProto.int32Field(1, status) +
                 NoiseProto.bytesField(3, json.toByteArray()) + NoiseProto.boolField(4, end)
-            val reply = NoiseProto.int64Field(1, streamId) + NoiseProto.delimitedField(3, response)
+            val id = NoiseProto.int64Field(1, streamId)
+            send(webSocket, id + NoiseProto.delimitedField(3, response))
+            if (!end) finishChat = { events ->
+                val bodyChunk = NoiseProto.bytesField(1, events.toByteArray()) + NoiseProto.boolField(2, true)
+                send(webSocket, id + NoiseProto.delimitedField(4, bodyChunk))
+            }
+        }
+
+        @Synchronized
+        private fun send(webSocket: WebSocket, reply: ByteArray) {
             for (part in NoiseFraming.encodeNoiseFrames(NoiseProto.bytesField(1, reply))) {
                 webSocket.send(sending.encryptWithAd(ByteArray(0), part).toByteString())
             }

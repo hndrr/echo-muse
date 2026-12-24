@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -1217,6 +1218,57 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         return true
+    }
+
+    internal const val WEB_CHAT_UNAVAILABLE = "Muse の接続とマイクの許可を確認してください"
+    private var webWakeRetry: Job? = null
+
+    @Synchronized
+    internal fun leaveWebChatScreen() {
+        webWakeRetry?.cancel()
+        webWakeRetry = null
+        state.value.webChat?.let { endWebChat(it) }
+    }
+
+    @Synchronized
+    private fun handleWake() {
+        if (webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null) return
+        if (startSelectedCall(wake = true)) {
+            if (state.value.webChat != null) {
+                wakeDisplayAndBringToFront()
+                EarconPlayer.playWakeChime()
+            }
+            return
+        }
+        val settings = callPreferences ?: return
+        val owner = state.value.pairedOwnerKey
+        wakeDisplayAndBringToFront()
+        if (!state.value.canTestRecognition || owner.isBlank()) {
+            showAccountMessage(WEB_CHAT_UNAVAILABLE)
+            return
+        }
+        // Do not block capture or start a different call after a mode/account switch.
+        reconnectNow()
+        webWakeRetry = scope.launch {
+            if (resumeWebWake(owner, settings)) EarconPlayer.playWakeChime()
+        }
+    }
+
+    internal suspend fun resumeWebWake(owner: String, settings: CallPreferences, timeoutMs: Long = 8_000L): Boolean {
+        fun eligible(s: EchoMuseUiState) = s.pairedOwnerKey == owner && s.wakeWordEnabled &&
+            s.canTestRecognition && settings.webSelected
+        val connected = withTimeoutOrNull(timeoutMs) {
+            state.first { !eligible(it) || (it.linkConnected && hasLiveControlSession(owner)) }
+        }
+        val job = currentCoroutineContext()
+        return synchronized(this) {
+            job.ensureActive()
+            if (!eligible(state.value) || isCallActive || (connected != null && !eligible(connected))) return false
+            if (connected != null && startSelectedCall(wake = true, settings = settings)) true else {
+                showAccountMessage(WEB_CHAT_UNAVAILABLE)
+                false
+            }
+        }
     }
 
     /** Same route for taps and Hey Muse. A failed Web chat never dials another mode. */
@@ -2518,10 +2570,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     internal fun handleAuthUnpaired(hangupReason: String, message: String) {
-        state.value.webChat?.let { endWebChat(it) }
         val st = store
         val stillPaired = st?.loadPairing() != null
         if (!stillPaired) {
+            state.value.webChat?.let { endWebChat(it) }
             stopBlePairing()
             closeSoundPlayer()
             linkStopDeferred?.complete(Unit)
@@ -2871,10 +2923,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         if (woke && !isCallActive) {
                             detector.reset()
-                            if (startSelectedCall(wake = true) && state.value.webChat != null) {
-                                wakeDisplayAndBringToFront()
-                                EarconPlayer.playWakeChime()
-                            }
+                            handleWake()
                         }
                     }
                 } catch (e: CancellationException) {

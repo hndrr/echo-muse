@@ -143,8 +143,18 @@ class ControlLinkTest {
         values["openingTopics.$owner.true"] = topics.encode()
         assertFalse(runtime.startSelectedCall(wake = true, settings = settings))
         assertEquals(CallPhase.IDLE, state.callPhase)
+        assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
+        assertEquals(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE, state.accountMessage)
+        assertFalse(runtime.resumeWebWake("old-owner", settings, timeoutMs = 50))
+        val retry = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            runtime.resumeWebWake(owner, settings)
+        }
         val link = open()
         register(link)
+        assertTrue(withTimeout(3000) { retry.await() })
+        assertNotNull(state.webChat!!.sideSessionId)
+        runtime.leaveWebChatScreen()
+        assertNull(state.webChat)
         val opened = mutableSetOf<String>()
         for (wake in listOf(false, true)) {
             assertTrue(runtime.startSelectedCall(wake, settings))
@@ -695,6 +705,105 @@ class ControlLinkTest {
         assertEquals(0, waiting())
         close(link)
         assertFalse(state.linkConnected)
+    }
+
+    @Test fun staleAuthFailureCannotEndTheCurrentOwnersChat() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val current = state.webChat!!
+        runtime.handleAuthUnpaired("refresh_rejected", "expired")
+        assertSame(current, state.webChat)
+        runtime.endWebChat(current)
+        close(link)
+    }
+
+    @Test fun replyDeadlineIsAnErrorButCallerCancellationIsNot() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        muse.holdChatOpen = true
+        muse.answer = {
+            if (muse.requests.last().startsWith("/chat/stream ")) 200 to """{"message_id":"mine","session_id":"main"}"""
+            else 200 to "\n"
+        }
+        try {
+            suspend fun waitForReply(deadline: Long) = link.session.webChat(
+                note(), chat, { true }, {}, timeoutMs = deadline)
+            val timeout = runCatching { waitForReply(350) }.exceptionOrNull()
+            assertTrue("Expected IOException, got $timeout", timeout is java.io.IOException)
+            val cancelled = runCatching { withTimeout(350) { waitForReply(5_000) } }.exceptionOrNull()
+            assertTrue(cancelled is kotlinx.coroutines.CancellationException)
+        } finally {
+            runtime.endWebChat(chat)
+            close(link)
+        }
+    }
+
+    @Test fun laterCaptionAndAudioSurviveAQuietGapAfterProgress() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        val first = CompletableDeferred<Unit>()
+        val shown = mutableListOf<String>()
+        val heard = mutableListOf<String>()
+        fun row(id: String, text: String) =
+            """{"type":"event","event":"message.assistant","payload":{"message_id":"$id","reply_to_message_id":"mine","display_text":"$text"}}""" + "\n"
+        muse.holdChatOpen = true
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/stream" -> 200 to """{"message_id":"mine","session_id":"main"}"""
+                "/chat/subscribe" -> 200 to row("first", "調べてみるね。")
+                "/fs/raw/irodori/result.wav" -> 200 to "sample".repeat(10)
+                else -> 404 to ""
+            }
+        }
+        val job = async {
+            runtime.chatWithMuse(chat, note()) { reply ->
+                shown += reply.text
+                for (voice in reply.voices) heard += String(voice.single())
+                first.complete(Unit)
+            }
+        }
+        try {
+            withTimeout(5000) { first.await() }
+            delay(5_000)
+            assertTrue(job.isActive)
+            checkNotNull(muse.finishChat)(row("answer", "答え。[voice](sandbox://irodori/result.wav)"))
+            withTimeout(5000) { job.await() }
+            assertEquals(listOf("調べてみるね。", "答え。"), shown)
+            assertEquals(listOf("sample".repeat(10)), heard)
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        } finally {
+            job.cancelAndJoin()
+            runtime.endWebChat(chat)
+            close(link)
+        }
+    }
+
+    @Test fun anEmptySubscriptionIsNotATextOnlyReply() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        muse.answer = {
+            if (muse.requests.last().startsWith("/chat/stream ")) 200 to """{"message_id":"mine","session_id":"main"}"""
+            else 200 to "\n"
+        }
+        try {
+            val failure = runCatching { withTimeout(5000) { runtime.chatWithMuse(chat, note()) } }.exceptionOrNull()
+            assertTrue("Expected IOException, got $failure", failure is java.io.IOException)
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        } finally {
+            runtime.endWebChat(chat)
+            close(link)
+        }
     }
 
     @Test fun rejectedTokenOfThePreviousOwnerKeepsTheNewPairing() {

@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
@@ -44,59 +43,82 @@ internal class FirstVoice(
     private val scope: CoroutineScope,
     private val source: (String) -> Flow<ByteArray>,
 ) {
-    private var file: String? = null
-    private val chunks = Channel<ByteArray>(VM_VOICE_BUFFER)
-    private val readable = CompletableDeferred<Boolean>()
-    private var transfer: Job? = null
-    private var claimed = false
-
-    fun prepare(name: String) {
-        if (file != null) return
-        file = name
-        transfer = scope.launch {
+    private inner class Read(val file: String) {
+        val chunks = Channel<ByteArray>(VM_VOICE_BUFFER)
+        val readable = CompletableDeferred<Boolean>()
+        private val transfer = scope.launch {
             try {
-                source(name).collect {
+                source(file).collect {
                     chunks.send(it)
                     readable.complete(true)
                 }
                 chunks.close()
             } catch (e: Exception) {
-                // An unavailable attachment must not cancel the chat subscription.
                 chunks.close(e)
             } finally {
                 readable.complete(false)
             }
         }
+
+        fun discard() {
+            readable.complete(false)
+            transfer.cancel()
+            chunks.cancel()
+        }
     }
 
-    // Leave a failed early read unclaimed. A subsequent final link can retry a 404.
+    private var pending: Read? = null
+    private var claimed = false
+
+    @Synchronized
+    fun prepare(name: String) {
+        if (!claimed && pending == null) pending = Read(name)
+    }
+
+    // Only a completion notice can supersede an unconfirmed draft. A matching
+    // in-flight read is shared, even if the final chat link races the notice.
+    @Synchronized
     fun whenReadable(name: String, ready: suspend () -> Unit) {
+        if (claimed) return
+        val draft = pending
+        if (draft?.file != name) discardUnused()
         prepare(name)
-        if (file == name) scope.launch { if (readable.await()) ready() }
+        val read = checkNotNull(pending)
+        scope.launch {
+            if (read.readable.await()) {
+                ready()
+            } else if (read === draft) {
+                val retry = synchronized(this@FirstVoice) {
+                    if (claimed || pending !== read) return@launch
+                    read.discard()
+                    Read(name).also { pending = it }
+                }
+                if (retry.readable.await()) ready()
+            }
+        }
     }
 
+    @Synchronized
     fun confirm(name: String): Flow<ByteArray> {
-        val prefetched = file == name
-        prepare(name)
-        if (file != name || transfer == null) {
-            discardUnused()
+        if (claimed) return source(name)
+        val prefetched = pending != null
+        val read = pending ?: Read(name)
+        claimed = true
+        pending = null
+        if (read.file != name) {
+            read.discard()
             return source(name)
         }
-        claimed = true
-        return chunks.consumeAsFlow().catch { error ->
-            // The draft may name a WAV before the VM publishes it. One GET after
-            // confirmation is safe only for a 404, which precedes any audio data.
+        return read.chunks.consumeAsFlow().catch { error ->
+            // A 404 is safe to retry once because no samples have been emitted.
             if (prefetched && error is VmVoiceNotFound) emitAll(source(name)) else throw error
         }
     }
 
+    @Synchronized
     fun discardUnused() {
-        if (!claimed) {
-            readable.complete(false)
-            transfer?.cancel()
-            transfer = null
-            chunks.cancel()
-        }
+        pending?.discard()
+        pending = null
     }
 }
 
@@ -209,8 +231,12 @@ internal class WebChatReplies(
     val complete get() = (if (audio == null) seen.isNotEmpty() else linked) && turn.complete()
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
-    val awaitingText get() = (seen.isEmpty() && files.isEmpty() && turn.terminalStatus == null) ||
+    // A notification is not a final link, and a progress message can precede
+    // the real answer by many seconds. Never settle while MuseTurn is busy.
+    val awaitingText get() = (!linked && turn.terminalStatus == null) ||
         turn.replies.any { it.bound && !it.done }
+    val canSettle get() = turn.complete()
+    val hasFinalCaption get() = seen.isNotEmpty()
 
     private companion object {
         const val MAX_CLIPS = 8
@@ -234,7 +260,8 @@ internal suspend fun LinkSession.webChat(
     chat: WebChatSession,
     current: () -> Boolean,
     onReply: suspend (WebChatReply) -> Unit,
-) = withTimeout(120_000L) {
+    timeoutMs: Long = 120_000L,
+): Unit = withTimeoutOrNull(timeoutMs) {
     coroutineScope {
         val events = Channel<Update>(16)
         var receipt: ChatReceipt? = null
@@ -288,8 +315,17 @@ internal suspend fun LinkSession.webChat(
                 }
             }
             while (true) {
-                val next = if (replies.awaitingText) events.receiveCatching()
-                    else withTimeoutOrNull(3000) { events.receiveCatching() } ?: break
+                val next = when {
+                    !replies.awaitingText -> withTimeoutOrNull(3_000L) { events.receiveCatching() }
+                    // Some servers never send a task status. Allow a longer idle
+                    // fallback only after an actual assistant row, never a notice.
+                    replies.hasFinalCaption -> withTimeoutOrNull(15_000L) { events.receiveCatching() }
+                    else -> events.receiveCatching()
+                }
+                if (next == null) {
+                    if (replies.canSettle) break
+                    continue
+                }
                 check(current())
                 val result = when (val update = next.getOrNull() ?: break) {
                     is Update.Open -> error("Duplicate receipt")
@@ -324,6 +360,7 @@ internal suspend fun LinkSession.webChat(
                 }
                 if (replies.complete) break
             }
+            if (!replies.hasCaption && !replies.hasAudio) throw IOException("Empty chat reply")
         } finally {
             receipt?.let(chat::clearVoice)
             captionRead?.cancel()
@@ -332,4 +369,4 @@ internal suspend fun LinkSession.webChat(
             subscription.cancel()
         }
     }
-}
+} ?: throw IOException("Chat reply timed out")

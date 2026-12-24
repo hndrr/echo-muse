@@ -111,7 +111,7 @@ internal class WebChatSettings(
     }
 
     fun select(web: Boolean) {
-        if (web == enabled) return
+        if (web == preferences.getBoolean(ENABLED, false)) return
         if (web) {
             return choose("Webチャットを使いますか？", VOICE_NOTE_INFO) {
                 preferences.edit().putBoolean(ENABLED, true).apply()

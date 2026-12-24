@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.BuildConfig
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalTime
@@ -7,7 +8,9 @@ import kotlin.random.Random
 
 class OpeningTopicsTest {
     private val general = "映画や音楽"
-    private val night = OpeningTopics.NIGHT_TOPIC
+    private val extra = BuildConfig.EXTRA_TOPIC
+    private val night = BuildConfig.NIGHT_TOPIC
+    private val nightMessage = BuildConfig.NIGHT_MESSAGE.ifBlank { "「$night」を話題に、そっちから短く話しかけて。" }
     private val random = OpeningTopics().toggle(general).toggle(night)
 
     @Test fun eightPresetsAndCustomTopicsKeepTheirSelectionsWhenRenamed() {
@@ -24,7 +27,10 @@ class OpeningTopicsTest {
     }
 
     @Test fun presetChangesKeepRemainingSelectionsAndSchedulesWithoutDuplicates() {
-        assertTrue("最近ハマった話" in OpeningTopics.presets)
+        if (BuildConfig.BUILD_TYPE != "personal") {
+            assertEquals("最近ハマった話", extra)
+            assertEquals("おやすみ前の話", night)
+        }
         val previous = OpeningTopics(
             mode = OpeningMode.RANDOM, pool = listOf("今の気分", general, night, "もしも話"),
             fixed = "もしも話", custom = listOf(general, "旅"),
@@ -40,9 +46,9 @@ class OpeningTopicsTest {
 
     @Test fun newTopicsKeepOnlyMatchingNamesFromThePreviousLineup() {
         assertEquals(listOf("ちょっといい話", "おいしい話", "恋の話", "もう大変！",
-            "腹の立つ話", "映画や音楽", "最近ハマった話", "おやすみ前の話"), OpeningTopics.presets)
+            "腹の立つ話", "映画や音楽", extra, night), OpeningTopics.presets)
         val removed = listOf("今日の楽しみ", "最近の趣味", "食べたいもの", "今日の振り返り", "恋バナ")
-        val kept = listOf(general, "最近ハマった話", night, "恋の話", "旅")
+        val kept = listOf(general, extra, night, "恋の話", "旅")
         val previous = OpeningTopics(
             mode = OpeningMode.RANDOM, pool = removed + kept, fixed = "恋バナ",
             custom = listOf("恋の話", "旅"),
@@ -67,16 +73,16 @@ class OpeningTopicsTest {
         }
         val seed = Random(1)
         val messages = List(50) { random.messageAt(LocalTime.MIDNIGHT, seed)!! }
-        assertTrue(messages.any { night in it })
+        assertTrue(nightMessage in messages)
         assertTrue(messages.any { general in it })
         assertEquals(2, messages.distinct().size)
     }
 
     @Test fun fixedIgnoresHoursAndKeepsRandomPool() {
         val fixed = random.copy(mode = OpeningMode.FIXED).toggle(night)
-        assertTrue(fixed.messageAt(LocalTime.NOON)!!.contains(night))
+        assertEquals(nightMessage, fixed.messageAt(LocalTime.NOON))
         assertEquals(random.pool, fixed.pool)
-        assertFalse(fixed.copy(mode = OpeningMode.RANDOM).messageAt(LocalTime.NOON)!!.contains(night))
+        assertEquals(random.messageAt(LocalTime.NOON), fixed.copy(mode = OpeningMode.RANDOM).messageAt(LocalTime.NOON))
     }
 
     @Test fun randomWithoutEligibleTopicsDoesNotSendEvenAnUnspecifiedGreeting() {

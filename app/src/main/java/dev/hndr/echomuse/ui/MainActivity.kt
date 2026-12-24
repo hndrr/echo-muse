@@ -450,6 +450,8 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        // A singleTask wake intent also pauses the visible Activity. Only stop on exit.
+        EchoMuseRuntime.leaveWebChatScreen()
         weatherPanel.stop()
         DeviceAlarms.get(this).setScreenVisible(false)
         super.onStop()
@@ -595,7 +597,6 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        EchoMuseRuntime.state.value.webChat?.let { EchoMuseRuntime.endWebChat(it) }
         calendarPanel.clearContent()
         alarmPanel.stopPreview()
         EchoMuseRuntime.commandPermissions.openSettings = null
@@ -1565,7 +1566,7 @@ class MainActivity : Activity() {
                 ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
                 ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
                 else -> if (!EchoMuseRuntime.startSelectedCall())
-                    showCommandResult("Muse の接続とマイクの許可を確認してください")
+                    showCommandResult(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE)
             }
         }
         talk.setOnClickListener(onTap)

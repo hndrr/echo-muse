@@ -60,7 +60,11 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 
 `app/build.gradle.kts` で JitPack 上の `com.github.nuitsjp.muse-gadget-android:media-rtc` および `wakeword`（`arm64-v8a` / `armeabi-v7a` 両 ABI 同梱）を参照しているため、Android NDK によるローカルネイティブビルドなしで単体テストと APK ビルドを実行できます。
 
+Webチャットの画面を Debug 版に同梱するため、Node.js 22.13 以上を用意し、リポジトリのルートで次の順に実行してください。
+
 ```powershell
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
