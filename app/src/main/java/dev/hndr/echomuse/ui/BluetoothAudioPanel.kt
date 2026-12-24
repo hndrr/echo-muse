@@ -105,10 +105,10 @@ internal class BluetoothAudioPanel(
         setBackgroundColor(0xFF11172E.toInt())
         place(context.label("Bluetooth 音声", 28, true), 198, 22, 211, 52)
         place(radio, 594, 23, 250, 50)
-        place(View(context).apply { background = roundedBg(0x149AF4E3, 23f, 0x409AF4E3, 1) }, 40, 96, 880, 138)
+        place(View(context).apply { background = roundedBg(0x12FFFFFF, 18f, 0x2BFFFFFF, 1) }, 40, 96, 880, 138)
         place(ImageView(context).apply {
             setImageResource(R.drawable.ic_headphones)
-            setColorFilter(mint)
+            setColorFilter(SettingsColors.muted)
         }, 64, 118, 40, 40)
         place(title, 117, 115, 524, 45)
         place(hint, 67, 160, 580, 59)
@@ -136,8 +136,7 @@ internal class BluetoothAudioPanel(
 
     private fun action(text: String, primary: Boolean = false, onTap: () -> Unit) =
         context.label(text, 21, true).apply {
-            setTextColor(if (primary) ink else mint)
-            background = if (primary) roundedBg(mint, 32f) else roundedBg(0x149AF4E3, 30f, 0x409AF4E3, 1)
+            styleButton(if (primary) SettingsButton.PRIMARY else SettingsButton.ACTION)
             setOnClickListener { onTap() }
         }
 

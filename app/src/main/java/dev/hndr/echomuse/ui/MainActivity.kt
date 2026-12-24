@@ -350,6 +350,8 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var callSettings: FrameLayout
+    private lateinit var callPages: CallSettingsPages
+    private lateinit var recordingTest: TextView
     private lateinit var bluetoothAudio: BluetoothAudioPanel
     private var openingTopics: OpeningTopicsPanel? = null
     private var topicsButton: TextView? = null
@@ -1019,9 +1021,12 @@ class MainActivity : Activity() {
         place(actions, 40, 380, 880, 60)
     }
 
-    private fun menuButton(title: String, action: () -> Unit) = label(title, 20, true).apply {
-        setTextColor(mint)
-        background = roundedBg(0x149AF4E3, 27f, 0x409AF4E3, 1)
+    private fun menuButton(
+        title: String,
+        role: SettingsButton = SettingsButton.NAVIGATE,
+        action: () -> Unit,
+    ) = label(title, 20, true).apply {
+        styleButton(role)
         setOnClickListener { action() }
     }
 
@@ -1046,7 +1051,7 @@ class MainActivity : Activity() {
         place(label("アカウント", 30, true), 40, 28, 160, 54)
         place(roundButton(R.drawable.ic_close, "閉じる", ::closeAccounts), 866, 28, 54, 54)
         if (current.isPaired) {
-            place(menuButton("＋ アカウントを追加") {
+            place(menuButton("＋ アカウントを追加", SettingsButton.ACTION) {
                 settingsOverlay.visibility = View.GONE
                 EchoMuseRuntime.addAccount()
                 closeAccounts()
@@ -1184,7 +1189,7 @@ class MainActivity : Activity() {
         isClickable = true
         place(label("設定", 30, true), 40, 28, 62, 54)
         bluetoothAudio = BluetoothAudioPanel(this@MainActivity, ::showCommandResult)
-        val back = menuButton("‹  設定") { bluetoothAudio.visibility = View.GONE }
+        val back = menuButton("‹  設定", SettingsButton.BACK) { bluetoothAudio.visibility = View.GONE }
         bluetoothAudio.place(back, 40, 22, 148, 52)
         bluetoothAudio.place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 21, 54, 54)
         fun openBluetoothAudio() {
@@ -1192,58 +1197,50 @@ class MainActivity : Activity() {
             bluetoothAudio.refresh()
             bluetoothAudio.visibility = View.VISIBLE
         }
-        place(menuButton("Bluetooth 音声", ::openBluetoothAudio), 122, 30, 174, 50)
-        updates?.let { place(menuButton("更新を確認", it::open), 314, 30, 168, 50) }
-        place(menuButton("アラーム") { alarmPanel.showList() }, 500, 30, 156, 50)
-        place(menuButton("アカウント") { showAccounts() }, 674, 30, 168, 50)
+        updates?.let { place(menuButton("更新を確認", SettingsButton.ACTION, it::open), 314, 30, 168, 50) }
+        place(menuButton("アラーム  ›") { alarmPanel.showList() }, 500, 30, 156, 50)
+        place(menuButton("アカウント  ›") { showAccounts() }, 674, 30, 168, 50)
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
-        val entryWidth = 880
-        val entry = FrameLayout(context).apply {
-            background = roundedBg(0x149AF4E3, 22f, 0x409AF4E3, 1)
-            place(label("通話設定", 25, true).apply { setTextColor(mint) }, 24, 0, 108, 88)
-            callSummary = label("", 20).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-            place(callSummary, 150, 0, entryWidth - 224, 88)
-            place(label("›", 36).apply { setTextColor(mint) }, entryWidth - 64, 0, 48, 84)
+        fun settingsEntry(title: String, y: Int) = FrameLayout(context).apply {
+            background = navigationBackground(18f)
+            place(label(title, 25, true).apply {
+                setTextColor(SettingsColors.navigation)
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            }, 24, 0, 204, 76)
+            place(label("›", 36).apply {
+                setTextColor(SettingsColors.navigation)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, 816, 0, 48, 72)
+            overlay.place(this, 40, y, 880, 76)
         }
-        place(entry, 40, 120, entryWidth, 88)
+        val entry = settingsEntry("通話設定", 104)
+        callSummary = label("", 20).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+        entry.place(callSummary, 150, 0, 656, 76)
+        settingsEntry("Bluetooth 音声", 192).setOnClickListener { openBluetoothAudio() }
         callSettings = FrameLayout(context).apply {
             setBackgroundColor(0xFF11172E.toInt())
             isClickable = true
             visibility = View.GONE
-            place(menuButton("‹  設定") { callSettings.visibility = View.GONE }, 40, 22, 94, 52)
-            place(label("通話設定", 27, true), 142, 22, 119, 52)
-            place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 21, 54, 54)
+            place(menuButton("‹  設定", SettingsButton.BACK) { callSettings.visibility = View.GONE }, 40, 12, 94, 52)
+            place(label("通話設定", 27, true), 142, 12, 119, 52)
+            place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 11, 54, 54)
         }
-        val conversation = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            dividerDrawable = GradientDrawable().apply { setColor(0x21FFFFFF); setSize(1, 1) }
-            showDividers = LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_MIDDLE
+        entry.setOnClickListener { callSettings.visibility = View.VISIBLE }
+        val headerActions = LinearLayout(context).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(menuButton("Bluetooth 音声  ›") { openBluetoothAudio() }, 190, 52)
+            recordingTest = menuButton("録音テスト", SettingsButton.ACTION, chatSettings::testRecognition)
+            addView(recordingTest, LinearLayout.LayoutParams(136, 52).apply { marginStart = 16 })
         }
-        val controls = FrameLayout(context)
-        val switch = menuButton("操作と待受") {}
-        fun showControls(show: Boolean) {
-            conversation.visibility = if (show) View.GONE else View.VISIBLE
-            controls.visibility = if (show) View.VISIBLE else View.GONE
-            switch.text = if (show) "Webチャット" else "操作と待受"
-        }
-        entry.setOnClickListener {
-            showControls(!chatSettings.available)
-            callSettings.visibility = View.VISIBLE
-        }
-        callSettings.apply {
-            if (chatSettings.available) {
-                switch.setOnClickListener { showControls(!controls.isShown) }
-                place(switch, 276, 22, 141, 52)
-                place(menuButton("録音テスト", chatSettings::testRecognition), 706, 22, 136, 52)
-            }
-            place(menuButton("Bluetooth", ::openBluetoothAudio), 565, 22, 125, 52)
-            place(conversation, 40, 151, 880, 320)
-            place(controls, 0, 151, 960, 325)
-        }
+        callSettings.place(headerActions, 500, 12, 342, 52)
+        val modeTop = 76
+        val modeHeight = 60
+        callPages = CallSettingsPages(context)
+        callSettings.place(callPages, 0, modeTop + modeHeight, 960, 480 - modeTop - modeHeight)
         var buttonHeight = 48
         var rows = callSettings
-        var rowHeight = 62
-        var nextY = 89
+        var rowHeight = modeHeight
+        var nextY = modeTop
         fun line(title: String) = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
@@ -1256,10 +1253,12 @@ class MainActivity : Activity() {
             rows.place(View(context).apply { setBackgroundColor(0x21FFFFFF) }, 40, y, 880, 1)
             return line
         }
-        fun LinearLayout.option(name: String, padding: Int = 24, action: () -> Unit): TextView {
+        fun LinearLayout.option(
+            name: String, padding: Int = 24, role: SettingsButton = SettingsButton.OPTION, action: () -> Unit,
+        ): TextView {
             val button = label(name, 19, true).apply {
                 setPadding(padding, 0, padding, 0)
-                background = roundedBg(0x12FFFFFF, 24f, 0x2BFFFFFF, 1)
+                styleButton(role)
                 setOnClickListener { action() }
             }
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, buttonHeight).apply { marginStart = 14 })
@@ -1274,7 +1273,7 @@ class MainActivity : Activity() {
         }
         if (chatSettings.available) {
             fun chatRow(title: String) = line(title).also {
-                conversation.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                callPages.conversation.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
             buttonHeight = 44
             val destination = chatRow("Webチャットのスレッド")
@@ -1292,7 +1291,7 @@ class MainActivity : Activity() {
             val topics = OpeningTopicsPanel(context)
             openingTopics = topics
             callSettings.place(topics, 0, 0, 960, 480)
-            topicsButton = greeting.option("話題を選ぶ") { chatSettings.editTopics(topics) }
+            topicsButton = greeting.option("話題を選ぶ", role = SettingsButton.NAVIGATE) { chatSettings.editTopics(topics) }
             greetingButtons = listOf(false, true).associateWith { on ->
                 greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
             }
@@ -1302,8 +1301,8 @@ class MainActivity : Activity() {
             }
         }
         buttonHeight = 48
-        rows = controls
-        rowHeight = 78
+        rows = callPages.controls
+        rowHeight = 72
         nextY = 0
         val tapArea = row("タップで話す範囲")
         tapAreaButtons = listOf("ボタンのみ", "ボタン＋キャラ").mapIndexed { index, name ->
@@ -1328,22 +1327,22 @@ class MainActivity : Activity() {
             WakeSensitivity.HIGH to "高").mapValues { (level, name) ->
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
-        controls.place(label("タップでも「Hey Muse」でも、選択した通話モードで応答します。", 19)
-            .apply { setTextColor(0xFFB4C1DF.toInt()) }, 40, 252, 880, 48)
+        callPages.controls.place(label("タップでも「Hey Muse」でも、選択した通話モードで応答します。", 19)
+            .apply { setTextColor(0xFFB4C1DF.toInt()) }, 40, 228, 880, 48)
         rows = overlay
-        nextY = 246
-        rowHeight = 90
+        nextY = 290
+        rowHeight = 82
         val pairing = row("Muse のペアリング")
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
-        pairing.option("再ペアリング") {
+        pairing.option("再ペアリング", role = SettingsButton.ACTION) {
             overlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
         val token = row("SDKトークン")
         tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         token.addView(tokenStatus)
-        token.option("変更") {
+        token.option("変更", role = SettingsButton.ACTION) {
             overlay.visibility = View.GONE
             showTokenInputDialog()
         }
@@ -1756,28 +1755,23 @@ class MainActivity : Activity() {
     }
 
     private fun renderSettings(st: EchoMuseUiState) {
-        fun TextView.selectOption(selected: Boolean) {
-            if (tag == selected) return
-            tag = selected
-            isSelected = selected
-            setTextColor(if (selected) ink else Color.WHITE)
-            background = if (selected) roundedBg(mint, 24f) else roundedBg(0x12FFFFFF, 24f, 0x2BFFFFFF, 1)
-        }
         wakeSwitch.isChecked = st.wakeWordEnabled
-        sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
+        sensitivityButtons.forEach { (level, button) -> button.selectSetting(level == st.wakeSensitivity) }
         val active = TalkMode.selected(chatSettings.enabled, st.videoCallEnabled)
-        modeButtons.forEach { (mode, button) -> button.selectOption(mode == active) }
+        modeButtons.forEach { (mode, button) -> button.selectSetting(mode == active) }
+        callPages.showMode(active)
+        recordingTest.visibility = if (active == TalkMode.WEB) View.VISIBLE else View.GONE
         val sideChat = chatSettings.usesSideChat(st.pairedOwnerKey)
-        destinationButtons.forEach { (side, button) -> button.selectOption(side == sideChat) }
+        destinationButtons.forEach { (side, button) -> button.selectSetting(side == sideChat) }
         sideOptions?.visibility = if (sideChat) View.VISIBLE else View.GONE
-        sideButtons.forEach { (fresh, button) -> button.selectOption(fresh == chatSettings.newSideChat(st.pairedOwnerKey)) }
+        sideButtons.forEach { (fresh, button) -> button.selectSetting(fresh == chatSettings.newSideChat(st.pairedOwnerKey)) }
         val options = chatSettings.optionsFor(st.pairedOwnerKey)
         topicsButton?.text = getString(R.string.opening_topic_button, options.topics.mode.label)
-        greetingButtons.forEach { (on, button) -> button.selectOption(on == options.greet) }
-        nudgeButtons.forEach { (seconds, button) -> button.selectOption(seconds == options.nudgeSeconds) }
+        greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
+        nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
         callSummary.text = if (active != TalkMode.WEB) active.title else
             getString(R.string.web_call_summary, if (sideChat) "サイドチャット" else "メインチャット")
-        tapAreaButtons.forEachIndexed { i, button -> button.selectOption((i == 0) == talkButtonOnly) }
+        tapAreaButtons.forEachIndexed { i, button -> button.selectSetting((i == 0) == talkButtonOnly) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"
         pairStatus.text = st.bleName + " ・ " + if (st.isPaired) st.linkStatusText else "未接続"
     }

@@ -31,7 +31,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         setTextColor(0xFFC2CEE5.toInt())
     }
     private val note = context.label("", 17).apply { setTextColor(0xFFC2CEE5.toInt()) }
-    private val save: TextView = button("保存") {
+    private val save: TextView = button("保存", SettingsButton.PRIMARY) {
         if (draft.valid) {
             onSave?.invoke(draft)
             close()
@@ -48,10 +48,9 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         visibility = GONE
         isClickable = true
         setBackgroundColor(0xFF11172E.toInt())
-        place(button("‹  通話設定") { close() }, 40, 19, 146, 52)
+        place(button("‹  通話設定", SettingsButton.BACK) { close() }, 40, 19, 146, 52)
         place(context.label("開始時の話題", 27, true), 200, 19, 176, 52)
         place(button("＋ 話題を追加") { editTopic() }, 602, 19, 177, 52)
-        save.selectedStyle(true)
         place(save, 795, 19, 125, 52)
         place(modes.getValue(OpeningMode.FREE), 40, 91, 180, 46)
         place(modes.getValue(OpeningMode.RANDOM), 232, 91, 152, 46)
@@ -88,15 +87,13 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         visibility = GONE
     }
 
-    private fun button(name: String, tap: () -> Unit) = context.label(name, 19, true).apply {
-        selectedStyle(false)
+    private fun button(
+        name: String,
+        role: SettingsButton = SettingsButton.ACTION,
+        tap: () -> Unit,
+    ) = context.label(name, 19, true).apply {
+        styleButton(role)
         setOnClickListener { tap() }
-    }
-
-    private fun TextView.selectedStyle(active: Boolean) {
-        isSelected = active
-        setTextColor(if (active) ink else mint)
-        background = if (active) roundedBg(mint, 26f) else roundedBg(0x149AF4E3, 26f, 0x409AF4E3, 1)
     }
 
     // Keep decoration out of saved topic names and chat requests.
@@ -109,7 +106,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
     }
 
     private fun render() {
-        modes.forEach { (mode, view) -> view.selectedStyle(draft.mode == mode) }
+        modes.forEach { (mode, view) -> view.selectSetting(draft.mode == mode) }
         save.isEnabled = draft.valid
         save.alpha = if (save.isEnabled) 1f else .45f
         hint.text = when (draft.mode) {
@@ -145,7 +142,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                 if (!fixed) {
                     val hours = draft.hoursFor(topic)
                     val action = context.label("${hours.label}  ›", 17, true).apply {
-                        setTextColor(if (hours == TopicHours.ALL) 0xFFCED9F1.toInt() else mint)
+                        setTextColor(SettingsColors.navigation)
                         background = roundedBg(0x5511172E, 12f)
                         contentDescription = "$topic の時間帯　${hours.label}"
                         setOnClickListener { editHours(topic) }
@@ -213,24 +210,24 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         }
         hoursPanel = sheet
         place(sheet, 0, 0, 960, 480)
-        sheet.place(button("‹  話題") { back() }, 40, 22, 126, 52)
+        sheet.place(button("‹  話題", SettingsButton.BACK) { back() }, 40, 22, 126, 52)
         sheet.place(context.label("「${topicLabel(topic)}」の時間帯", 25, true).apply {
             contentDescription = "「$topic」の時間帯"
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }, 174, 22, 590, 52)
-        sheet.place(button("決定") {
+        sheet.place(button("決定", SettingsButton.PRIMARY) {
             draft = draft.copy(hours = draft.hours + (topic to value))
             back()
             render()
-        }.apply { selectedStyle(true) }, 786, 22, 134, 52)
+        }, 786, 22, 134, 52)
         val presets = listOf(TopicHours.ALL, TopicHours.MORNING, TopicHours.DAY, TopicHours.NIGHT)
         val choices = presets.map { context.label(it.label, 20, true) }
         val start = context.label("", 31, true)
         val end = context.label("", 31, true)
         val detail = context.label("", 19).apply { setTextColor(0xFFC2CEE5.toInt()) }
         fun refresh() {
-            choices.forEachIndexed { i, view -> view.selectedStyle(value == presets[i]) }
+            choices.forEachIndexed { i, view -> view.selectSetting(value == presets[i]) }
             start.text = value.start.toString()
             end.text = value.end.toString()
             detail.text = when {
@@ -246,7 +243,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         listOf(start, end).forEachIndexed { i, view ->
             val x = 171 + i * 350
             sheet.place(context.label(if (i == 0) "開始" else "終了", 19), x, 192, 268, 36)
-            view.selectedStyle(false)
+            view.styleButton(SettingsButton.ACTION)
             view.setOnClickListener {
                 val time = if (i == 0) value.start else value.end
                 dialog = TimePickerDialog(context, { _, h, m ->
