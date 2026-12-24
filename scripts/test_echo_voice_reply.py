@@ -50,6 +50,9 @@ if args[0] == 'say':
         sys.exit(1)
     # One silent PCM frame. Exercise the container checks without a synthesizer.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
+    if text.startswith('slow') and '--speed' not in args:
+        samples = bytes(2 * 48000 * 61)
+        data = data[:4] + (36 + len(samples)).to_bytes(4, 'little') + data[8:40] + len(samples).to_bytes(4, 'little') + samples
     target.write_bytes(data[:-1] if text == 'truncated' else data)
 if args[0] == 'voice':
     assert Path(args[1]).is_file()
@@ -125,6 +128,13 @@ if args[0] == 'voice':
         links, stderr = self.reply_parts("あ" * 170 + "。" + "fail" + "い" * 100)
         self.assertEqual(1, len(links))
         self.assertIn("Voice covers 1 of 2 parts", stderr)
+
+    def test_overlong_part_and_the_rest_are_spoken_faster(self):
+        links, stderr = self.reply_parts("あ" * 170 + "。slow" + "い" * 160 + "。" + "う" * 100)
+        self.assertEqual(3, len(links))
+        self.assertNotIn("Voice", stderr)
+        paces = [c[8:] for c in self.calls()[2:] if c[0] == "say"]
+        self.assertEqual([[], [], ["--speed", "1.2"], ["--speed", "1.2"]], paces)
 
     def test_expired_deadline_starts_no_further_work(self):
         with patch.object(voice.time, "monotonic", return_value=100.0):

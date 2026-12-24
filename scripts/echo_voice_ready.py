@@ -100,6 +100,7 @@ MAX_PARTS = 8
 PART_LENGTH = 540
 PART_LENGTH_MAX = 585
 SYNTHESIS_SECONDS = 90
+FASTER = ("--speed", "1.2")  # More can drop the end of a sentence.
 SENTENCE_END = re.compile(r"(?:[。！？!?]+|\.(?=\s))[」』）)]*|\n+")
 COMMA = re.compile(r"、|，(?!\d)|,(?=\s)")
 SPACE = re.compile(r"\s+")
@@ -223,8 +224,22 @@ def seconds_left(deadline):
     return left
 
 
-def synthesize(config, voice, text, pending, wav, deadline):
-    run_cli(config, "say", config["model"], "--voice", voice, "--text", text, "-o", str(pending),
+def synthesize(config, voice, pace, text, pending, wav, deadline):
+    try:
+        say(config, voice, pace, text, pending, deadline)
+    except (ValueError, subprocess.CalledProcessError):
+        if pace:
+            raise
+        # The length is an estimate, and a slow voice can pass one minute.
+        # Speak this part again and the rest a little faster.
+        pace += FASTER
+        say(config, voice, pace, text, pending, deadline)
+    # The final basename never refers to a partial WAV.
+    os.link(pending, wav)
+
+
+def say(config, voice, pace, text, pending, deadline):
+    run_cli(config, "say", config["model"], "--voice", voice, "--text", text, "-o", str(pending), *pace,
             timeout=seconds_left(deadline))
     check_wav(pending.parent, pending.name)
     with wave.open(str(pending), "rb") as audio:
@@ -234,8 +249,6 @@ def synthesize(config, voice, text, pending, wav, deadline):
         expected = frames * audio.getnchannels() * audio.getsampwidth()
         if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
             raise ValueError("Empty, truncated or overlong WAV")
-    # The final basename never refers to a partial WAV.
-    os.link(pending, wav)
 
 
 def render(directory, config, tag, text):
@@ -258,11 +271,11 @@ def render(directory, config, tag, text):
 
     deadline = time.monotonic() + SYNTHESIS_SECONDS
     parts = split_reply(text)
-    voice = config["voice"]
+    voice, pace = config["voice"], []
     links = [wav.name]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp) / wav.name
-        synthesize(config, voice, parts[0], pending, wav, deadline)
+        synthesize(config, voice, pace, parts[0], pending, wav, deadline)
         try:
             publish_timed(directory, **turn, file=wav.name)
         except (ValueError, OSError):
@@ -275,7 +288,7 @@ def render(directory, config, tag, text):
                         timeout=seconds_left(deadline))
             for number, part in enumerate(parts[1:MAX_PARTS], 2):
                 name = f"{stem}_{number}.wav"
-                synthesize(config, voice, part, Path(tmp) / name, directory / name, deadline)
+                synthesize(config, voice, pace, part, Path(tmp) / name, directory / name, deadline)
                 links.append(name)
         except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
             # The first part may already be playing. Keep every finished part.
