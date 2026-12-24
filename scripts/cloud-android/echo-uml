@@ -4,16 +4,14 @@
 set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
-W=${ECHO_UML_HOME:-$HOME/.local/share/echo-uml}
+if [[ ${1:-} == irodori ]]; then
+  shift
+  exec "$HERE/irodori-cpu" "$@"
+fi
 # root で動かせるのは開発用コンテナの中だけ（ソースが root 所有のクラウド向け）
 [[ $EUID != 0 || -n ${ECHO_UML_PREBUILT:-} ]] ||
   { echo "一般ユーザーで実行してください" >&2; exit 1; }
-[[ $W = /* && $W != *[[:space:]]* && $W != *,* ]] ||
-  { echo "ECHO_UML_HOME には、空白やカンマのない絶対パスを指定してください" >&2; exit 1; }
-if [[ -d $W && ! -f $W/.echo-uml && -n $(ls -A "$W") ]]; then
-  echo "作業専用の空ディレクトリを指定してください: $W" >&2
-  exit 1
-fi
+. "$HERE/workspace.sh"
 P=${ECHO_UML_PREBUILT:-}
 L=$W/local/usr
 J=${P:+/usr}
@@ -22,7 +20,6 @@ export GRADLE_USER_HOME=$HOME/.gradle ANDROID_USER_HOME=$HOME/.android
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$L/bin:$L/sbin:$PATH
 export LD_LIBRARY_PATH=$L/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 mkdir -p "$HOME" "$W/tmp"
-touch "$W/.echo-uml"
 export TMPDIR=$W/tmp
 
 packages() (
@@ -130,9 +127,12 @@ select_device() {
 }
 
 setup() {
-  [[ $# == 0 ]] || { echo "使い方: echo-uml setup [redroid|lineage]" >&2; exit 2; }
+  [[ $# == 0 || ( $# == 1 && $1 == --irodori ) ]] || { echo "使い方: echo-uml setup [redroid|lineage] [--irodori]" >&2; exit 2; }
   tools
   image
+  if [[ ${1:-} == --irodori ]]; then
+    ECHO_UML_HOME="$W" "$HERE/irodori-cpu" setup
+  fi
 }
 
 tools() {
@@ -405,5 +405,5 @@ case ${1:-} in
   weather)
     [[ -S $W/proxy.sock ]] || { echo "echo-uml run --proxy で起動してください" >&2; exit 1; }
     weather "${2:-}" ;;
-  *) echo "使い方: echo-uml {setup [端末]|run [端末] [--proxy]|smoke [端末]|gradle ...|adb ...|demo [アカウント数]|weather sample|live|error|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
+  *) echo "使い方: echo-uml {setup [端末] [--irodori]|run [端末] [--proxy]|smoke [端末]|irodori [setup|引数...]|gradle ...|adb ...|demo [アカウント数]|weather sample|live|error|stop}（端末: redroid または lineage）" >&2; exit 2 ;;
 esac
