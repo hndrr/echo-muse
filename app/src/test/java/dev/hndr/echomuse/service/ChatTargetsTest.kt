@@ -23,8 +23,9 @@ class ChatTargetsTest {
             assertEquals(id, UUID.fromString(id).toString())
             ids.add(id)
         }
-        val living = empty.create(" リビング ", true, "vm", send)
-        val food = living.create("料理", false, "vm", send)
+        val persist: (ChatTargets) -> Unit = { it.save(dir, "owner") }
+        val living = empty.create(" リビング ", true, "vm", persist, send)
+        val food = living.create("料理", false, "vm", persist, send)
         assertEquals(2, ids.distinct().size)
         assertEquals("リビング", food.selected)
         assertEquals(ids[0], food.threadId)
@@ -41,12 +42,12 @@ class ChatTargetsTest {
     }
 
     @Test fun refuseInvalidDuplicateOrForeignNamesBeforeSending() = runBlocking {
-        val existing = ChatTargets().create("料理", true, "vm") { _, _ -> }
+        val existing = ChatTargets().create("料理", true, "vm", {}) { _, _ -> }
         for (name in listOf(" ", "メイン", "MAIN", "メインチャット", " 料理 ", "a\nb", "あ".repeat(33))) {
-            val error = runCatching { existing.create(name, true, "vm") { _, _ -> fail() } }.exceptionOrNull()
+            val error = runCatching { existing.create(name, true, "vm", { fail() }) { _, _ -> fail() } }.exceptionOrNull()
             assertTrue(error is CommandFailure)
         }
-        val changed = runCatching { existing.create("別", true, "other") { _, _ -> fail() } }.exceptionOrNull()
+        val changed = runCatching { existing.create("別", true, "other", { fail() }) { _, _ -> fail() } }.exceptionOrNull()
         assertTrue(changed is CommandFailure)
         assertThrows(CommandFailure::class.java) { existing.select("未登録") }
         assertEquals("料理", existing.selected)
@@ -55,8 +56,13 @@ class ChatTargetsTest {
     @Test fun failedPostIsNotRetriedOrSelected() = runBlocking {
         var sends = 0
         val before = ChatTargets()
+        val dir = temp.newFolder()
         val failure = runCatching {
-            before.create("料理", true, "vm") { _, _ ->
+            before.create("料理", true, "vm", { it.save(dir, "owner") }) { _, id ->
+                val reserved = requireNotNull(ChatTargets.load(dir, "owner"))
+                assertEquals(id, reserved.pending["料理"])
+                assertEquals("vm", reserved.vmId)
+                assertThrows(CommandFailure::class.java) { reserved.select("料理") }
                 sends++
                 throw IOException()
             }
@@ -64,6 +70,20 @@ class ChatTargetsTest {
         assertTrue(failure is IOException)
         assertEquals(1, sends)
         assertEquals(ChatTargets(), before)
+        val restored = requireNotNull(ChatTargets.load(dir, "owner"))
+        assertEquals(ChatTargets.MAIN, restored.selected)
+        assertEquals(ChatTargets(), ChatTargets.load(dir, "other"))
+        for (vm in listOf("vm", "elsewhere")) {
+            val retry = runCatching { restored.create("料理", true, vm, { fail() }) { _, _ -> fail() } }
+            assertTrue(retry.exceptionOrNull() is CommandFailure)
+        }
+    }
+
+    @Test fun failedReservationPreventsTheFirstMessage() = runBlocking {
+        val error = runCatching {
+            ChatTargets().create("料理", true, "vm", { throw IOException() }) { _, _ -> fail() }
+        }.exceptionOrNull()
+        assertTrue(error is IOException)
     }
 
     @Test fun corruptedSelectionIsNotMain() {

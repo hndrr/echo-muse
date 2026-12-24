@@ -14,6 +14,8 @@ data class ChatTargets(
     val selected: String = MAIN,
     val threads: Map<String, String> = emptyMap(),
     val vmId: String = "",
+    // Saved before posting. Unconfirmed IDs are never selectable or used for calls.
+    internal val pending: Map<String, String> = emptyMap(),
 ) {
     val threadId: String? get() = if (selected == MAIN) null else threads.getValue(selected)
 
@@ -29,21 +31,33 @@ data class ChatTargets(
         name: String,
         switch: Boolean,
         vm: String,
+        persist: (ChatTargets) -> Unit,
         send: suspend (String, String) -> Unit,
     ): ChatTargets {
         val key = name.trim()
         if (!validName(key)) throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
         if (key in threads) throw CommandFailure("duplicate_chat", "同じ名前の会話先がすでにあります")
-        if (threads.isNotEmpty() && vm != vmId) throw CommandFailure("vm_changed", "接続先の Muse が変わりました")
+        if ((threads.isNotEmpty() || pending.isNotEmpty()) && vm != vmId) {
+            throw CommandFailure("vm_changed", "接続先の Muse が変わりました")
+        }
+        if (key in pending) throw CommandFailure("create_unconfirmed", "作成を確認中です。再接続後に一覧をご確認ください")
         val id = UUID.randomUUID().toString()
+        val reserved = copy(vmId = vm, pending = pending + (key to id))
+        persist(reserved)
         // Never forward dictated labels or previous conversations as a prompt.
         send(FIRST_MESSAGE, id)
-        return ChatTargets(if (switch) key else selected, threads + (key to id), vm)
+        val created = reserved.confirm(key)
+        return if (switch) created.select(key) else created
     }
+
+    internal fun confirm(key: String) = copy(
+        threads = threads + (key to pending.getValue(key)),
+        pending = pending - key,
+    )
 
     internal fun save(dir: File, owner: String) {
         val data = JSONObject().put("owner", owner).put("selected", selected)
-            .put("vm", vmId).put("threads", JSONObject(threads))
+            .put("vm", vmId).put("threads", JSONObject(threads)).put("pending", JSONObject(pending))
         val temp = File.createTempFile("chats-", ".tmp", dir)
         try {
             temp.outputStream().use {
@@ -76,14 +90,16 @@ data class ChatTargets(
                 val savedOwner = data.get("owner") as String
                 require(savedOwner.isNotBlank())
                 if (savedOwner != owner) return ChatTargets()
-                val saved = data.getJSONObject("threads")
-                val threads = saved.keys().asSequence().associateWith { name ->
+                fun readIds(saved: JSONObject) = saved.keys().asSequence().associateWith { name ->
                     require(validName(name))
                     (saved.get(name) as String).also { require(UUID.fromString(it).toString() == it) }
                 }
+                val threads = readIds(data.getJSONObject("threads"))
+                val pending = if (data.has("pending")) readIds(data.getJSONObject("pending")) else emptyMap()
+                require(pending.keys.none { it in threads })
                 val vm = data.get("vm") as String
-                require(threads.isEmpty() || vm.isNotBlank())
-                ChatTargets(threads = threads, vmId = vm).select(data.get("selected") as String)
+                require((threads.isEmpty() && pending.isEmpty()) || vm.isNotBlank())
+                ChatTargets(threads = threads, vmId = vm, pending = pending).select(data.get("selected") as String)
             } catch (_: Exception) {
                 null
             }

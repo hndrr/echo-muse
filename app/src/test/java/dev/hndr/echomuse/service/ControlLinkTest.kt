@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.service
 
+import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.protocol.LinkOutcome
 import jp.nuits.muse.protocol.LinkSession
@@ -92,6 +93,110 @@ class ControlLinkTest {
     private fun body(id: String) = JSONObject().put("call_id", id).toString()
     private fun sent(id: String) = "/voice/end-call ${body(id)}"
     private fun waiting() = runtime.pendingEndCallCountForTest()
+
+    private fun reloadChats() {
+        runtime.attachStoreForTest(store, files.root, EchoMuseUiState())
+        runtime.refreshStateFromDisk()
+    }
+
+    @Test fun confirmedCreationSelectsTheNewChatAndClearsTheReservation() = runBlocking {
+        reloadChats()
+        val link = open()
+        register(link)
+        muse.answer = { body ->
+            val id = JSONObject(body).getString("session_id")
+            200 to """{"message_id":"mine","session_id":"$id","is_thread":true}"""
+        }
+        val created = runtime.changeChat(owner, "料理", ChatAction.CREATE_AND_SELECT)
+        assertEquals("料理", created.selected)
+        assertEquals(JSONObject(muse.requests.single().substringAfter(' ')).getString("session_id"), created.threadId)
+        assertTrue(created.pending.isEmpty())
+        assertEquals(created, ChatTargets.load(files.root, owner))
+        close(link)
+    }
+
+    @Test fun successfulPostSurvivesFailedFinalSaveAndRestartWithoutSwitchingOrResending() = runBlocking {
+        ChatTargets("元の会話", mapOf("元の会話" to side), FakeMuse.VM).save(files.root, owner)
+        reloadChats()
+        val link = open()
+        register(link)
+        val file = files.root.resolve("call-chats.json")
+        val reserved = files.root.resolve("saved.json")
+        muse.answer = { body ->
+            // Prevent atomic replacement just for the final save, after the VM got the post.
+            file.renameTo(reserved)
+            file.mkdir()
+            val id = JSONObject(body).getString("session_id")
+            200 to """{"message_id":"mine","session_id":"$id","is_thread":true}"""
+        }
+        val error = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE_AND_SELECT) }.exceptionOrNull()
+        assertEquals("storage_error", (error as? CommandFailure)?.code)
+        assertTrue(file.delete())
+        assertTrue(reserved.renameTo(file))
+        val sent = JSONObject(muse.requests.single().substringAfter(' '))
+        val id = sent.getString("session_id")
+        assertEquals(ChatTargets.FIRST_MESSAGE, sent.getString("message"))
+        assertEquals(id, state.chats!!.pending["料理"])
+        close(link)
+
+        reloadChats()
+        assertEquals(id, state.chats!!.pending["料理"])
+        muse.answer = { 200 to "\n" }
+        val next = open()
+        register(next)
+        waitUntil { state.chats?.threads?.get("料理") == id }
+        assertEquals("元の会話", state.chats!!.selected)
+        assertEquals(side, state.chats!!.threadId)
+        assertTrue(state.chats!!.pending.isEmpty())
+        assertEquals(state.chats, ChatTargets.load(files.root, owner))
+        assertEquals(listOf("/chat/stream", "/chat/subscribe"), muse.requests.map { it.substringBefore(' ') })
+        assertEquals(id, JSONObject(muse.requests.last().substringAfter(' ')).getString("session_id"))
+        close(next)
+    }
+
+    @Test fun cancelledPostRecoversOnlyAfterTheSameThreadIsConfirmed() = runBlocking {
+        reloadChats()
+        val first = open()
+        register(first)
+        muse.answer = { null }
+        val creating = async { runtime.changeChat(owner, "料理", ChatAction.CREATE_AND_SELECT) }
+        waitUntil { muse.requests.isNotEmpty() }
+        creating.cancelAndJoin()
+        val id = JSONObject(muse.requests.single().substringAfter(' ')).getString("session_id")
+        assertEquals(id, ChatTargets.load(files.root, owner)!!.pending["料理"])
+        close(first)
+
+        muse.answer = { 404 to "" }
+        val missing = open()
+        register(missing)
+        waitUntil { muse.requests.size == 2 }
+        close(missing)
+        assertTrue(state.chats!!.threads.isEmpty())
+        assertNull(state.chats!!.threadId)
+        muse.answer = { 200 to "\n" }
+        val found = open()
+        register(found)
+        waitUntil { state.chats?.threads?.get("料理") == id }
+        assertNull(state.chats!!.threadId)
+        assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        close(found)
+    }
+
+    @Test fun pendingChatsFromOtherPairingsOrVmsAreNotProbedOrSelected() = runBlocking {
+        val previous = ChatTargets(vmId = "other-vm", pending = mapOf("料理" to side))
+        previous.save(files.root, owner)
+        reloadChats()
+        val first = open()
+        register(first)
+        assertEquals(previous, state.chats)
+        close(first)
+        val newOwner = pair("B")
+        val next = open(newOwner)
+        register(next)
+        assertEquals(ChatTargets(), state.chats)
+        assertTrue(muse.requests.isEmpty())
+        close(next)
+    }
 
     @Test fun webChatRequiresTheCurrentPairingAndDoesNotReplaceTheWakeWordSetting() = runBlocking {
         runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
@@ -591,6 +696,34 @@ class ControlLinkTest {
         close(link)
     }
 
+    @Test fun wakeWarningSurvivesReconnectAndExhaustedRetriesUntilExplicitlyEnabled() = runBlocking {
+        endCall("unconfirmed")
+        val warning = state.errorMessage
+        assertTrue(warning.isNotBlank())
+        runtime.reconnectNow()
+        assertEquals(warning, state.errorMessage)
+        muse.answer = { 503 to "" }
+        val link = open()
+        register(link)
+        waitUntil { muse.requests.isNotEmpty() }
+        repeat(2) { runtime.flushPendingEndCalls(owner) }
+        assertEquals(0, waiting())
+        assertEquals(3, muse.requests.size)
+        assertEquals(warning, state.errorMessage)
+        close(link)
+        val another = open()
+        register(another)
+        assertFalse(state.wakeListeningActive)
+        assertEquals(ErrorSeverity.NETWORK_WARNING, state.errorSeverity)
+        assertEquals(warning, state.errorMessage)
+        runtime.setWakeWordEnabled(false)
+        assertEquals(warning, state.errorMessage)
+        runtime.setWakeWordEnabled(true)
+        assertEquals("", state.errorMessage)
+        assertEquals(ErrorSeverity.NONE, state.errorSeverity)
+        close(another)
+    }
+
     @Test fun endCallQueuedWhileOfflineIsSentOnceAfterReconnecting() = runBlocking {
         endCall("call-1")
         runtime.flushPendingEndCalls(owner)
@@ -601,6 +734,21 @@ class ControlLinkTest {
         waitUntil { waiting() == 0 }
         runtime.flushPendingEndCalls(owner)
         assertEquals(listOf(sent("call-1")), muse.requests)
+        assertEquals("", state.errorMessage)
+        assertEquals(ErrorSeverity.NONE, state.errorSeverity)
+        close(link)
+    }
+
+    @Test fun earlierAcknowledgementDoesNotClearTheLaterPause() = runBlocking {
+        val link = open()
+        register(link)
+        endCall("earlier")
+        endCall("later")
+        val warning = state.errorMessage
+        muse.answer = { if (it == body("earlier")) 200 to FakeMuse.ENDED else 404 to "" }
+        runtime.flushPendingEndCalls(owner)
+        assertEquals(0, waiting())
+        assertEquals(warning, state.errorMessage)
         close(link)
     }
 
@@ -667,6 +815,7 @@ class ControlLinkTest {
         assertNotEquals(ownerA, ownerB)
         assertFalse(state.linkConnected)
         assertEquals("", state.pinnedNotice)
+        assertEquals("", state.errorMessage)
         assertEquals(0, waiting())
         endCall("late-A", ownerA)
         assertEquals("a late call from the previous owner is not queued", 0, waiting())

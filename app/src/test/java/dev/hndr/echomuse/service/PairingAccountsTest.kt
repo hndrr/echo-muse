@@ -87,6 +87,54 @@ class PairingAccountsTest {
         resolve(file).apply { writeText("image") }
     }
 
+    @Test fun upgradeKeepsLegacyPortraitAndClipsOfflineUntilTheSdkReplacesThem() {
+        val account = PairingAccounts(files.root).selected
+        val owner = pair(account, "A").pairingId
+        val dir = account.directory.resolve("avatar").apply { mkdirs() }
+        val manifest = dir.resolve("manifest.json")
+        val legacy = """{"owner_key":"$owner","revision":"old","has_still":true,"has_idle":true,
+            "has_waking":true,"has_working":true,"still_version":3,"idle_version":4}"""
+        manifest.writeText(legacy)
+        for (file in listOf("still.bin", "idle.mp4", "waking.mp4", "working.mp4")) dir.resolve(file).writeText("media")
+        val old = account.avatar()
+        assertEquals(owner, old.ownerKey)
+        assertEquals(dir.resolve("still.bin"), old.stillFile)
+        assertEquals(dir.resolve("idle.mp4"), old.idleClip)
+        assertEquals(dir.resolve("waking.mp4"), old.wakingClip)
+        assertEquals(dir.resolve("working.mp4"), old.workingClip)
+        assertEquals(3L, old.stillVersion)
+        assertEquals(4L, old.idleVersion)
+
+        val runtime = EchoMuseRuntime
+        runtime.attachStoreForTest(account.store, account.directory, EchoMuseUiState())
+        try {
+            runtime.refreshStateFromDisk()
+            assertEquals(old, runtime.state.value.avatarAssets)
+            assertEquals(legacy, manifest.readText())
+        } finally {
+            runtime.attachStoreForTest(null, initialState = EchoMuseUiState())
+        }
+        val replacement = saveAvatar(account, owner)
+        assertEquals(replacement, account.avatar().stillFile)
+        assertNull(account.avatar().idleClip)
+    }
+
+    @Test fun legacyAvatarRejectsForeignMissingOrUnlistedMedia() {
+        val account = PairingAccounts(files.root).selected
+        val owner = pair(account, "A").pairingId
+        val dir = account.directory.resolve("avatar").apply { mkdirs() }
+        val manifest = dir.resolve("manifest.json")
+        dir.resolve("still.bin").writeText("old")
+        manifest.writeText("""{"owner_key":"other","has_still":true}""")
+        assertFalse(account.avatar().hasAnyMedia)
+        manifest.writeText("""{"owner_key":"$owner","has_idle":true}""")
+        assertFalse(account.avatar().hasAnyMedia)
+        manifest.writeText("""{"owner_key":"$owner","has_still":true,"still":{}}""")
+        assertFalse(account.avatar().hasAnyMedia)
+        manifest.writeText("""{"owner_key":"$owner","has_still":true}""")
+        assertEquals(dir.resolve("still.bin"), account.avatar().stillFile)
+    }
+
     @Test fun eachAccountReadsOnlyItsOwnAvatar() {
         val accounts = PairingAccounts(files.root)
         val a = accounts.selected

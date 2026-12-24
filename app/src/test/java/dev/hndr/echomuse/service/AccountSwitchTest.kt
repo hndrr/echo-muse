@@ -113,10 +113,10 @@ class AccountSwitchTest {
     }
 
     @Test fun eachAccountKeepsItsOwnCallDestination() = runBlocking {
-        val first = ChatTargets().create("料理", true, FakeMuse.VM) { _, _ -> }
-        val second = ChatTargets().create("料理", false, FakeMuse.VM) { _, _ -> }
         val ownerA = a.store.loadPairing()!!.pairingId
         val ownerB = b.store.loadPairing()!!.pairingId
+        val first = ChatTargets().create("料理", true, FakeMuse.VM, { it.save(a.directory, ownerA) }) { _, _ -> }
+        val second = ChatTargets().create("料理", false, FakeMuse.VM, { it.save(b.directory, ownerB) }) { _, _ -> }
         first.save(a.directory, ownerA)
         second.save(b.directory, ownerB)
         attach(online = true, AccountReach.READY)

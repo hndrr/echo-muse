@@ -90,6 +90,7 @@ import jp.nuits.muse.protocol.ServerHosts
 import jp.nuits.muse.protocol.VoiceCallEvent
 import jp.nuits.muse.protocol.VoicePcmSource
 import jp.nuits.muse.protocol.isEndCallAcknowledged
+import jp.nuits.muse.protocol.openSideChat
 import jp.nuits.muse.protocol.sendChat
 import jp.nuits.muse.rtc.RealtimeVideoCall
 import jp.nuits.muse.rtc.VideoCallEvent
@@ -751,7 +752,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         storeDir = account.directory
         store = account.store
         evictStaleOwnerResources(owner)
-        _state.update { it.copy(setupOverrideStep = null, pairingStatusText = "",
+        updateStatus { it.copy(setupOverrideStep = null, pairingStatusText = "",
             errorSeverity = ErrorSeverity.NONE, errorMessage = "", linkConnected = false) }
         refreshStateFromDisk()
         // The link was just checked, so there is nothing to report unless connecting fails.
@@ -864,7 +865,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             st.loadPairing()
         }
         val ownerKey = pairing?.pairingId ?: ""
-        val effectiveCachedAvatar = if (cachedAvatar.ownerKey == ownerKey) cachedAvatar else AvatarAssets()
+        val effectiveCachedAvatar = when {
+            reconciledOwner != ownerKey || cachedAvatar.ownerKey != ownerKey -> AvatarAssets()
+            baseDir != null -> cachedAvatar.withLegacyMedia(baseDir, ownerKey)
+            else -> cachedAvatar
+        }
         val hasMic = appContext?.let {
             it.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -876,9 +881,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         onDuringDiskLoadForTest?.invoke()
 
-        _state.update { prev ->
+        updateStatus { prev ->
             if (st !== store || (st.loadPairing()?.pairingId ?: "") != ownerKey) {
-                return@update prev
+                return@updateStatus prev
             }
             val sameOwner = ownerKey.isNotEmpty() && prev.pairedOwnerKey == ownerKey
             val hasLiveSession = ownerKey.isNotEmpty() && hasLiveControlSession(ownerKey)
@@ -946,7 +951,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return try {
             st.saveSdkToken(rawToken)
             refreshStateFromDisk()
-            _state.update {
+            updateStatus {
                 it.copy(
                     setupOverrideStep = if (!it.isPaired || it.addingAccount) 2 else it.setupOverrideStep,
                     errorSeverity = ErrorSeverity.NONE,
@@ -976,7 +981,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
             ?.putBoolean("enabled", enabled)?.apply()
         if (enabled) wakePausedForEnd.set(null)
-        _state.update { it.copy(wakeWordEnabled = enabled).clearEndWarning() }
+        updateStatus { it.copy(wakeWordEnabled = enabled) }
         detectorResetRequested.set(true)
     }
 
@@ -1185,7 +1190,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         refreshStateFromDiskInternal(onDuringDiskLoadForTest)
         if (!st.matchesPairing(ownerKey)) return
-        _state.update { prev ->
+        updateStatus { prev ->
             if (!prev.isPaired || prev.pairedOwnerKey != ownerKey || !st.matchesPairing(ownerKey)) {
                 prev
             } else {
@@ -1253,7 +1258,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun reconnectNow() {
-        _state.update { it.copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "") }
+        updateStatus { it.copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "") }
         restartLinkLoop()
     }
 
@@ -1421,7 +1426,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return false
         }
         if (!_state.value.hasMicPermission) {
-            _state.update {
+            updateStatus {
                 it.copy(
                     errorSeverity = ErrorSeverity.NETWORK_WARNING,
                     errorMessage = "マイク権限が許可されていません",
@@ -1435,7 +1440,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (state.pairedOwnerKey != pairing.pairingId) return false
         val chats = state.chats
         if (threadId == null && chats == null) {
-            _state.update { it.copy(errorMessage = "会話先を読み込めないため発信できません") }
+            updateStatus { it.copy(errorMessage = "会話先を読み込めないため発信できません") }
             return false
         }
         val destination = threadId ?: chats?.threadId
@@ -1466,7 +1471,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         wakeDisplayAndBringToFront()
         EarconPlayer.playWakeChime()
 
-        _state.update { s ->
+        updateStatus { s ->
             if (isCallGenActive(callGen)) {
                 s.copy(
                     callPhase = CallPhase.CONNECTING,
@@ -1528,7 +1533,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             val (updated, _) = rotateDeviceTokenWithStatus(pairing)
                             if (!isCallGenActive(callGen) || !st.matchesPairing(ownerKey)) return null
                             if (!updated) {
-                                _state.update { s ->
+                                updateStatus { s ->
                                     if (isCallGenActive(callGen)) s.copy(
                                         errorSeverity = ErrorSeverity.NETWORK_WARNING,
                                         errorMessage = "トークンを更新できませんでした。しばらくして再試行してください。",
@@ -1543,7 +1548,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         }
                         if (!isCallGenActive(callGen)) return null
                         if (vms.isEmpty()) {
-                            _state.update { s ->
+                            updateStatus { s ->
                                 if (isCallGenActive(callGen)) {
                                     s.copy(
                                         errorSeverity = ErrorSeverity.NETWORK_WARNING,
@@ -1558,7 +1563,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         targetVmId = MuseApi.vmSessionId(targetVm)
                         targetToken = targetVm.vmAuthToken
                         if (targetVmId.isEmpty()) {
-                            _state.update { s ->
+                            updateStatus { s ->
                                 if (isCallGenActive(callGen)) {
                                     s.copy(
                                         errorSeverity = ErrorSeverity.NETWORK_WARNING,
@@ -1627,7 +1632,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             }
                         }
                     }
-                    _state.update { s ->
+                    updateStatus { s ->
                         if (isCallGenActive(callGen)) {
                             s.copy(
                                 errorSeverity = ErrorSeverity.NETWORK_WARNING,
@@ -1871,15 +1876,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 CallDiagnostics.record("call", "timeout")
-                if (isCallGenActive(callGen)) _state.update {
-                    if (it.errorMessage == END_PENDING) it else it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = "通話処理がタイムアウトしました")
+                if (isCallGenActive(callGen)) updateStatus {
+                    it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = "通話処理がタイムアウトしました")
                 }
             } catch (_: CancellationException) {
             } catch (e: Exception) {
                 CallDiagnostics.record("call", "failed")
                 if (isCallGenActive(callGen)) {
-                    _state.update {
-                        if (it.errorMessage == END_PENDING) it else it.copy(
+                    updateStatus {
+                        it.copy(
                             errorSeverity = ErrorSeverity.NETWORK_WARNING,
                             errorMessage = "通話エラー: ${e.message ?: "切断されました"}",
                         )
@@ -2035,14 +2040,29 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private fun EchoMuseUiState.clearEndWarning() =
-        if (errorMessage == END_PENDING) copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "") else this
+    // The wake pause outlives the retry queue. Re-evaluate it inside the state update so
+    // a late reconnect, failed retry or ACK for an older call cannot hide the warning.
+    private inline fun updateStatus(change: (EchoMuseUiState) -> EchoMuseUiState) {
+        _state.update { previous ->
+            val next = change(previous)
+            when {
+                next.errorSeverity == ErrorSeverity.AUTH_REQUIRED -> next
+                wakePausedForEnd.get()?.ownerKey == next.pairedOwnerKey -> next.copy(
+                    wakeListeningActive = false, errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                    errorMessage = END_PENDING,
+                )
+                next.errorMessage == END_PENDING -> next.copy(errorSeverity = ErrorSeverity.NONE, errorMessage = "")
+                else -> next
+            }
+        }
+    }
 
     private fun clearPendingEndCalls() {
         synchronized(pendingEndCallsLock) {
             pendingEndCalls.clear()
             wakePausedForEnd.set(null)
         }
+        updateStatus { it }
     }
 
     internal fun enqueuePendingEndCall(
@@ -2083,12 +2103,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         if (!queued) return
         Log.w(TAG, "Waiting for end-call acknowledgement")
-        _state.update { s ->
-            if (s.pairedOwnerKey != ownerKey) s else s.copy(
-                wakeListeningActive = false, errorSeverity = ErrorSeverity.NETWORK_WARNING,
-                errorMessage = END_PENDING,
-            )
-        }
+        updateStatus { it }
         if (autoFlush) {
             scope.launch {
                 flushPendingEndCalls(ownerKey)
@@ -2129,7 +2144,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     done = true
                     if (wakePausedForEnd.compareAndSet(item, null)) {
                         detectorResetRequested.set(true)
-                        _state.update { if (it.pairedOwnerKey == ownerKey) it.clearEndWarning() else it }
+                        updateStatus { it }
                     }
                     Log.i(TAG, "End-call acknowledged")
                 } else if (status in 400..499) {
@@ -2210,7 +2225,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         if (s.pairedOwnerKey == ownerKey || s.pairedOwnerKey.isEmpty()) s.copy(avatarAssets = updated) else s
                     }
                 }
-            }
+            }.withLegacyMedia(baseDir, ownerKey)
             if (st.matchesPairing(ownerKey) && _state.value.avatarAssets != synced) {
                 _state.update { s ->
                     if (s.pairedOwnerKey == ownerKey || s.pairedOwnerKey.isEmpty()) s.copy(avatarAssets = synced) else s
@@ -2439,7 +2454,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             val (liveOwner, loaded) = AvatarSync.reconcileAndLoadCache(baseDir) {
                 st.loadPairing()?.pairingId ?: ""
             }
-            if (liveOwner == ownerKey) loaded else return
+            if (liveOwner == ownerKey) loaded.withLegacyMedia(baseDir, ownerKey) else return
         } else {
             AvatarAssets()
         }
@@ -2448,7 +2463,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (loadedAccounts != null && !resolvedMuseName.isNullOrBlank()) {
             accounts.selected.rememberName(resolvedMuseName)
         }
-        _state.update { prev ->
+        updateStatus { prev ->
             if (activeControlLink.get() !== link || !session.isReadyAndOpen || (st != null && !st.matchesPairing(ownerKey))) {
                 prev
             } else {
@@ -2474,6 +2489,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     errorMessage = "",
                 )
             }
+        }
+        if (_state.value.chats?.pending?.isNotEmpty() == true) {
+            scope.launch { recoverChats(ownerKey, session) }
         }
         val hasPendingEndCalls = synchronized(pendingEndCallsLock) {
             pendingEndCalls.any { it.ownerKey == ownerKey }
@@ -2507,7 +2525,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 activeLinkOwnerKey = ownerKey
                 if (!isNetworkOnline()) {
                     if (st.matchesPairing(ownerKey)) {
-                        _state.update {
+                        updateStatus {
                             it.copy(
                                 linkConnected = false,
                                 linkStatusText = "Wi-Fi未接続",
@@ -2527,7 +2545,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     val rotResult = rotateDeviceTokenWithStatus(pairing)
                     val waitMs = authGate.delayAfterRefreshMs(ownerKey, rotResult.first, rotResult.second)
                     if (isActive && waitMs > 0L && st.matchesPairing(ownerKey)) {
-                        _state.update {
+                        updateStatus {
                             it.copy(
                                 linkConnected = false,
                                 linkStatusText = "認証更新待機中",
@@ -2554,7 +2572,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     continue
                 }
 
-                _state.update { it.observeVm(ownerKey, vmId, chosen.suspended) }
+                updateStatus { it.observeVm(ownerKey, vmId, chosen.suspended) }
                 val stopDef = CompletableDeferred<Unit>()
                 linkStopDeferred = stopDef
                 val noiseHost = ServerHosts.noiseHost(pairing.noiseHost)
@@ -2684,7 +2702,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             hangupCall(hangupReason)
         }
         refreshStateFromDisk()
-        _state.update { s ->
+        updateStatus { s ->
             if (s.isPaired || st?.loadPairing() != null) s else s.copy(
                 pairedOwnerKey = "",
                 chats = ChatTargets(),
@@ -2749,6 +2767,49 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return state.chats ?: throw CommandFailure("invalid_chats", "会話先の設定を読み込めません")
     }
 
+    // Called under chatEdit. Bind the directory to the checked pairing, including after network I/O.
+    private fun saveChats(owner: String, session: LinkSession?, next: ChatTargets) {
+        val dir = synchronized(this) {
+            chatsFor(owner, session)
+            storeDir ?: throw CommandFailure("unpaired", "未登録です")
+        }
+        try {
+            next.save(dir, owner)
+        } catch (_: IOException) {
+            throw CommandFailure("storage_error", "端末に会話先を保存できませんでした")
+        }
+        _state.update { if (it.pairedOwnerKey == owner) it.copy(chats = next) else it }
+    }
+
+    // Only check existence via the SDK subscription. Never replay the first message or
+    // change the selection, even if creation originally requested a switch.
+    private suspend fun recoverChats(owner: String, session: LinkSession) {
+        try {
+            val snapshot = chatEdit.withLock { chatsFor(owner, session) }
+            if (snapshot.vmId != session.vmId) return
+            for ((name, id) in snapshot.pending) {
+                chatsFor(owner, session)
+                val exists = try {
+                    withTimeoutOrNull(5_000L) { session.openSideChat(id).exists }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // One unavailable thread must not block recovery of the others.
+                }
+                if (exists != true) continue
+                chatEdit.withLock {
+                    val live = chatsFor(owner, session)
+                    if (live.vmId == session.vmId && live.pending[name] == id) {
+                        saveChats(owner, session, live.confirm(name))
+                    }
+                }
+            }
+        } catch (_: CommandFailure) {
+            // The reservation is durable. Try again on the next registration.
+            Log.w(TAG, "Side chat recovery deferred")
+        }
+    }
+
     internal suspend fun changeChat(
         owner: String,
         name: String,
@@ -2757,34 +2818,28 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     ): ChatTargets = withContext(Dispatchers.IO) {
         if (!chatEdit.tryLock()) throw CommandFailure("busy", "会話先を変更中です")
         try {
-            // Capture the selection and its storage directory together, before a possible account switch.
-            val (current, dir) = synchronized(this@EchoMuseRuntime) {
-                chatsFor(owner, session) to (storeDir ?: throw CommandFailure("unpaired", "未登録です"))
-            }
+            val current = chatsFor(owner, session)
             val next = if (action == ChatAction.SELECT) {
                 current.select(name)
             } else {
                 if (session == null) throw CommandFailure("disconnected", "Muse に接続してからお試しください")
-                current.create(name, action == ChatAction.CREATE_AND_SELECT, session.vmId) { message, id ->
+                current.create(
+                    name, action == ChatAction.CREATE_AND_SELECT, session.vmId,
+                    persist = { saveChats(owner, session, it) },
+                ) { message, id ->
+                    currentCoroutineContext().ensureActive()
+                    chatsFor(owner, session)
                     try {
                         session.sendChat(message, sessionId = id)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        throw CommandFailure("create_unconfirmed", "作成を確認できません。自動で再送せず、Muse で確認してください")
+                        throw CommandFailure("create_unconfirmed", "作成を確認できません。再接続後に一覧をご確認ください")
                     }
                 }
             }
             currentCoroutineContext().ensureActive()
-            chatsFor(owner, session)
-            if (next != current) {
-                try {
-                    next.save(dir, owner)
-                } catch (_: IOException) {
-                    throw CommandFailure("storage_error", "端末に会話先を保存できませんでした")
-                }
-                _state.update { if (it.pairedOwnerKey == owner) it.copy(chats = next) else it }
-            }
+            if (next != current) saveChats(owner, session, next)
             next
         } finally {
             chatEdit.unlock()
@@ -3080,7 +3135,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                                 preRollBuffer.pushFrame(pcmBytes, nowElapsed)
                             } catch (_: WakeWordBacklogException) {
                                 hangupCall("input_overflow")
-                                _state.update { it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                updateStatus { it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING,
                                     errorMessage = "通話の接続を待つ間に録音の上限を超えました") }
                                 continue
                             }
@@ -3096,7 +3151,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             curState.webChat?.takeIf { nowElapsed >= it.muteUntilMs }?.offer(frameShorts)
                         }
                         val shouldDetect = !callActive && curState.webChat == null && closingCallJob?.isCompleted != false &&
-                            wakePausedForEnd.get() == null &&
+                            wakePausedForEnd.get()?.ownerKey != curState.pairedOwnerKey &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
@@ -3115,7 +3170,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             val score = if (woke) detector.takePeakScore() else 0f
                             _state.update { s ->
                                 s.copy(
-                                    wakeListeningActive = shouldDetect,
+                                    wakeListeningActive = shouldDetect && wakePausedForEnd.get()?.ownerKey != s.pairedOwnerKey,
                                     hardwareMicMuted = hwMuted,
                                     lastWakeScore = if (score > 0f) score else s.lastWakeScore,
                                 )
