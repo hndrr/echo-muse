@@ -2,6 +2,46 @@
 
 KVM のないクラウドコンテナ（Claude Code on the web など）で、Echo Muse をビルドして Android 11 上で動かすための一式です。アプリのコードやビルド設定は変更しないため、実機向けの手順はそのまま使えます。
 
+## 開発環境に irodori-cpu を用意する
+
+音声合成の開発には、Linux 側の [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) と日本語モデル `irodori-tts-v5-mf` を使います。Android 仮想端末の起動や Muse の登録は不要です。ここで準備したものは APK や Muse 本体の VM には入りません。
+
+### Codex Cloud と Linux
+
+リポジトリのルートで実行します。**Codex Cloud では、環境のセットアップスクリプトに次の1行を追加**すると、ネットワークが使える準備段階で本体とモデルがそろいます。Docker は不要です。
+
+```bash
+scripts/cloud-android/irodori-cpu setup
+```
+
+Android も一緒に用意する場合は `scripts/cloud-android/echo-uml setup --irodori` を使います。LineageOS は `setup lineage --irodori` です。通常の `setup` と `smoke` ではモデルを取得しません。
+
+### Docker と Dev Containers
+
+Dev Containers は初回作成時に自動で準備します。Docker Compose の場合や作成済みの環境では、次のコマンドで準備できます。
+
+```bash
+docker compose run --rm android irodori-cpu setup
+```
+
+起動済みなら `docker compose exec android echo-uml irodori setup` でも同じ結果になります。モデルは名前付きボリューム `echo-uml` に残るため、コンテナの作り直しで再取得する必要はありません。
+
+### 確認と更新
+
+以下は Linux での例です。Docker では `scripts/cloud-android/irodori-cpu` の部分を `docker compose run --rm android irodori-cpu` に置き換えます。
+
+```bash
+scripts/cloud-android/irodori-cpu --version
+scripts/cloud-android/irodori-cpu options irodori-tts-v5-mf --json
+scripts/cloud-android/irodori-cpu update --check  # 新しい版の有無だけ確認
+scripts/cloud-android/irodori-cpu update          # 署名を検証して更新し、モデルも確認
+```
+
+- 初回は Linux x86_64 / arm64 用の 0.2.1 を SHA-256 で照合し、モデル（Q8_0、約 1.65 GB）を取得します。以後はインストール済みの版を使い、更新は明示的に行います。準備や更新で音声は生成しません。
+- 保存先は `~/.local/share/echo-uml/irodori/` です。`ECHO_UML_HOME` があれば、その下の `irodori/` を使います。初回と開発時で、同じユーザーと保存先を使ってください。ユーザーの既存の irodori-cpu や声の設定には触れません。
+- Linux で音声合成だけを使う場合は glibc 2.34 以降、Bash、curl、CA 証明書、tar、gzip、sha256sum、flock が必要です。初回と更新時には GitHub Releases と Hugging Face のモデル配布先への通信が必要です。モデル取得が中断したら同じ `setup` を再実行できます。
+- 音声合成用のコマンドは `scripts/cloud-android/echo-uml irodori` からも実行できます。Linux arm64 に対応するのは音声合成部分だけです。Android 仮想端末は従来どおり x86_64 が必要です。
+
 ## Docker で使う
 
 開発、検証、PR のレビューに使えるコンテナです。x86_64 の環境で Docker と Docker Compose を使えれば動き、`--privileged`、KVM、TAP は不要です。Apple Silicon などの ARM 環境では動きません。
@@ -186,6 +226,7 @@ Linux カーネルを通常のプロセスとして動かす User-mode Linux の
 | `lineage.py` / `lineage-init.c` | [Waydroid](https://waydro.id/) が配布する LineageOS 18.1 と redroid 11 を組み合わせた端末イメージの作成 |
 | `echo-android` | root と TAP を使う仮想端末の起動・停止 |
 | `echo-uml` | 一般ユーザーと Docker 向けの準備・ビルド・起動・確認 |
+| `irodori-cpu` / `workspace.sh` | Linux 開発用の音声合成コマンドと、仮想端末と共通の保存先の確認 |
 | `claude-cloud` | Claude Code のクラウドで Docker 版を使うための準備と起動 |
 | `demo.sh` | `echo-android` と `echo-uml` で共通の、確認用データの投入 |
 | [`Dockerfile.dev`](../../Dockerfile.dev) / [`compose.yaml`](../../compose.yaml) | ビルド済みのカーネルと JDK を入れた開発環境 |
