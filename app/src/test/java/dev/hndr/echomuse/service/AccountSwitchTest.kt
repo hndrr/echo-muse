@@ -112,6 +112,24 @@ class AccountSwitchTest {
         assertEquals("A", state.museName)
     }
 
+    @Test fun eachAccountKeepsItsOwnCallDestination() = runBlocking {
+        val first = ChatTargets().create("料理", true, FakeMuse.VM) { _, _ -> }
+        val second = ChatTargets().create("料理", false, FakeMuse.VM) { _, _ -> }
+        val ownerA = a.store.loadPairing()!!.pairingId
+        val ownerB = b.store.loadPairing()!!.pairingId
+        first.save(a.directory, ownerA)
+        second.save(b.directory, ownerB)
+        attach(online = true, AccountReach.READY)
+        assertEquals(first, state.chats)
+        assertTrue(runtime.switchAccount(b))
+        assertEquals(second, state.chats)
+        runtime.changeChat(ownerB, "料理", ChatAction.SELECT)
+        assertEquals(second.threads["料理"], state.chats?.threadId)
+        assertNotEquals(first.threadId, state.chats?.threadId)
+        assertEquals(first, ChatTargets.load(a.directory, ownerA))
+        assertEquals(state.chats, ChatTargets.load(b.directory, ownerB))
+    }
+
     @Test fun readyAccountIsUsedAtOnce() {
         attach(online = true, AccountReach.READY)
         assertTrue(runtime.switchAccount(b))

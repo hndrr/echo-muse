@@ -80,8 +80,11 @@ class PairingAccountsTest {
 
     private fun saveAvatar(account: PairingAccount, owner: String) = account.directory.resolve("avatar").run {
         mkdirs()
-        resolve("manifest.json").writeText("""{"owner_key":"$owner","has_still":true}""")
-        resolve("still.bin").apply { writeText("image") }
+        val file = "still-00000000-0000-4000-8000-000000000001.bin"
+        resolve("manifest.json").writeText(
+            """{"owner_key":"$owner","revision":"1","still":{"file":"$file","version":1,"url":"https://example.invalid/still"}}""",
+        )
+        resolve(file).apply { writeText("image") }
     }
 
     @Test fun eachAccountReadsOnlyItsOwnAvatar() {

@@ -87,7 +87,7 @@ class ControlLinkTest {
     private suspend fun waitUntil(condition: () -> Boolean) = withTimeout(5_000) { while (!condition()) delay(5) }
 
     private fun endCall(id: String, owner: String = this.owner) =
-        runtime.enqueuePendingEndCall(owner, id, body(id).toByteArray(), autoFlush = false)
+        runtime.enqueuePendingEndCall(owner, FakeMuse.VM, id, body(id).toByteArray(), autoFlush = false)
 
     private fun body(id: String) = JSONObject().put("call_id", id).toString()
     private fun sent(id: String) = "/voice/end-call ${body(id)}"
