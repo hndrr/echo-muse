@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -33,6 +34,14 @@ val firebaseValues = runCatching {
     ).also { require(it.values.none(String::isBlank)) }
 }.getOrDefault(emptyMap())
 
+val webChatAssets = layout.buildDirectory.dir("generated/webChat")
+val prepareWebChat = tasks.register<Sync>("prepareWebChat") {
+    from(rootProject.file("web/dist/android")) {
+        include("chat/device.html", "chat/react-license.txt")
+    }
+    into(webChatAssets)
+}
+
 android {
     namespace = "dev.hndr.echomuse"
     compileSdk = 35
@@ -43,6 +52,9 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "EXTRA_TOPIC", "\"最近ハマった話\"")
+        buildConfigField("String", "NIGHT_TOPIC", "\"おやすみ前の話\"")
+        buildConfigField("String", "NIGHT_MESSAGE", "\"\"")
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
     }
 
@@ -62,6 +74,15 @@ android {
             isDebuggable = false
             signingConfig = null
             matchingFallbacks += "release"
+            // Local-only topic overrides are opt-in. Distribution builds use the public presets.
+            if (providers.gradleProperty("echoLocalTopics").orNull == "true") {
+                val topics = JsonSlurper().parse(rootProject.file(".echo-muse/opening-topics.json")) as Map<*, *>
+                for ((key, field) in mapOf("extra" to "EXTRA_TOPIC", "night" to "NIGHT_TOPIC", "nightMessage" to "NIGHT_MESSAGE")) {
+                    val value = topics[key] as? String ?: continue
+                    require(value.isNotBlank() && (key == "nightMessage" || value.length <= 32))
+                    buildConfigField("String", field, JsonOutput.toJson(value))
+                }
+            }
             firebaseValues.forEach { (key, value) -> resValue("string", key, value) }
         }
         release {
@@ -75,7 +96,11 @@ android {
     }
 
     sourceSets {
-        getByName("debug").kotlin.directories.add("src/standard/kotlin")
+        getByName("debug") {
+            kotlin.directories.add("src/standard/kotlin")
+            assets.directories.add(webChatAssets.get().asFile.absolutePath)
+        }
+        getByName("personal").assets.directories.add(webChatAssets.get().asFile.absolutePath)
         getByName("release").kotlin.directories.add("src/standard/kotlin")
     }
 
@@ -121,6 +146,8 @@ val verifyPersonal = tasks.register("verifyPersonal") {
     }
 }
 tasks.matching { it.name == "prePersonalBuild" }.configureEach { dependsOn(verifyPersonal) }
+tasks.matching { it.name == "prePersonalBuild" || it.name == "preDebugBuild" }
+    .configureEach { dependsOn(prepareWebChat) }
 
 dependencies {
     "personalImplementation"("com.google.firebase:firebase-appdistribution:16.0.0-beta21")
@@ -128,6 +155,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.github.nuitsjp.muse-gadget-android:media-rtc:$museGadgetSdkVersion")
     implementation("com.github.nuitsjp.muse-gadget-android:wakeword:$museGadgetSdkVersion")
+    implementation("com.github.gkonovalov.android-vad:webrtc:2.0.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

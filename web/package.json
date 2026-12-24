@@ -1,0 +1,27 @@
+{
+  "name": "echo-muse-chat",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "preview": "vite preview",
+    "device": "node server/package-device.mjs",
+    "build": "tsc --noEmit && vite build && npm run device",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "esbuild": "^0.27.7",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

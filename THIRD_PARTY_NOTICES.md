@@ -155,7 +155,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## 6. Runtime Maven Dependencies (Fetched via Gradle)
 
 - **Kotlin Coroutines** (`org.jetbrains.kotlinx:kotlinx-coroutines-*`) — Apache License 2.0
-- **OkHttp** (`com.squareup.okhttp3:okhttp`, transitive via `muse-gadget-android:core`) — Apache License 2.0
+- **OkHttp** (`com.squareup.okhttp3:okhttp`, also used by `muse-gadget-android:core`) — Apache License 2.0
 - **Bouncy Castle Provider** (`org.bouncycastle:bcprov-jdk18on`, transitive via `muse-gadget-android:core`) — MIT License
 
 ---
@@ -166,3 +166,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **libslirp** (used by `/opt/echo-uml/uml-slirp`) — BSD 3-Clause License
 - **Ubuntu 24.04 packages**, including OpenJDK 21 — see `/usr/share/doc/*/copyright` in the image
 - The Android SDK and the Android device image are not included. They are downloaded from their distributors on first use.
+
+---
+
+## 8. Web chat
+
+- [React, React DOM and Scheduler](https://github.com/facebook/react) — MIT License, included in `assets/chat/react-license.txt` with the embedded UI.
+- [Vite](https://github.com/vitejs/vite) and [esbuild](https://github.com/evanw/esbuild) — MIT License. [TypeScript](https://github.com/microsoft/TypeScript) — Apache License 2.0.
+- [Android VAD 2.0.10](https://github.com/gkonovalov/android-vad/tree/2.0.10) — MIT, including WebRTC VAD under the BSD license. See the bundled [Android VAD](app/src/main/assets/licenses/android-vad.txt) and [WebRTC](app/src/main/assets/licenses/webrtc-vad.txt) notices.

@@ -14,6 +14,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -103,6 +105,10 @@ enum class ScreenStage {
     SETUP,
     STANDBY,
     CALL,
+    WEB_CHAT;
+
+    internal val isConversation: Boolean
+        get() = this == CALL || this == WEB_CHAT
 }
 
 enum class CallPhase {
@@ -152,6 +158,7 @@ data class EchoMuseUiState(
     val micRms: Int = 0,
     val lastWakeScore: Float = 0f,
     val callPhase: CallPhase = CallPhase.IDLE,
+    val webChat: WebChatSession? = null,
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
@@ -178,6 +185,7 @@ data class EchoMuseUiState(
     }
 
     internal fun withoutPreview() = copy(
+        webChat = null,
         suspendedVmId = null,
         pairingWindowOpen = false,
         pairingRemainingSec = 0,
@@ -201,6 +209,7 @@ data class EchoMuseUiState(
         )
         return when (mode) {
             "standby", "accounts" -> base
+            "webchat" -> if (BuildConfig.DEBUG) base.copy(webChat = WebChatSession("", ChatMode.PREVIEW)) else null
             "connecting" -> base.copy(callPhase = CallPhase.CONNECTING)
             "waking" -> base.copy(callPhase = CallPhase.WAKING_VM)
             "listening" -> base.copy(callPhase = CallPhase.LISTENING, micRms = 1100)
@@ -236,6 +245,7 @@ data class EchoMuseUiState(
     val effectiveStage: ScreenStage
         get() = when {
             callPhase != CallPhase.IDLE -> ScreenStage.CALL
+            webChat != null -> ScreenStage.WEB_CHAT
             setupOverrideStep != null -> ScreenStage.SETUP
             !hasSdkToken || !isPaired -> ScreenStage.SETUP
             else -> ScreenStage.STANDBY
@@ -247,7 +257,7 @@ data class EchoMuseUiState(
     // Never return account, token, or device identifiers to deployment tools.
     internal fun deployStatus(): String = when {
         effectiveStage == ScreenStage.SETUP -> "setup"
-        effectiveStage == ScreenStage.CALL -> "call"
+        effectiveStage.isConversation -> "call"
         suspendedVmId != null -> "suspended"
         !wakeWordEnabled -> "disabled"
         !hasMicPermission -> "permission"
@@ -429,6 +439,9 @@ object EchoMuseRuntime {
     private val isCallActive: Boolean
         get() = activeCallGen != 0L
 
+    private val canChangeAccount: Boolean
+        get() = !isCallActive && state.value.webChat == null && accounts.adding == null
+
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
 
@@ -446,11 +459,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
+    private var callPreferences: CallPreferences? = null
+
     fun initialize(context: Context) {
         val ctx = context.applicationContext
         synchronized(this) {
             if (appContext == null) {
                 appContext = ctx
+                callPreferences = CallPreferences(ctx)
                 val prefs = ctx.getSharedPreferences("wake", Context.MODE_PRIVATE)
                 val sensitivity = when (prefs.getString("sensitivity", null)) {
                     "low" -> WakeSensitivity.LOW
@@ -460,6 +476,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 _state.update { it.copy(
                     wakeWordEnabled = prefs.getBoolean("enabled", true),
                     wakeSensitivity = sensitivity,
+                    videoCallEnabled = prefs.getBoolean("video", false),
                 ) }
                 loadedAccounts = PairingAccounts(ctx.filesDir)
                 storeDir = accounts.selected.directory
@@ -486,7 +503,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         scope.launch(Dispatchers.Main.immediate) {
             var previousRing: String? = null
-            val inCall = state.map { it.callPhase != CallPhase.IDLE }.distinctUntilChanged()
+            val inCall = state.map { it.effectiveStage.isConversation }.distinctUntilChanged()
             device.alarms.map { it.ringId() }.combine(inCall) { ring, talking ->
                 ring to talking
             }.distinctUntilChanged().collectLatest { (ring, talking) ->
@@ -523,8 +540,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    fun toggleVideoCallMode() {
-        _state.update { it.copy(videoCallEnabled = !it.videoCallEnabled) }
+    fun setVideoCallMode(video: Boolean) {
+        appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
+            ?.putBoolean("video", video)?.apply()
+        _state.update { it.copy(videoCallEnabled = video) }
     }
 
     internal fun attachStoreForTest(
@@ -575,7 +594,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     fun addAccount() {
-        if (accounts.adding != null || isCallActive) return
+        if (!canChangeAccount) return
         cancelSwitch()
         try {
             val candidate = accounts.begin()
@@ -595,7 +614,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
      */
     @Synchronized
     internal fun switchAccount(account: PairingAccount): Boolean {
-        if (isCallActive || accounts.adding != null) return false
+        if (!canChangeAccount) return false
         if (account === accounts.selected || account !in accounts.available()) return false
         if (pendingSwitch === account) return false
         cancelSwitch()
@@ -620,7 +639,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     private fun finishPendingSwitch(account: PairingAccount, reach: AccountReach, job: Job?) {
         if (pendingSwitchJob !== job) return
         endPendingSwitch()
-        if (!recordCheck(account, reach) || isCallActive || accounts.adding != null) return
+        if (!recordCheck(account, reach) || !canChangeAccount) return
         val message = when {
             reach == AccountReach.READY -> {
                 useAccount(account)
@@ -1031,6 +1050,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
 
     private fun evictStaleOwnerResources(newOwnerKey: String) {
+        state.value.webChat?.takeIf { it.owner != newOwnerKey }?.let { endWebChat(it) }
         if (newOwnerKey.isEmpty() || (activeLinkOwnerKey.isNotEmpty() && activeLinkOwnerKey != newOwnerKey)) {
             closeSoundPlayer()
         }
@@ -1123,6 +1143,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun unpairDevice() {
         cancelSwitch()
+        state.value.webChat?.let { endWebChat(it) }
         hangupCall("unpair")
         stopBlePairing()
         closeSoundPlayer()
@@ -1178,6 +1199,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         // Leave a real account change alone; its screens are already showing.
         if (loadedAccounts != null && accounts.adding != null) return false
         cancelSwitch()
+        state.value.webChat?.let { endWebChat(it) }
         if (isCallActive) hangupCall("ui_preview")
         stopBlePairing()
         if (mode == "reset") {
@@ -1198,9 +1220,128 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return true
     }
 
+    internal const val WEB_CHAT_UNAVAILABLE = "Muse の接続とマイクの許可を確認してください"
+    private var webWakeRetry: Job? = null
+
+    @Synchronized
+    internal fun leaveWebChatScreen() {
+        webWakeRetry?.cancel()
+        webWakeRetry = null
+        state.value.webChat?.let { endWebChat(it) }
+    }
+
+    @Synchronized
+    private fun handleWake() {
+        if (webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null) return
+        if (startSelectedCall(wake = true)) {
+            if (state.value.webChat != null) {
+                wakeDisplayAndBringToFront()
+                EarconPlayer.playWakeChime()
+            }
+            return
+        }
+        val settings = callPreferences ?: return
+        val owner = state.value.pairedOwnerKey
+        wakeDisplayAndBringToFront()
+        if (!state.value.canTestRecognition || owner.isBlank()) {
+            showAccountMessage(WEB_CHAT_UNAVAILABLE)
+            return
+        }
+        // Do not block capture or start a different call after a mode/account switch.
+        reconnectNow()
+        webWakeRetry = scope.launch {
+            if (resumeWebWake(owner, settings)) EarconPlayer.playWakeChime()
+        }
+    }
+
+    internal suspend fun resumeWebWake(owner: String, settings: CallPreferences, timeoutMs: Long = 8_000L): Boolean {
+        fun eligible(s: EchoMuseUiState) = s.pairedOwnerKey == owner && s.wakeWordEnabled &&
+            s.canTestRecognition && settings.webSelected
+        val connected = withTimeoutOrNull(timeoutMs) {
+            state.first { !eligible(it) || (it.linkConnected && hasLiveControlSession(owner)) }
+        }
+        val job = currentCoroutineContext()
+        return synchronized(this) {
+            job.ensureActive()
+            if (!eligible(state.value) || isCallActive || (connected != null && !eligible(connected))) return false
+            if (connected != null && startSelectedCall(wake = true, settings = settings)) true else {
+                showAccountMessage(WEB_CHAT_UNAVAILABLE)
+                false
+            }
+        }
+    }
+
+    /** Same route for taps and Hey Muse. A failed Web chat never dials another mode. */
+    @Synchronized
+    internal fun startSelectedCall(wake: Boolean = false, settings: CallPreferences? = callPreferences): Boolean {
+        if (settings == null || !settings.webSelected) {
+            startVoiceCall()
+            return true
+        }
+        val owner = state.value.pairedOwnerKey
+        val side = settings.usesSideChat(owner)
+        return startWebChat(
+            sideSessionFor = { if (side) settings.sideSessionFor(it) else null },
+            optionsFor = { settings.optionsFor(it, side) },
+            muteUntilMs = if (wake) SystemClock.elapsedRealtime() + WAKE_CHIME_MUTE_MS else 0,
+            expectedOwner = owner,
+            onSideCreated = settings::rememberSideChat,
+        )
+    }
+
+    @Synchronized
+    internal fun startWebChat(
+        testOnly: Boolean = false,
+        sideSessionFor: (String) -> String? = { null },
+        optionsFor: (String) -> WebChatOptions = { WebChatOptions() },
+        muteUntilMs: Long = 0,
+        expectedOwner: String? = null,
+        onSideCreated: (String, String) -> Unit = { _, _ -> },
+    ): Boolean {
+        val current = state.value
+        if (expectedOwner != null && expectedOwner != current.pairedOwnerKey) return false
+        fun available(st: EchoMuseUiState) = if (testOnly) st.canTestRecognition else st.canStartWebChat
+        if (!available(current) || isCallActive || (!testOnly && !hasLiveControlSession(current.pairedOwnerKey))) return false
+        cancelSwitch()
+        val owner = current.pairedOwnerKey
+        val chat = if (testOnly) WebChatSession(owner, ChatMode.RECOGNITION_TEST, options = optionsFor(owner))
+            else WebChatSession(owner, sideSessionId = sideSessionFor(owner),
+                options = optionsFor(owner), muteUntilMs = muteUntilMs, onSideCreated = onSideCreated)
+        closeSoundPlayer()
+        detectorResetRequested.set(true)
+        _state.update {
+            if (available(it) && it.pairedOwnerKey == chat.owner)
+                it.copy(webChat = chat, wakeListeningActive = false)
+            else it
+        }
+        return state.value.webChat === chat
+    }
+
+    @Synchronized
+    internal fun endWebChat(chat: WebChatSession, switchToCall: Boolean = false) {
+        chat.stop()
+        if (state.value.webChat !== chat) return
+        detectorResetRequested.set(true)
+        val fallback = switchToCall && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
+        val guard = if (fallback) 0L else SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
+        _state.update { it.copy(webChat = null, postHangupGuardUntilElapsedMs = guard) }
+        if (fallback) startVoiceCall()
+    }
+
+    internal suspend fun chatWithMuse(chat: WebChatSession, input: ChatInput, onReply: suspend (WebChatReply) -> Unit = {}) = withContext(Dispatchers.IO) {
+        check(chat.mode == ChatMode.CHAT)
+        val link = checkNotNull(activeControlLink.get())
+        fun current() = state.value.webChat === chat && activeControlLink.get() === link &&
+            chat.owner == link.ownerKey && store?.matchesPairing(chat.owner) == true && link.session.isReadyAndOpen
+        check(current())
+        chat.acceptInput(input)
+        // Keep the destination fixed for this call. Never replay an unacknowledged turn.
+        link.session.webChat(input, chat, ::current, onReply)
+    }
+
     @Synchronized
     fun startVoiceCall() {
-        if (_state.value.addingAccount) return
+        if (_state.value.webChat != null || _state.value.addingAccount) return
         if (_state.value.suspendedVmId != null) return
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed < _state.value.postHangupGuardUntilElapsedMs) {
@@ -2432,6 +2573,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val st = store
         val stillPaired = st?.loadPairing() != null
         if (!stillPaired) {
+            state.value.webChat?.let { endWebChat(it) }
             stopBlePairing()
             closeSoundPlayer()
             linkStopDeferred?.complete(Unit)
@@ -2493,6 +2635,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             guide = DEVICE_GUIDE_MD,
         )
 
+    internal fun acceptVoiceNotice(session: LinkSession, ownerKey: String, params: JSONObject): JSONObject {
+        val link = activeControlLink.get()
+        val chat = state.value.webChat
+        if (link?.session !== session || link.ownerKey != ownerKey || !session.isReadyAndOpen ||
+            store?.matchesPairing(ownerKey) != true) throw CommandFailure("unpaired", "Session changed")
+        val accepted = chat != null && chat.owner == ownerKey &&
+            chat.voiceReady(params.getString("reply_to_message_id"), params.getString("file"))
+        return JSONObject().put("accepted", accepted)
+    }
+
     internal fun buildDeviceCommands(
         session: LinkSession,
         ownerKey: String,
@@ -2518,6 +2670,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         )
         return listOf(
             session.soundPlayCommand(player),
+            Command(
+                name = "echomuse.voice_ready",
+                description = "Signal a completed first irodori WAV for the active Web chat turn.",
+                required = mapOf(
+                    "reply_to_message_id" to Parameter(JsonType.STRING, "Originating user message ID."),
+                    "file" to Parameter(JsonType.STRING, "WAV basename directly under irodori."),
+                ),
+            ) { params -> acceptVoiceNotice(session, ownerKey, params) },
             Command(
                 name = "echomuse.health",
                 description = "Report muse-gadget-android sdk_version, uptime, JVM memory usage, and Hey Muse wake-word status on Echo Show 5.",
@@ -2732,7 +2892,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         val inCooldown = nowElapsed < _state.value.postHangupGuardUntilElapsedMs
                         val curState = _state.value
-                        val shouldDetect = !callActive &&
+                        if (zeroFrames == 0 && readTotal == frameShorts.size) {
+                            curState.webChat?.takeIf { nowElapsed >= it.muteUntilMs }?.offer(frameShorts)
+                        }
+                        val shouldDetect = !callActive && curState.webChat == null &&
                             !inCooldown &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
@@ -2760,7 +2923,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         if (woke && !isCallActive) {
                             detector.reset()
-                            startVoiceCall()
+                            handleWake()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -2803,6 +2966,9 @@ class EchoMuseService : Service() {
         const val NOTIFICATION_ID = 1001
 
         fun start(context: Context) {
+            // Check before requesting a foreground start. Android also enforces this for receivers.
+            if (Build.VERSION.SDK_INT >= 34 &&
+                context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
             val intent = Intent(context, EchoMuseService::class.java)
             context.startForegroundService(intent)
         }
@@ -2926,7 +3092,8 @@ class AdminCommandReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            EchoMuseService.start(context)
+            // On Android 14+ the visible activity starts the microphone service after permission.
+            if (Build.VERSION.SDK_INT < 34) EchoMuseService.start(context)
             try {
                 context.startActivity(
                     Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

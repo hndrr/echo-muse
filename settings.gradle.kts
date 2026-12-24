@@ -13,7 +13,10 @@ dependencyResolutionManagement {
         mavenCentral()
         exclusiveContent {
             forRepository { maven("https://jitpack.io") }
-            filter { includeGroup("com.github.nuitsjp.muse-gadget-android") }
+            filter {
+                includeGroup("com.github.nuitsjp.muse-gadget-android")
+                includeModule("com.github.gkonovalov.android-vad", "webrtc")
+            }
         }
     }
 }

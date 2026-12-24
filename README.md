@@ -6,6 +6,22 @@ Amazon Echo Show 5（第2世代 / `C76N8S` / コードネーム `cronos`、Linea
 
 > このリポジトリは [`nuitsjp/echo-muse`](https://github.com/nuitsjp/echo-muse) のフォークです。フォーク独自の機能やクラウド仮想端末での動作確認手順は [docs/fork.md](docs/fork.md) を参照してください。
 
+## Bluetooth ヘッドフォンで聴く
+
+「設定」→「Bluetooth 音声」で接続状況とメディア音量を確認できます。「通話設定」の右上にある「Bluetooth 音声」からも開けます。
+
+1. Echo Show が受信モードなら「モードを変更」→「Mode」→「Source」を選びます。「Speaker」は別の機器の音を Echo Show で再生するモードです。
+2. アプリに戻り、Bluetooth がオフなら「オンにする」を押します。「接続先を選ぶ」で Android の設定を開き、初回は「新しいデバイスとペア設定する」からヘッドフォンを選びます。
+3. アプリに戻ると、接続した機器の名前とメディア音量を確認できます。「Muse のペアリング」はアカウント連携用です。ヘッドフォンの接続には使いません。
+
+## Webチャットを使う
+
+ペアリング後、「設定」→「通話設定」で「Webチャット」を選ぶと、タップでも「Hey Muse」でも選んだスレッドで話せます。発話は音声メモとして Muse の履歴に残ります。返信は字幕で読めます。
+
+音声でも聞くには、Muse の VM で返信ごとに WAV を作り、音声リンクを付ける設定が必要です。[irodori の導入手順と Muse に送る指示文](docs/irodori-setup.md) を用意しました。通常の「音声」「映像」通話ではこの準備は不要です。
+
+会話画面はアプリに同梱しています。[Webチャットの使い方とビルド手順](docs/web-chat.md)
+
 ## 構成
 
 このリポジトリーでは Android アプリを開発します。サイト（echo-muse.dev）と開発ノートの記事は別のリポジトリーで管理しています。
@@ -44,7 +60,11 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 
 `app/build.gradle.kts` で JitPack 上の `com.github.nuitsjp.muse-gadget-android:media-rtc` および `wakeword`（`arm64-v8a` / `armeabi-v7a` 両 ABI 同梱）を参照しているため、Android NDK によるローカルネイティブビルドなしで単体テストと APK ビルドを実行できます。
 
+Webチャットの画面を Debug 版に同梱するため、Node.js 22.13 以上を用意し、リポジトリのルートで次の順に実行してください。
+
 ```powershell
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```

@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "strict": true, "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler",
+    "jsx": "react-jsx", "types": ["vite/client"], "skipLibCheck": true
+  },
+  "include": ["client/src"]
+}

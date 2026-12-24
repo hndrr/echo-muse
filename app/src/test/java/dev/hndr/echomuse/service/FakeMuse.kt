@@ -16,6 +16,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.Closeable
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
@@ -25,6 +26,9 @@ internal class FakeMuse : Closeable {
     /** HTTP status and body for a request, or null to never answer it. */
     @Volatile var answer: (body: String) -> Pair<Int, String>? = { 200 to ENDED }
     @Volatile var online = true
+    @Volatile var holdChatOpen = false
+    @Volatile var finishChat: ((String) -> Unit)? = null
+        private set
 
     /** "path body" of every request, in the order received. */
     val requests = CopyOnWriteArrayList<String>()
@@ -60,6 +64,7 @@ internal class FakeMuse : Closeable {
     private inner class Peer : WebSocketListener() {
         private val handshake = NoiseXX.Responder().apply { initialize() }
         private val decoder = NoiseFraming.Decoder()
+        private val uploads = mutableMapOf<Long, Pair<String, ByteArrayOutputStream>>()
         private var messages = 0
         private lateinit var sending: NoiseXX.CipherState
         private lateinit var receiving: NoiseXX.CipherState
@@ -84,13 +89,42 @@ internal class FakeMuse : Closeable {
 
         private fun reply(webSocket: WebSocket, message: ByteArray) {
             val frame = fields(fields(message).getValue(2) as ByteArray)
-            val request = fields(frame[2] as? ByteArray ?: return)
-            val body = text(request[4])
-            requests += "${text(request[2])} $body"
+            val streamId = frame.getValue(1) as Long
+            val request = (frame[2] as? ByteArray)?.let(::fields)
+            val path: String
+            val body: String
+            if (request != null) {
+                path = text(request[2])
+                // Subscriptions and large voice notes send the body in separate frames.
+                if (path in setOf("/chat/subscribe", "/chat/stream") && request[5] != 1L) {
+                    uploads[streamId] = path to ByteArrayOutputStream()
+                    return
+                }
+                body = text(request[4])
+            } else {
+                val (route, bytes) = uploads[streamId] ?: return
+                val chunk = fields(frame[4] as? ByteArray ?: return)
+                (chunk[1] as? ByteArray)?.let { bytes.write(it) }
+                if (chunk[2] != 1L) return
+                uploads.remove(streamId)
+                path = route
+                body = bytes.toString("UTF-8")
+            }
+            requests += "$path $body"
             val (status, json) = answer(body) ?: return
+            val end = !holdChatOpen || path != "/chat/subscribe"
             val response = NoiseProto.int32Field(1, status) +
-                NoiseProto.bytesField(3, json.toByteArray()) + NoiseProto.boolField(4, true)
-            val reply = NoiseProto.int64Field(1, frame.getValue(1) as Long) + NoiseProto.delimitedField(3, response)
+                NoiseProto.bytesField(3, json.toByteArray()) + NoiseProto.boolField(4, end)
+            val id = NoiseProto.int64Field(1, streamId)
+            send(webSocket, id + NoiseProto.delimitedField(3, response))
+            if (!end) finishChat = { events ->
+                val bodyChunk = NoiseProto.bytesField(1, events.toByteArray()) + NoiseProto.boolField(2, true)
+                send(webSocket, id + NoiseProto.delimitedField(4, bodyChunk))
+            }
+        }
+
+        @Synchronized
+        private fun send(webSocket: WebSocket, reply: ByteArray) {
             for (part in NoiseFraming.encodeNoiseFrames(NoiseProto.bytesField(1, reply))) {
                 webSocket.send(sending.encryptWithAd(ByteArray(0), part).toByteString())
             }

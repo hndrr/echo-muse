@@ -1,0 +1,371 @@
+package dev.hndr.echomuse.ui
+
+import android.content.Context
+import android.graphics.Color
+import android.os.SystemClock
+import android.util.Log
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.view.TextureView
+import dev.hndr.echomuse.R
+import dev.hndr.echomuse.audio.MicResampler
+import dev.hndr.echomuse.audio.MuseVoiceNote
+import dev.hndr.echomuse.audio.SpeechDetector
+import dev.hndr.echomuse.audio.playVmVoice
+import dev.hndr.echomuse.service.EchoMuseRuntime
+import dev.hndr.echomuse.service.ChatInput
+import dev.hndr.echomuse.service.WebChatReply
+import dev.hndr.echomuse.service.WebChatSession
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Captions stay responsive while the player drains the previous clip, in order. */
+internal suspend fun presentVmReplies(
+    replies: ReceiveChannel<WebChatReply>,
+    caption: (WebChatReply, replace: Boolean) -> Unit,
+    play: suspend (WebChatReply) -> Unit,
+) = coroutineScope {
+    val sounds = Channel<WebChatReply>(8)
+    launch {
+        for (reply in sounds) {
+            ensureActive()
+            play(reply)
+        }
+    }
+    var provisional = false
+    var finalShown = false
+    try {
+        for (reply in replies) {
+            ensureActive()
+            if (reply.text.isNotBlank() && !(reply.fromNotice && finalShown)) {
+                caption(reply, provisional)
+                provisional = reply.fromNotice
+                if (!provisional) finalShown = true
+            }
+            if (reply.voices.isNotEmpty()) sounds.send(reply)
+        }
+    } finally {
+        sounds.close()
+    }
+}
+
+/** The Activity owns exactly one of these during a foreground chat. All UI transitions run on Main. */
+@android.annotation.SuppressLint("ViewConstructor") // Created only by MainActivity for a live session.
+internal class WebChatPanel(
+    context: Context,
+    val session: WebChatSession,
+    private val name: String,
+    val video: TextureView,
+    private val changed: () -> Unit,
+) : FrameLayout(context) {
+    private val scope = MainScope()
+    private var browser: ChatBrowser? = null
+    private var timeout: Job? = null
+    private var monitor: Job? = null
+    private var recording = false
+    private var response: Job? = null
+    private var ready = session.testOnly
+    private var turn = 0
+    private val messages = JSONArray()
+    private var error = ""
+    var phase = "loading"
+        private set
+    val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val portrait = FrameLayout(context).apply {
+        background = roundedBg(Color.WHITE, 210f)
+        clipToOutline = true
+        visibility = INVISIBLE
+        place(image, 19, 38, 382, 382)
+        place(video, 19, 38, 382, 382)
+        pivotX = 0f
+        pivotY = 0f
+    }
+    private val notice = context.label("音声チャットを準備しています…", 25, true)
+    private val fallback = context.label("通常通話で話す", 21, true).apply {
+        visibility = GONE
+        setTextColor(ink)
+        background = roundedBg(mint, 32f)
+        setOnClickListener {
+            EchoMuseRuntime.endWebChat(session, switchToCall = true)
+        }
+    }
+    private val again = context.label("もう一度", 21, true).apply {
+        visibility = GONE
+        setTextColor(ink)
+        background = roundedBg(mint, 32f)
+        setOnClickListener { listen() }
+    }
+    private val exit = context.label("戻る", 21, true).apply {
+        background = roundedBg(0xFF34465F.toInt(), 32f)
+        setOnClickListener { EchoMuseRuntime.endWebChat(session) }
+    }
+
+    init {
+        setBackgroundColor(0xFF101E2B.toInt())
+        place(portrait, 0, 0, 420, 420)
+        place(notice, 50, 116, 860, 135)
+        place(fallback, 236, 286, 252, 64)
+        place(again, 236, 286, 252, 64)
+        place(exit, 508, 286, 210, 64)
+    }
+
+    fun start() {
+        if (session.testOnly) return beginIfReady()
+        timeout = scope.launch {
+            delay(15000)
+            fail("会話画面を開けません。WebView の更新を確認してください。")
+        }
+        runCatching {
+            val page = ChatBrowser(context, ::control) { fail("会話画面を開けませんでした。") }
+            browser = page
+            addView(page.view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }.onFailure { fail("WebView を起動できません") }
+    }
+
+    private fun fail(message: String) {
+        if (phase == "failed" || !scope.isActive) return
+        phase = "failed"
+        stopWork()
+        notice.text = message
+        notice.visibility = VISIBLE
+        again.visibility = GONE
+        if (!session.testOnly) fallback.visibility = VISIBLE
+        exit.visibility = VISIBLE
+        portrait.visibility = INVISIBLE
+        changed()
+    }
+
+    private fun stopWork() {
+        session.stop()
+        scope.cancel()
+        browser?.let { removeView(it.view); it.destroy() }
+        browser = null
+    }
+
+    fun destroy() = stopWork()
+
+    private fun control(event: JSONObject) {
+        if (!scope.isActive || EchoMuseRuntime.state.value.webChat !== session) return
+        when (event.optString("type")) {
+            "uiReady" -> {
+                if (ready) return
+                ready = true
+                beginIfReady()
+            }
+            "avatar" -> {
+                val size = event.optInt("size", 320).coerceIn(80, 420)
+                portrait.scaleX = size / 420f
+                portrait.scaleY = size / 420f
+                portrait.translationX = event.optInt("x").coerceIn(0, 960 - size).toFloat()
+                portrait.translationY = event.optInt("y").coerceIn(0, 480 - size).toFloat()
+            }
+            "exit" -> EchoMuseRuntime.endWebChat(session)
+            "interrupt" -> if (phase == "speaking") {
+                if (session.preview) setPhase("listening") else response?.cancel()
+            }
+            "resume" -> if (phase == "error") listen()
+        }
+    }
+
+    private fun beginIfReady() {
+        if (phase != "loading" || !ready) return
+        timeout?.cancel()
+        if (!session.testOnly) {
+            notice.visibility = GONE
+            exit.visibility = GONE
+        }
+        if (session.preview) {
+            append("user", "今夜はどんな星が見える？")
+            append("muse", "今夜は冬の大三角が見ごろだよ。南の空にひときわ明るく輝く、シリウスを探してみてね。")
+            setPhase("speaking")
+        } else if (session.canGreet) answer(ChatInput.Invitation.START)
+        else listen()
+    }
+
+    fun showAvatar(available: Boolean) {
+        portrait.visibility = if (available && phase != "failed" && phase != "loading") VISIBLE else INVISIBLE
+    }
+
+    private fun setPhase(value: String) {
+        phase = value
+        render()
+        changed()
+    }
+
+    private fun render() {
+        browser?.state(JSONObject().put("type", "state").put("name", name).put("phase", phase)
+            .put("recording", recording)
+            .put("sideChat", session.sideSessionId != null)
+            .put("messages", messages).put("error", error))
+    }
+
+    private fun listen(warning: String = "") {
+        if (!scope.isActive || EchoMuseRuntime.state.value.webChat !== session) return
+        if (!ready) return setPhase("loading")
+        error = warning
+        turn++
+        again.visibility = GONE
+        if (session.testOnly) notice.setText(R.string.note_test_prompt)
+        setPhase("listening")
+        inputFrames()
+    }
+
+    private fun pauseInput() {
+        monitor?.cancel()
+        monitor = null
+        recording = false
+        session.pause()
+    }
+
+    // Only count frames that actually reached this listening turn toward the idle prompt.
+    private fun inputFrames() {
+        val source = session.listen() ?: return
+        val currentTurn = turn
+        val idleFrames = if (session.canNudge) session.options.nudgeSeconds * 25 else 0
+        fun listening() = ready && turn == currentTurn && phase == "listening" &&
+            EchoMuseRuntime.state.value.webChat === session && !EchoMuseRuntime.state.value.hardwareMicMuted
+        monitor = scope.launch(Dispatchers.Default) {
+            val note = MuseVoiceNote()
+            val resampler = MicResampler()
+            var quiet = 0
+            try {
+                SpeechDetector().use { detector ->
+                    for (raw in source) {
+                        ensureActive()
+                        val frame = resampler.convert(raw)
+                        val speech = detector.speech(frame)
+                        val wasRecording = note.recording
+                        val wav = note.push(frame, speech)
+                        if (!wasRecording && note.recording) withContext(Dispatchers.Main.immediate) {
+                            if (listening()) {
+                                recording = true
+                                render()
+                            }
+                        }
+                        if (wav != null) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (!listening()) return@withContext
+                                if (!session.testOnly) answer(ChatInput.Voice(wav))
+                                else {
+                                    pauseInput()
+                                    setPhase("result")
+                                    notice.text = context.getString(R.string.note_test_result, (wav.size - 44) / 32)
+                                    again.visibility = VISIBLE
+                                }
+                            }
+                            return@launch
+                        }
+                        quiet = if (speech) 0 else quiet + 1
+                        if (idleFrames > 0 && quiet >= idleFrames) {
+                            quiet = 0
+                            withContext(Dispatchers.Main.immediate) {
+                                if (listening() && session.canNudge) answer(ChatInput.Invitation.IDLE)
+                            }
+                        }
+                    }
+                }
+                throw java.io.IOException("Capture stopped")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (e !is Exception && e !is LinkageError) throw e
+                withContext(Dispatchers.Main.immediate) {
+                    if (!listening()) return@withContext
+                    pauseInput()
+                    val message = if (e is MuseVoiceNote.TooLong) "長すぎるため送信しませんでした。短く区切ってください。"
+                        else "音声を検出できませんでした。もう一度お試しください。"
+                    if (session.testOnly) {
+                        notice.text = message
+                        again.visibility = VISIBLE
+                    }
+                    showError(message)
+                }
+            }
+        }
+    }
+
+    private fun append(role: String, text: String): JSONObject {
+        val row = JSONObject().put("role", role).put("text", text)
+        messages.put(row)
+        while (messages.length() > 12) messages.remove(0)
+        return row
+    }
+
+    private fun answer(input: ChatInput) {
+        pauseInput()
+        error = ""
+        val user = when (input) {
+            is ChatInput.Voice -> append("user", "音声メモ")
+            is ChatInput.Invitation -> null
+        }
+        setPhase("thinking")
+        response = scope.launch {
+            var warning = ""
+            try {
+                coroutineScope {
+                    val replies = Channel<WebChatReply>(4)
+                    launch {
+                        try {
+                            EchoMuseRuntime.chatWithMuse(session, input) { reply ->
+                                if (reply.userTranscript == null) replies.send(reply)
+                                else withContext(Dispatchers.Main.immediate) {
+                                    user?.put("text", reply.userTranscript)
+                                    render()
+                                }
+                            }
+                        } finally {
+                            replies.close()
+                        }
+                    }
+                    val since = SystemClock.elapsedRealtime()
+                    fun timing(kind: String, reply: WebChatReply) {
+                        val source = when {
+                            reply.textOnlyNotice -> "text"
+                            reply.fromNotice -> "notice"
+                            else -> "chat"
+                        }
+                        val destination = if (session.sideSessionId == null) "main" else "side"
+                        Log.i("EchoMuse", "VM $kind source=$source elapsedMs=${SystemClock.elapsedRealtime() - since} chat=$destination")
+                    }
+                    presentVmReplies(replies, caption = { reply, replace ->
+                        if (EchoMuseRuntime.state.value.webChat !== session) throw CancellationException()
+                        if (replace) messages.getJSONObject(messages.length() - 1).put("text", reply.text)
+                        else append("muse", reply.text)
+                        render()
+                        timing("caption", reply)
+                    }) { reply ->
+                        for (voice in reply.voices) {
+                            if (EchoMuseRuntime.state.value.webChat !== session) throw CancellationException()
+                            setPhase("speaking")
+                            timing("playbackRequest", reply)
+                            try {
+                                playVmVoice(voice)
+                            } catch (e: Exception) {
+                                currentCoroutineContext().ensureActive()
+                                Log.w("EchoMuse", "VM voice unavailable: ${e.javaClass.simpleName}")
+                                warning = "VM の音声を再生できませんでした。"
+                            }
+                        }
+                    }
+                }
+                if (phase == "thinking") warning = "VM から音声リンクが届きませんでした。"
+            } catch (e: Exception) {
+                if (isActive) showError("返信を取得できませんでした。送信済みの可能性があります。")
+            } finally {
+                // Interruption also waits for the previous sound to die out.
+                if (scope.isActive && (phase == "speaking" || phase == "thinking" && warning.isNotEmpty())) scope.launch {
+                    delay(300)
+                    listen(warning)
+                }
+            }
+        }
+    }
+
+    private fun showError(message: String) {
+        error = message
+        setPhase("error")
+    }
+}

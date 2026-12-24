@@ -211,6 +211,21 @@ class AccountSwitchTest {
         }
     }
 
+    @Test fun webChatKeepsTheCurrentAccountEvenIfTheSwitchAnswersAfterClosing() {
+        runtime.attachAccountsForTest(accounts, check, online = true, EchoMuseUiState(hasMicPermission = true))
+        assertStaysAfterTheAnswer {
+            assertTrue(runtime.startWebChat(testOnly = true))
+            val chat = checkNotNull(state.webChat)
+            assertEquals(state.pairedOwnerKey, chat.owner)
+            assertEquals("call", state.deployStatus())
+            assertFalse(runtime.switchAccount(b))
+            assertNull(runtime.pendingSwitchJob)
+            runtime.addAccount()
+            assertNull(accounts.adding)
+            runtime.endWebChat(chat)
+        }
+    }
+
     @Test fun pairingRefusedAfterTheCheckEndedChangesTheList() {
         status = 401
         val before = state.accountsRevision
