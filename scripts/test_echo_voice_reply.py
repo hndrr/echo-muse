@@ -32,17 +32,28 @@ with (Path.home() / 'calls').open('a') as log:
     print(json.dumps(args), file=log)
 if args[0] == 'say':
     folder = Path.home() / 'irodori'
+    text = args[args.index('--text') + 1]
     marker = folder / 'echo-voice-ready.json'
     target = Path(args[args.index('-o') + 1])
-    if marker.is_file():
+    first = '_' not in target.stem.removeprefix('reply_voice')
+    if first and marker.is_file():
         (Path.home() / 'before').write_bytes(marker.read_bytes())
-    assert (folder / (target.stem + '.txt')).read_text() == args[args.index('--text') + 1]
+    caption = target.stem if first else target.stem.rsplit('_', 1)[0]
+    assert text in (folder / (caption + '.txt')).read_text()
+    if not first:
+        # Playback of the first part does not wait for the others.
+        assert json.loads(marker.read_bytes())['file'] == caption + '.wav'
+        voice = args[args.index('--voice') + 1]
+        assert voice != 'none' and Path(voice).is_file()
     assert not (folder / target.name).exists()
-    if 'fail' in args:
+    if text.startswith('fail'):
         sys.exit(1)
     # One silent PCM frame. Exercise the container checks without a synthesizer.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
-    target.write_bytes(data[:-1] if 'truncated' in args else data)
+    target.write_bytes(data[:-1] if text == 'truncated' else data)
+if args[0] == 'voice':
+    assert Path(args[1]).is_file()
+    Path(args[2]).touch()
 ''', encoding="utf-8")
         self.cli.chmod(0o700)
         self.setup_args = ["setup", "--device-id", self.binding["device_id"], "--cli", str(self.cli)]
@@ -81,6 +92,53 @@ if args[0] == 'say':
         self.call("update")
         self.assertEqual(["update", "pull", "options"], [c[0] for c in self.calls()[-3:]])
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
+
+    def reply_parts(self, text, *options):
+        self.call(*self.setup_args, *options)
+        result = self.call("reply", "--tag", self.tag, text=text)
+        body, *links = result.stdout.rstrip("\n").rsplit("\n[voice](sandbox://irodori/")
+        self.assertEqual(text, body)
+        return [link.removesuffix(")") for link in links], result.stderr
+
+    def test_long_reply_keeps_one_voice_across_ordered_parts(self):
+        text = "今日は朝からよく晴れているよ。" * 30
+        links, _ = self.reply_parts(text)
+        stem = links[0].removesuffix(".wav")
+        self.assertEqual([f"{stem}.wav", f"{stem}_2.wav", f"{stem}_3.wav"], links)
+        for link in links:
+            voice.check_wav(self.directory, link)
+        self.assertEqual(links[0], json.loads(self.marker.read_bytes())["file"])
+        calls = self.calls()[2:]
+        self.assertEqual(["say", "voice", "say", "say"], [c[0] for c in calls])
+        self.assertEqual("none", calls[0][3])
+        self.assertEqual({calls[1][2]}, {c[3] for c in calls[2:]})
+        self.assertEqual(text, "".join(c[5] for c in calls if c[0] == "say"))
+
+    def test_long_reply_uses_the_configured_voice(self):
+        speaker = self.home / "local.voice.gguf"
+        speaker.touch()
+        links, _ = self.reply_parts("今日は晴れだよ。" * 30, "--voice", str(speaker))
+        self.assertEqual(2, len(links))
+        self.assertEqual([str(speaker)] * 2, [c[3] for c in self.calls()[2:]])
+
+    def test_failed_later_part_keeps_the_finished_voice(self):
+        links, stderr = self.reply_parts("あ" * 170 + "。" + "fail" + "い" * 100)
+        self.assertEqual(1, len(links))
+        self.assertIn("Voice covers 1 of 2 parts", stderr)
+
+    def test_split_respects_the_player_limits(self):
+        sentence = "明日の天気は、晴れのち曇りだよ。"
+        for text in ["短い返信。", sentence * 85, "あ" * 1365, "、".join(["あ" * 100] * 13),
+                     ("い" * 61 + "。") * 22, "Hello there. " * 300]:
+            text = text.strip()
+            parts = voice.split_reply(text)
+            self.assertLessEqual(len(parts), 8)
+            self.assertLessEqual(max(map(len, parts)), max(180, -(-len(text) // 7)))
+            self.assertEqual(text.replace(" ", ""), "".join(parts).replace(" ", ""))
+        self.assertEqual(["短い返信。"], voice.split_reply("短い返信。"))
+        self.assertTrue(all(p.endswith("。") for p in voice.split_reply(sentence * 85)))
+        quoted = "「" + "あ" * 150 + "。」と言っていたよ。" + "う" * 60
+        self.assertTrue(voice.split_reply(quoted)[0].endswith("いたよ。"))
 
     def test_no_unbound_notice(self):
         self.call(*self.setup_args)

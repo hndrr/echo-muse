@@ -90,6 +90,13 @@ DEFAULT_MODEL = "irodori-tts-v5-mf"
 # Use the upstream install layout so its signed "update" can replace the CLI.
 INSTALLER = "https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh"
 INSTALLER_SHA256 = "e6bba4e886ae479351ccea18352fa9881f0b19bbafe3f461ec3ea353d90a54cd"
+# Echo Show plays up to eight WAVs of 60 seconds per reply and waits 120 seconds
+# for the links. Dense Japanese takes about 0.27 seconds per character.
+MAX_PARTS = 8
+PART_CHARS = 180
+SYNTHESIS_SECONDS = 90
+SENTENCE_END = re.compile(r"(?:[。！？!?]+|\.(?=\s))[」』）)]*|\n+")
+COMMA = re.compile(r"[、，]|,(?=\s)")
 TAG = re.compile(
     r"\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) "
     r"(JST|UTC|Z|[+-]\d\d:\d\d)\]\s*\[device_id=([a-zA-Z0-9_-]{1,128})\]"
@@ -128,10 +135,9 @@ def find_cli(explicit):
     return cli
 
 
-def run_cli(config, *arguments):
-    # No shell. The caller receives only the final caption and link on stdout.
-    subprocess.run([config["cli"], *arguments], check=True, stdout=subprocess.DEVNULL,
-                   timeout=90 if arguments[0] == "say" else 1800)
+def run_cli(config, *arguments, timeout=1800):
+    # No shell. The caller receives only the final caption and links on stdout.
+    subprocess.run([config["cli"], *arguments], check=True, stdout=subprocess.DEVNULL, timeout=timeout)
 
 
 def is_v2(marker):
@@ -150,12 +156,44 @@ def prepare(directory, config):
         raise ValueError("Existing notification is not version 2. Check the current integration first.")
 
 
+def split_reply(text):
+    """Cut at sentence ends into at most MAX_PARTS parts, each well under one minute."""
+    limit = max(PART_CHARS, -(-len(text) // (MAX_PARTS - 1)))
+    parts = []
+    while len(text) > limit:
+        # What is left must still fit in the remaining files.
+        least = max(limit // 3, len(text) - (MAX_PARTS - len(parts) - 1) * limit)
+        for ends in (SENTENCE_END, COMMA):
+            cuts = [m.end() for m in ends.finditer(text) if least <= m.end() <= limit]
+            if cuts:
+                break
+        cut = cuts[-1] if cuts else limit
+        parts.append(text[:cut].strip())
+        text = text[cut:].strip()
+    return [part for part in (*parts, text) if part]
+
+
+def synthesize(config, voice, text, pending, wav, deadline):
+    run_cli(config, "say", config["model"], "--voice", voice, "--text", text, "-o", str(pending),
+            timeout=max(1, deadline - time.monotonic()))
+    check_wav(pending.parent, pending.name)
+    with wave.open(str(pending), "rb") as audio:
+        frames = audio.getnframes()
+        if not 0 < frames <= 60 * audio.getframerate():
+            raise ValueError("Empty or overlong WAV")
+        expected = frames * audio.getnchannels() * audio.getsampwidth()
+        if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
+            raise ValueError("Empty, truncated or overlong WAV")
+    # The final basename never refers to a partial WAV.
+    os.link(pending, wav)
+
+
 def render(directory, config, tag, text):
     turn = parse_tag(tag)
     if turn["device_id"] != config["device"]:
         raise ValueError("This turn belongs to a different device")
     if not text or "\x00" in text or len(text.encode()) > 4096 or re.search(r"(?:https?|sandbox)://", text, re.I):
-        raise ValueError("Expected a short reply without attachments")
+        raise ValueError("Expected a reply of up to 4096 bytes without attachments")
 
     # Avoid guessing the next sequence of a pre-existing renderer. Reserve
     # the caption name exclusively before starting the first transfer.
@@ -168,34 +206,41 @@ def render(directory, config, tag, text):
         output.write(text)
     publish_caption(directory, **turn, text=text)
 
-    # The final basename never refers to a partial WAV.
+    deadline = time.monotonic() + SYNTHESIS_SECONDS
+    parts = split_reply(text)
+    voice = config["voice"]
+    links = [wav.name]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp) / wav.name
-        run_cli(config, "say", config["model"], "--voice", config["voice"],
-                "--text", text, "-o", str(pending))
-        check_wav(pending.parent, pending.name)
-        with wave.open(str(pending), "rb") as audio:
-            frames = audio.getnframes()
-            if not 0 < frames <= 60 * audio.getframerate():
-                raise ValueError("Empty or overlong WAV")
-            expected = frames * audio.getnchannels() * audio.getsampwidth()
-            if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
-                raise ValueError("Empty, truncated or overlong WAV")
-        os.link(pending, wav)
+        synthesize(config, voice, parts[0], pending, wav, deadline)
         try:
             publish_timed(directory, **turn, file=wav.name)
         except (ValueError, OSError):
             print("WAV ready, using the normal link only", file=sys.stderr)
-    return f"{text}\n[voice](sandbox://irodori/{wav.name})"
+        try:
+            if len(parts) > 1 and voice == "none":
+                # "none" draws another speaker for each request. Keep the first one.
+                voice = str(Path(tmp) / "reply.voice.gguf")
+                run_cli(config, "voice", str(pending), voice, "--model", config["model"],
+                        timeout=max(1, deadline - time.monotonic()))
+            for number, part in enumerate(parts[1:], 2):
+                name = f"{stem}_{number}.wav"
+                synthesize(config, voice, part, Path(tmp) / name, directory / name, deadline)
+                links.append(name)
+        except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
+            # The first part may already be playing. Keep every finished part.
+            print(f"Voice covers {len(links)} of {len(parts)} parts: {type(error).__name__}", file=sys.stderr)
+    return "\n".join([text, *(f"[voice](sandbox://irodori/{name})" for name in links)])
 
 
 def instructions(config):
     script = shlex.quote(str(Path(__file__).resolve()))
     return f"""Echo Show（device_id={config["device"]}）限定。メインとサイドの両方で有効。
 ユーザー発話の先頭にある日時と device_id のタグをそのまま使う。時刻の推測や補完はしない。
-各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない短い返信本文を渡す。
+各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない返信本文を渡す。
+本文は UTF-8 で4096バイト（日本語で約1300文字）以内。長い本文はコマンドが分割して合成するため、自分では分けない。
 python3 -I {script} reply --tag TAG
-標準出力の本文と音声リンクをそのまま同じスレッドに返す。ほかの読み上げ処理は重ねない。
+標準出力の本文と音声リンクを、複数行あればすべて順番どおりに同じスレッドに返す。ほかの読み上げ処理は重ねない。
 タグを特定できないときやコマンドが失敗したときは本文のみ返す。"""
 
 
