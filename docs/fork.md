@@ -107,6 +107,10 @@
 
 ---
 
+## 開発環境の音声合成
+
+Codex Cloud のセットアップスクリプトや Linux のシェルで `scripts/cloud-android/irodori-cpu setup` を実行すると、Android を起動せずに日本語モデルまで準備できます。[Docker での使い方と更新手順](../scripts/cloud-android/README.md#開発環境に-irodori-cpu-を用意する)も参照してください。
+
 ## クラウド用 Android 11 仮想端末での動作確認
 
 Codex Cloud 環境では、リポジトリのルートで次のコマンドを実行すると、Android 11 仮想端末の準備からアプリの起動確認・画面の保存・端末の停止までをまとめて行えます。

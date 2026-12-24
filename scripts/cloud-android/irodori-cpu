@@ -1,0 +1,68 @@
+#!/bin/bash
+# 開発用 Linux で使うコマンド。モデルも実行ファイルもリポジトリの外に置く。
+set -euo pipefail
+umask 077
+# 初回だけこの検証済みの版を使う。以後は公式 CLI が署名を検証して更新する。
+version=0.2.1
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    arch=x64
+    digest=536ce2c9130ad984146b5cc87dc073e5e08a3a456c22694e6a162f185af539fd ;;
+  Linux-aarch64)
+    arch=arm64
+    digest=384765a6e2239fef7cea77ccb06482d5eabf71c202d251df463befee52913160 ;;
+  *) echo 'irodori-cpu の開発用コマンドは Linux x86_64 / arm64 用です' >&2; exit 2 ;;
+esac
+
+. "$(dirname "$0")/workspace.sh"
+cache=$W/irodori
+export SPEECH_MODEL_DIR="$cache/models"
+name=irodori-cpu-$version-linux-$arch
+# 公式の update は HOME 内のインストール先とリンクを確認する。
+# アーキテクチャごとに分け、ホストの ~/.local/bin やプロファイルには触れない。
+export HOME="$cache/$arch"
+root=$HOME/.local/share/irodori-cpu
+bin=$HOME/.local/bin/irodori-cpu
+
+install_cli() (
+  tmp=$(mktemp -d "$HOME/.install.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o release.tar.gz \
+    "https://github.com/nyosegawa/irodori-cpu/releases/download/v$version/$name.tar.gz"
+  echo "$digest  release.tar.gz" | sha256sum -c --quiet -
+  tar -xzf release.tar.gz "$name/irodori-cpu" "$name/LICENSE"
+  [[ $("$name/irodori-cpu" --version) == "irodori-cpu $version" ]]
+  # 初回の展開直後に中断された場合も、検証したファイルだけを参照する。
+  mkdir -p "$root/$version" "${bin%/*}"
+  mv -f "$name/irodori-cpu" "$name/LICENSE" "$root/$version/"
+  ln -s "$root/$version/irodori-cpu" "$tmp/current"
+  mv -Tf "$tmp/current" "$bin"
+)
+
+model=irodori-tts-v5-mf
+if [[ ${1:-} == setup && $# != 1 ]]; then
+  echo '使い方: irodori-cpu setup' >&2
+  exit 2
+fi
+if [[ ! -x $bin || ${1:-} == update ]]; then
+  mkdir -p "$HOME"
+  exec 9>"$HOME/install.lock"
+  flock 9
+  [[ -x $bin ]] || install_cli
+  if [[ ${1:-} == update ]]; then
+    "$bin" "$@"
+    if [[ $# == 1 ]]; then
+      "$bin" pull "$model"
+      "$bin" options "$model" --json >/dev/null
+    fi
+    exit 0
+  fi
+  exec 9>&-
+fi
+if [[ ${1:-} == setup ]]; then
+  "$bin" --version
+  "$bin" pull "$model"
+  exec "$bin" options "$model" --json >/dev/null
+fi
+exec "$bin" "$@"

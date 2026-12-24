@@ -2,5 +2,6 @@
   "name": "Echo Muse",
   "dockerComposeFile": "../compose.yaml",
   "service": "android",
-  "workspaceFolder": "/workspace"
+  "workspaceFolder": "/workspace",
+  "postCreateCommand": ["scripts/cloud-android/irodori-cpu", "setup"]
 }
