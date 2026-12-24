@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,14 @@ if args[0] == 'say':
         self.marker.mkdir()
         result = self.call("reply", "--tag", self.tag, text="answer")
         self.assertIn("answer\n[voice](sandbox://irodori/", result.stdout)
+
+    def test_published_setup_matches_the_tested_script(self):
+        script = Path(voice.__file__)
+        guide = (script.parents[1] / "docs/irodori-setup.md").read_text(encoding="utf-8")
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        self.assertIn(f'{digest}  $tmp', guide)
+        self.assertIn(f'SHA-256 は {digest}', guide)
+        self.assertIn("echo_voice_ready.py rules", guide)
 
     def test_bootstrap_rejects_changed_installer(self):
         with patch.object(Path, "home", return_value=self.home), patch.object(voice.shutil, "which", return_value=None), \
