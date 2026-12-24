@@ -170,6 +170,11 @@ if args[0] == 'voice':
         parts = self.check_split("本日の利用金額は次のとおりです。\n" + " ".join(prices))
         self.assertGreater(len(parts), 1)
         self.assertEqual(prices, " ".join(parts).split()[1:])
+        # Early line ends must not leave too little room for the rest.
+        for low, high, row in [(100, 460, 30), (10001, 10209, 16)]:
+            prices = [f"{n}円" for n in range(low, high)]
+            lines = [" ".join(prices[i:i + row]) for i in range(0, len(prices), row)]
+            self.assertEqual(prices, " ".join(self.check_split("\n".join(lines))).split())
         for unit in ["12,345円と", "１２，３４５円と", "3.5%と", "irodoriで", "二千二十四年に"]:
             for shift in range(len(unit)):
                 parts = self.check_split("あ" * shift + unit * 60)

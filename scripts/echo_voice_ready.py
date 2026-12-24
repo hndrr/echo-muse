@@ -171,25 +171,49 @@ def spoken_length(text):
 
 
 def split_reply(text):
-    """Cut into parts well under one minute, as few and as naturally as possible."""
-    limit = min(PART_LENGTH_MAX, max(PART_LENGTH, -(-spoken_length(text) // (MAX_PARTS - 1))))
-    parts = []
-    while (rest := spoken_length(text)) > limit:
-        # What is left should still fit in the remaining files. A character
-        # counts as up to 3, so a part may have to end just short of the limit.
-        least = rest - (MAX_PARTS - len(parts) - 1) * (limit - 3)
-        least = max(limit // 3, least if least <= limit - 3 else 0)
-        ends = list(accumulate(map(spoken_length, text)))
-        low, high = bisect_left(ends, least) + 1, bisect_right(ends, limit)
-        cut = high
-        for boundary in (SENTENCE_END, COMMA, SPACE, ANYWHERE):
-            cuts = [m.end() for m in boundary.finditer(text) if low <= m.end() <= high]
-            if cuts:
-                cut = cuts[-1]
-                break
-        parts.append(text[:cut].strip())
-        text = text[cut:].strip()
-    return [part for part in (*parts, text) if part]
+    """Cut into parts well under one minute, at the most natural places that fit MAX_PARTS."""
+    text = text.strip()
+    end = len(text)
+    # Where the next part starts and how long the text is without spaces around a cut.
+    total = [0, *accumulate(map(spoken_length, text))]
+    spoken, following = [0] * (end + 1), [end] * (end + 1)
+    for i, c in enumerate(text):
+        spoken[i + 1] = spoken[i] if c.isspace() else total[i + 1]
+    for i in reversed(range(end)):
+        following[i] = following[i + 1] if text[i].isspace() else i
+    natural = [[m.end() for m in boundary.finditer(text)] for boundary in (SENTENCE_END, COMMA, SPACE)]
+    allowed = sorted({end, *(m.end() for m in ANYWHERE.finditer(text)), *(cut for cuts in natural for cut in cuts)})
+
+    def last(cuts, low, high):
+        i = bisect_right(cuts, high) - 1
+        return cuts[i] if i >= 0 and cuts[i] >= low else None
+
+    for limit in (PART_LENGTH, PART_LENGTH_MAX):
+        def farthest(start):
+            high = bisect_right(spoken, total[start] + limit) - 1
+            return last(allowed, start + 1, high) or high  # Only an endless word is cut inside.
+
+        # The fewest parts that can hold the text from each position on.
+        needed = [0] * (end + 1)
+        for i in reversed(range(end)):
+            needed[i] = 1 + needed[following[farthest(i)]] if following[i] == i else needed[following[i]]
+        if needed[0] <= MAX_PARTS:
+            break
+
+    parts, start, files = [], 0, max(MAX_PARTS, needed[0])
+    while start < end:
+        files -= 1
+        cut = high = farthest(start)
+        if high < end:
+            low = bisect_left(spoken, total[start] + limit // 3)
+            for cuts in natural:
+                choice = last(cuts, low, high)
+                if choice and needed[following[choice]] <= files:
+                    cut = choice
+                    break
+        parts.append(text[start:cut].strip())
+        start = following[cut]
+    return parts
 
 
 def seconds_left(deadline):
