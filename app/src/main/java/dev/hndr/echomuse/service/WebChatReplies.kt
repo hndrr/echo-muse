@@ -261,15 +261,17 @@ internal suspend fun LinkSession.webChat(
     current: () -> Boolean,
     onReply: suspend (WebChatReply) -> Unit,
     timeoutMs: Long = 120_000L,
-): Unit = withTimeoutOrNull(timeoutMs) {
-    coroutineScope {
+): Unit = coroutineScope {
+    // A clip handed to the player belongs to the call, not the receive deadline.
+    val audio = FirstVoice(this) { file ->
+        vmVoiceChunks(file).onStart { check(current()) }
+    }
+    var delivered = false
+    val finished = withTimeoutOrNull(timeoutMs) {
         val events = Channel<Update>(16)
         var receipt: ChatReceipt? = null
         var watcher: Job? = null
         var captionRead: Job? = null
-        val audio = FirstVoice(this) { file ->
-            vmVoiceChunks(file).onStart { check(current()) }
-        }
         val subscription = launch {
             val side = chat.sideSessionId
             // Only a 404 on the first check permits posting before subscribing.
@@ -357,6 +359,7 @@ internal suspend fun LinkSession.webChat(
                     onReply(reply.copy(voices = reply.voices.map { stream ->
                         stream.onStart { check(current()) }
                     }))
+                    if (reply.text.isNotBlank() || reply.voices.isNotEmpty()) delivered = true
                 }
                 if (replies.complete) break
             }
@@ -369,4 +372,5 @@ internal suspend fun LinkSession.webChat(
             subscription.cancel()
         }
     }
-} ?: throw IOException("Chat reply timed out")
+    if (finished == null && !delivered) throw IOException("Chat reply timed out")
+}

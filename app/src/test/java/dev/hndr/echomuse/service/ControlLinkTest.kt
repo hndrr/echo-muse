@@ -743,6 +743,40 @@ class ControlLinkTest {
         }
     }
 
+    @Test fun deliveredVoiceSurvivesTheSubscriptionDeadline() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        val delivered = CompletableDeferred<WebChatReply>()
+        muse.holdChatOpen = true
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/stream" -> 200 to """{"message_id":"mine","session_id":"main"}"""
+                "/chat/subscribe" -> 200 to
+                    """{"type":"event","event":"message.assistant","payload":{"message_id":"a","reply_to_message_id":"mine","display_text":"答え。[voice](sandbox://irodori/result.wav)"}}""" + "\n"
+                "/fs/raw/irodori/result.wav" -> 200 to "sample".repeat(10)
+                else -> 404 to ""
+            }
+        }
+        try {
+            withTimeout(5000) {
+                val receive = async {
+                    link.session.webChat(note(), chat, { true }, { delivered.complete(it) }, timeoutMs = 1000)
+                }
+                val reply = delivered.await()
+                assertEquals("答え。", reply.text)
+                receive.await()
+                // A queued clip can still be consumed after the receive job is done.
+                assertEquals("sample".repeat(10), String(reply.voices.single().single()))
+            }
+        } finally {
+            runtime.endWebChat(chat)
+            close(link)
+        }
+    }
+
     @Test fun laterCaptionAndAudioSurviveAQuietGapAfterProgress() = runBlocking {
         runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
         val link = open()
