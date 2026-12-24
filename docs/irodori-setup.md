@@ -25,8 +25,8 @@ mkdir -p "$HOME/.local/share/echo-muse"
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/708258a42fa9d6d92b2dfd290f3509d562d30462/scripts/echo_voice_ready.py' -o "$tmp"
-echo "e0e0e425f3ecaba9e8a5347da80b117f7c9e3a52303ca293ee683ee645a11492  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py' -o "$tmp"
+echo "ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f  $tmp" | sha256sum -c -
 if [ -e echo_voice_ready.py ]; then
   cmp "$tmp" echo_voice_ready.py
 else
@@ -48,8 +48,8 @@ python3 -I echo_voice_ready.py rules
 ```text
 今の声、モデル、常駐処理を維持したまま、Echo Show の返信に字幕と最初の WAV の先行通知を追加したいです。
 既存スクリプトのバックアップを取り、次の Python モジュールの関数を合成処理から直接呼ぶ形でお願いします。
-https://raw.githubusercontent.com/hndrr/echo-muse/708258a42fa9d6d92b2dfd290f3509d562d30462/scripts/echo_voice_ready.py
-SHA-256 は e0e0e425f3ecaba9e8a5347da80b117f7c9e3a52303ca293ee683ee645a11492 です。
+https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py
+SHA-256 は ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f です。
 
 - 初回の発話前に ~/irodori/echo-voice-ready.json がなければ {"version":2} で初期化。既存の別方式の通知があれば変更前に相談。directory は ~/irodori/ の絶対パス。
 - メインとサイドの両方で、対象端末の今回の発話タグを parse_tag に渡す。device_id と utterance_time は戻り値を使い、推測や現在時刻での補完は禁止。
@@ -92,7 +92,7 @@ SHA-256 は e0e0e425f3ecaba9e8a5347da80b117f7c9e3a52303ca293ee683ee645a11492 で
 [voice](sandbox://irodori/reply_voice123.wav)
 ```
 
-新規導入用のスクリプトは、日本語で約180文字までの返信を1つの WAV にします。それより長い返信は、残りが8個までに収まる範囲で、文の区切り、読点、空白の順に切れ目を探して分け、`reply_voice123.wav`、`reply_voice123_2.wav` のように順番に合成します。声の指定がない場合は、最初の WAV の声を残りにも使います。本文の上限は UTF-8 で 4096 バイト（日本語で約1,300文字）です。上限を超えると文字だけの返信になります。数字や記号が多く8個の WAV に収まらない場合、残りは字幕だけになります。合成は90秒で打ち切り、それまでにできた WAV だけを返信に付けます。続きは字幕で読めます。
+新規導入用のスクリプトは、日本語で約180文字までの返信を1つの WAV にします。それより長い返信は、残りが8個までに収まる範囲で、文の区切り、読点、空白の順に切れ目を探して分け、`reply_voice123.wav`、`reply_voice123_2.wav` のように順番に合成します。声の指定がない場合は、最初の WAV の声を残りにも使います。60秒を超えた WAV は話す速さを1.2倍にして作り直し、残りも同じ速さにします。本文の上限は UTF-8 で 4096 バイト（日本語で約1,300文字）です。上限を超えると文字だけの返信になります。数字や記号が多く8個の WAV に収まらない場合、残りは字幕だけになります。合成は90秒で打ち切り、それまでにできた WAV だけを返信に付けます。続きは字幕で読めます。
 
 独自の合成処理で長い返信を分割する場合も、1回の返信につき最大8ファイル、1ファイルは60秒以内かつ6 MiB以内です。ファイル名は毎回変え、拡張子 .wav の前は半角英数字、ハイフン、アンダースコアだけで1〜160文字にします。サブフォルダや外部 URL の音声は再生できません。WAV と同名のテキストファイルには返信内容が残るため、保存期間や削除方法も Muse と決めておきます。
 
@@ -129,8 +129,8 @@ umask 077
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/708258a42fa9d6d92b2dfd290f3509d562d30462/scripts/echo_voice_ready.py' -o "$tmp"
-echo "e0e0e425f3ecaba9e8a5347da80b117f7c9e3a52303ca293ee683ee645a11492  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py' -o "$tmp"
+echo "ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f  $tmp" | sha256sum -c -
 echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  echo_voice_ready.py" | sha256sum -c -
 cp -p echo_voice_ready.py echo_voice_ready.previous.py
 mv "$tmp" echo_voice_ready.py
