@@ -13,7 +13,7 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 | パス | 役割 |
 | --- | --- |
 | `app/src/main/java/jp/nuits/echomuse/audio/` | Echo Muse 固有の 24kHz モノラル `AudioRecord` マイク入力（`AndroidMic24kCapture`）、24kHz PCM 合成チャイム（`EarconPlayer`：検知・接続完了・終了） |
-| `app/src/main/java/jp/nuits/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
+| `app/src/main/java/jp/nuits/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・会話先（`chat.*`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
 | `app/src/main/java/jp/nuits/echomuse/ui/` | Echo Show 5 の 960×480 横長タッチ画面向け UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
 | `scripts/set-sdk-token.ps1` | PC から ADB 経由で SDK トークン（`mgst_...`）の登録と BLE ペアリング受付開始を行う補助スクリプト |
 | `scripts/gpio-privacy-button.kl` | 本体上部マイクミュートボタン（`gpio-privacy-button` / `key 116`）が `Generic.kl` で `POWER`（画面消灯・ロック）に割り当てられるのを防ぎ、`WAKEUP` に分離するためのキーレイアウト定義（`/system/usr/keylayout/gpio-privacy-button.kl`） |
@@ -61,7 +61,47 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 3. スマートフォンの **Muse** アプリを開き、**Settings > Devices > Developer mode** で **Allow community devices** を有効にします。
 4. **Settings > Devices > ＋ (Add Device)** から、Echo Show 5 の画面に表示されている **`MuseGadgetXXXXXX`** を選択し、案内される現在の Wi-Fi 接続を選んで完了します。
 
+更新後に「保存した登録情報を読み込めません」と表示された場合は、画面の「再ペアリングを開始」を押し、手順4で登録し直してください。新しい登録が完了するまで以前の登録情報は残ります。Wi-Fi 候補が出ないときは、Echo Show の接続と画面のエラーを確認し、少し待ってから現在の接続を再検索してください。
+
 ペアリング完了後は待機時計画面に移行し、**「Hey Muse」** と話しかけるか画面の **「タップして話す」** を押すだけでリアルタイム音声対話が始まります。
+
+## サイドチャットを指定して通話する
+
+初めはメインチャットで話せます。話題を分けたくなったら、通話中に「リビングというサイドチャットを作って、次からそこで話したい」と頼みます。ID の取得や入力は不要です。
+
+1. Muse に呼び名と切り替えの希望を伝えます。初回の送信を許可すると、新しいチャットに「このチャットを Echo Muse での会話に使います。」と送ります。作成を確認できなかった場合は選択を変えず、自動で再送もしません。
+2. 今の通話はそのまま続きます。一度通話を終え、「Hey Muse」か画面のタップで次の通話を始めると、選んだ会話先につながります。音声・映像で共通です。それまでの会話はコピーされません。
+3. 「今と次の会話先を教えて」「会話先を一覧にして」「次からメインに戻して」と頼めます。設定の **会話先** からも切り替えられます。画面で作るときは **＋ 新規作成** → 呼び名を入力 → **作成して切り替え** を選びます。
+
+呼び名はこの端末で使う名前です。Muse 上のタイトルとは別に、1〜32文字で重複しない名前を付けてください。一覧にはメインと、この端末で現在のペアリング中に作った会話先が並びます。アプリを再起動しても選択は残ります。別のペアリングには引き継ぎません。
+
+### 音声で会話先を変更できないとき
+
+「Hey Muse」と画面のタップは同じ無音タイマーを使います。起動語で呼び出したときも小さな声を拾えるように、SDK の独立した5秒の誤起動判定は使いません。発話や応答がない場合は接続後約7秒で終了します。
+
+USB 接続した PC から直近48件の診断記録を確認できます。記録はアプリのメモリ内にあり、プロセスが終了すると消えます。時刻は UTC です。
+
+```powershell
+adb shell dumpsys activity service jp.nuits.echomuse/.service.EchoMuseService
+```
+
+操作中に見る場合は `adb logcat -T 1 -s EchoMuseChat:I` を実行し、Ctrl+C で停止します。
+
+- `call wake` は起動語、`call manual` はタップや管理用の発信です。`call idle_timeout` は無音タイマー、`call remote_stop` は Muse 側の停止指示を表します。
+- `control registered` は制御接続の登録完了です。会話先と音量操作では `received` が要求の受信、`started` が引数検査後の実行開始、`ok` が端末側の処理成功です。`started` の前に `invalid_params` が出た場合は SDK が引数を拒否しています。`chat.create confirmation_required` は初回送信への承諾が指定されていないため、作成を見送ったことを示します。
+- この診断には会話内容、呼び名、ID、認証情報、操作の引数を記録しません。設定画面からの会話先変更は音声操作の記録に含めません。
+
+### 管理用に1回だけ指定する
+
+既存のチャットの ID を直接指定して発信するには、下の `SIDE_CHAT_ID` を置き換えてください。音声と映像の切り替えはアプリの設定に従います。
+
+```powershell
+adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_START_CALL --es thread_id SIDE_CHAT_ID
+```
+
+- 指定は1回限りです。次の通話に引き継ぎません。空文字を指定した場合は発信しません。管理操作には既存の `android.permission.DUMP` が必要です。
+- 開始要求を送った後は準備応答がなくても発信をやり直しません。終了を確認できない場合は起動語の待機を一時停止し、同じペアリングと VM で終了通知だけを再送します。終了を確認できず待機が戻らない場合は、通話が終わったことを確認して起動語を再度有効にしてください。
+- 動作確認では、対象チャットで質問してから発信し、通話後に同じチャットで追質問します。メインや別のチャットへ内容が混入していないことも確認してください。発信操作の成功は開始の受付を表します。接続と会話先の確認は実機で行います。
 
 ## 音量・明るさ・音楽アプリの操作
 
