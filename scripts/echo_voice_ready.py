@@ -1,11 +1,18 @@
-"""Optional VM hooks for an early caption and a completed, uniquely named WAV."""
+"""Muse VM voice replies and optional notification hooks for existing renderers."""
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
+import subprocess
+import sys
 import tempfile
+import time
+import wave
 
 
 def write_notice(directory, params, *, version=1):
@@ -77,7 +84,179 @@ def publish(directory, reply_to_message_id, file, *, invoke=None):
         return invoke("echomuse.voice_ready", params)
 
 
+# Standalone path for a VM without a custom speech daemon. Keep the hooks
+# above importable so an existing renderer can publish the same notices.
+DEFAULT_MODEL = "irodori-tts-v5-mf"
+# Use the upstream install layout so its signed "update" can replace the CLI.
+INSTALLER = "https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh"
+INSTALLER_SHA256 = "e6bba4e886ae479351ccea18352fa9881f0b19bbafe3f461ec3ea353d90a54cd"
+TAG = re.compile(
+    r"\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) "
+    r"(JST|UTC|Z|[+-]\d\d:\d\d)\]\s*\[device_id=([a-zA-Z0-9_-]{1,128})\]"
+)
+
+
+def parse_tag(tag):
+    match = TAG.fullmatch(tag.strip())
+    if not match:
+        raise ValueError("Pass the original timestamp and device tag")
+    day, clock, zone, device = match.groups()
+    weekday = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[datetime.fromisoformat(day).weekday()]
+    if not tag.strip().startswith(f"[{weekday} "):
+        raise ValueError("Weekday does not match the original timestamp")
+    offset = {"JST": "+09:00", "UTC": "+00:00"}.get(zone, zone)
+    return timed_params(device, f"{day}T{clock}{offset}")
+
+
+def find_cli(explicit):
+    if explicit:
+        return explicit.absolute()
+    cli = Path.home() / ".local/bin/irodori-cpu"
+    if cli.exists():
+        return cli
+    other = shutil.which("irodori-cpu")
+    if other:
+        return Path(other).absolute()
+    if cli.is_symlink() or (Path.home() / ".local/share/irodori-cpu").exists():
+        raise ValueError("Check the previous installation or specify --cli")
+    script = subprocess.check_output(
+        ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", INSTALLER], timeout=60)
+    if hashlib.sha256(script).hexdigest() != INSTALLER_SHA256:
+        raise ValueError("Installer checksum mismatch")
+    subprocess.run(["sh", "-s", "--", "--version", "0.2.1", "--no-modify-path"],
+                   input=script, check=True, timeout=180)
+    return cli
+
+
+def run_cli(config, *arguments):
+    # No shell. The caller receives only the final caption and link on stdout.
+    subprocess.run([config["cli"], *arguments], check=True, stdout=subprocess.DEVNULL,
+                   timeout=90 if arguments[0] == "say" else 1800)
+
+
+def is_v2(marker):
+    data = json.loads(marker.read_bytes())
+    return isinstance(data, dict) and data.get("version") == 2
+
+
+def prepare(directory, config):
+    run_cli(config, "pull", config["model"])
+    run_cli(config, "options", config["model"], "--json")
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / "echo-voice-ready.json"
+    if not marker.exists():
+        write_notice(directory, {}, version=2)
+    elif not is_v2(marker):
+        raise ValueError("Existing notification is not version 2. Check the current integration first.")
+
+
+def render(directory, config, tag, text):
+    turn = parse_tag(tag)
+    if turn["device_id"] != config["device"]:
+        raise ValueError("This turn belongs to a different device")
+    if not text or "\x00" in text or len(text.encode()) > 4096 or re.search(r"(?:https?|sandbox)://", text, re.I):
+        raise ValueError("Expected a short reply without attachments")
+
+    # Avoid guessing the next sequence of a pre-existing renderer. Reserve
+    # the caption name exclusively before starting the first transfer.
+    stem = f"reply_voice{time.time_ns()}"
+    caption = directory / (stem + ".txt")
+    wav = directory / (stem + ".wav")
+    if wav.exists() or wav.is_symlink():
+        raise FileExistsError("WAV name in use")
+    with caption.open("x", encoding="utf-8") as output:
+        output.write(text)
+    publish_caption(directory, **turn, text=text)
+
+    # The final basename never refers to a partial WAV.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        pending = Path(tmp) / wav.name
+        run_cli(config, "say", config["model"], "--voice", config["voice"],
+                "--text", text, "-o", str(pending))
+        check_wav(pending.parent, pending.name)
+        with wave.open(str(pending), "rb") as audio:
+            frames = audio.getnframes()
+            if not 0 < frames <= 60 * audio.getframerate():
+                raise ValueError("Empty or overlong WAV")
+            expected = frames * audio.getnchannels() * audio.getsampwidth()
+            if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
+                raise ValueError("Empty, truncated or overlong WAV")
+        os.link(pending, wav)
+        try:
+            publish_timed(directory, **turn, file=wav.name)
+        except (ValueError, OSError):
+            print("WAV ready, using the normal link only", file=sys.stderr)
+    return f"{text}\n[voice](sandbox://irodori/{wav.name})"
+
+
+def instructions(config):
+    script = shlex.quote(str(Path(__file__).resolve()))
+    return f"""Echo Show（device_id={config["device"]}）限定。メインとサイドの両方で有効。
+ユーザー発話の先頭にある日時と device_id のタグをそのまま使う。時刻の推測や補完はしない。
+各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない短い返信本文を渡す。
+python3 -I {script} reply --tag TAG
+標準出力の本文と音声リンクをそのまま同じスレッドに返す。ほかの読み上げ処理は重ねない。
+タグを特定できないときやコマンドが失敗したときは本文のみ返す。"""
+
+
+def voice_command():
+    parser = argparse.ArgumentParser(description="Set up and run Echo Show voice replies")
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("setup")
+    setup.add_argument("--device-id", required=True)
+    setup.add_argument("--cli", type=Path)
+    setup.add_argument("--voice", type=Path)
+    setup.add_argument("--model", default=DEFAULT_MODEL)
+    commands.add_parser("rules")
+    commands.add_parser("reply").add_argument("--tag", required=True)
+    commands.add_parser("update").add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    directory = Path.home() / "irodori"
+    settings = Path.home() / ".local/share/echo-muse/voice.json"
+    if args.command == "setup":
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", args.device_id):
+            raise ValueError("Invalid device ID")
+        if args.voice and not args.voice.is_file():
+            raise ValueError("Expected a local voice file")
+        cli = find_cli(args.cli)
+        # Keep the installer's symlink: update replaces its versioned target.
+        config = dict(device=args.device_id, cli=str(cli), model=args.model,
+                      voice=str(args.voice.resolve(strict=True)) if args.voice else "none")
+        if settings.exists() and json.loads(settings.read_bytes()) != config:
+            raise ValueError("Existing configuration differs. Check voice.json before replacing it.")
+        prepare(directory, config)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        if not settings.exists():
+            with settings.open("x", encoding="utf-8") as output:
+                json.dump(config, output)
+        print("Ready: model and version 2 notification checked")
+        return
+    config = json.loads(settings.read_bytes())
+    if args.command == "rules":
+        print(instructions(config))
+        return
+    if args.command == "update":
+        subprocess.run([config["cli"], "update"] + (["--check"] if args.check else []), check=True)
+        if not args.check:
+            prepare(directory, config)
+        return
+    text = sys.stdin.read().strip()
+    try:
+        print(render(directory, config, args.tag, text))
+    except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
+        print(f"Text only: {type(error).__name__}", file=sys.stderr)
+        print(text)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("setup", "reply", "rules", "update"):
+        os.umask(0o077)
+        try:
+            voice_command()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            sys.exit(f"Voice setup or update failed: {error}")
+        sys.exit(0)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Directory served as sandbox://irodori/")
     parser.add_argument("message_id", nargs="?")

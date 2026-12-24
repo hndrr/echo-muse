@@ -1,0 +1,113 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import echo_voice_ready as voice
+
+
+class VoiceReplyTest(unittest.TestCase):
+    tag = "[Mon 2024-01-01 09:00:30 JST] [device_id=gadget-example]"
+    binding = dict(version=2, device_id="gadget-example", utterance_time="2024-01-01T09:00:30+09:00")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.directory = self.home / "irodori"
+        self.marker = self.directory / "echo-voice-ready.json"
+        self.cli = self.home / "test-cli"
+        self.cli.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+import json
+import sys
+
+args = sys.argv[1:]
+with (Path.home() / 'calls').open('a') as log:
+    print(json.dumps(args), file=log)
+if args[0] == 'say':
+    folder = Path.home() / 'irodori'
+    marker = folder / 'echo-voice-ready.json'
+    target = Path(args[args.index('-o') + 1])
+    if marker.is_file():
+        (Path.home() / 'before').write_bytes(marker.read_bytes())
+    assert (folder / (target.stem + '.txt')).read_text() == args[args.index('--text') + 1]
+    assert not (folder / target.name).exists()
+    if 'fail' in args:
+        sys.exit(1)
+    # One silent PCM frame. Exercise the container checks without a synthesizer.
+    data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
+    target.write_bytes(data[:-1] if 'truncated' in args else data)
+''', encoding="utf-8")
+        self.cli.chmod(0o700)
+        self.setup_args = ["setup", "--device-id", self.binding["device_id"], "--cli", str(self.cli)]
+
+    def call(self, *args, text="", check=True):
+        return subprocess.run([sys.executable, "-I", voice.__file__, *args],
+                              text=True, capture_output=True, check=check, input=text,
+                              env=dict(os.environ, HOME=str(self.home)))
+
+    def calls(self):
+        return [json.loads(line) for line in (self.home / "calls").read_text().splitlines()]
+
+    def test_complete_flow_preserves_voice_and_reuses_terminal_marker(self):
+        speaker = self.home / "local.voice.gguf"
+        speaker.touch()
+        options = [*self.setup_args, "--voice", str(speaker), "--model", "irodori-tts-v5-pdd2"]
+        self.call(*options)
+        self.assertEqual({"version": 2}, json.loads(self.marker.read_bytes()))
+        rules = self.call("rules").stdout
+        self.assertIn("device_id=gadget-example", rules)
+        self.assertIn("reply --tag TAG", rules)
+        text = "こんにちは。' \" $HOME"
+        result = self.call("reply", "--tag", self.tag, text=text)
+        self.assertEqual({**self.binding, "text": text}, json.loads((self.home / "before").read_bytes()))
+        notice = json.loads(self.marker.read_bytes())
+        self.assertEqual({**self.binding, "file": notice["file"]}, notice)
+        self.assertRegex(notice["file"], r"^reply_voice[0-9]{1,20}\.wav$")
+        self.assertEqual(result.stdout, f"{text}\n[voice](sandbox://irodori/{notice['file']})\n")
+        self.assertTrue((self.directory / notice["file"]).exists())
+        self.assertEqual(self.calls()[-1][:4], ["say", "irodori-tts-v5-pdd2", "--voice", str(speaker)])
+        self.call(*options)
+        self.assertEqual(notice, json.loads(self.marker.read_bytes()))
+        self.assertNotEqual(self.call(*self.setup_args, check=False).returncode, 0)
+        self.call("update", "--check")
+        self.assertEqual(["update", "--check"], self.calls()[-1])
+        self.call("update")
+        self.assertEqual(["update", "pull", "options"], [c[0] for c in self.calls()[-3:]])
+        self.assertEqual(notice, json.loads(self.marker.read_bytes()))
+
+    def test_no_unbound_notice(self):
+        self.call(*self.setup_args)
+        for tag in ["", self.tag.replace("JST", "unknown"), self.tag.replace("example", "other"),
+                    self.tag.replace("Mon", "Tue"), self.tag.replace("01-01", "02-31")]:
+            result = self.call("reply", "--tag", tag, text="answer")
+            self.assertEqual("answer\n", result.stdout)
+        self.assertEqual({"version": 2}, json.loads(self.marker.read_bytes()))
+        self.assertEqual(["pull", "options"], [c[0] for c in self.calls()])
+
+    def test_only_valid_wav_can_trigger_playback(self):
+        self.call(*self.setup_args)
+        for text in ["fail", "truncated"]:
+            result = self.call("reply", "--tag", self.tag, text=text)
+            self.assertEqual(text + "\n", result.stdout)
+            self.assertEqual({**self.binding, "text": text}, json.loads(self.marker.read_bytes()))
+            self.assertFalse(list(self.directory.glob("*.wav")))
+
+    def test_notice_failure_keeps_the_regular_link(self):
+        self.call(*self.setup_args)
+        self.marker.unlink()
+        self.marker.mkdir()
+        result = self.call("reply", "--tag", self.tag, text="answer")
+        self.assertIn("answer\n[voice](sandbox://irodori/", result.stdout)
+
+    def test_bootstrap_rejects_changed_installer(self):
+        with patch.object(Path, "home", return_value=self.home), patch.object(voice.shutil, "which", return_value=None), \
+                patch.object(subprocess, "check_output", return_value=b"untrusted"), patch.object(subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                voice.find_cli(None)
+            run.assert_not_called()
