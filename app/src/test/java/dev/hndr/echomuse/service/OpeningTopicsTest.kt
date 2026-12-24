@@ -1,0 +1,121 @@
+package dev.hndr.echomuse.service
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalTime
+import kotlin.random.Random
+
+class OpeningTopicsTest {
+    private val general = "映画や音楽"
+    private val night = OpeningTopics.NIGHT_TOPIC
+    private val random = OpeningTopics().toggle(general).toggle(night)
+
+    @Test fun eightPresetsAndCustomTopicsKeepTheirSelectionsWhenRenamed() {
+        assertEquals(8, OpeningTopics.presets.distinct().size)
+        assertEquals(1, OpeningTopics.presets.count { it == night })
+        val plan = random.copy(custom = listOf("旅"), fixed = "旅", hours = mapOf("旅" to TopicHours.MORNING))
+            .toggle("旅").rename("旅", "旅の思い出")
+        assertEquals(listOf("旅の思い出"), plan.custom)
+        assertEquals("旅の思い出", plan.fixed)
+        assertTrue(plan.selected("旅の思い出"))
+        assertEquals(TopicHours.MORNING, plan.hoursFor("旅の思い出"))
+        assertEquals(plan, OpeningTopics.decode(plan.encode()))
+        assertEquals(random, plan.remove("旅の思い出"))
+    }
+
+    @Test fun presetChangesKeepRemainingSelectionsAndSchedulesWithoutDuplicates() {
+        assertTrue("最近ハマった話" in OpeningTopics.presets)
+        val previous = OpeningTopics(
+            mode = OpeningMode.RANDOM, pool = listOf("今の気分", general, night, "もしも話"),
+            fixed = "もしも話", custom = listOf(general, "旅"),
+            hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING, "今の気分" to TopicHours.NIGHT),
+        )
+        val expected = random.copy(custom = listOf("旅"), hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        assertEquals(expected.copy(mode = OpeningMode.FREE),
+            OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
+        assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),
+            OpeningTopics.decode(previous.copy(pool = listOf("今の気分")).encode()))
+    }
+
+    @Test fun newTopicsKeepOnlyMatchingNamesFromThePreviousLineup() {
+        assertEquals(listOf("ちょっといい話", "おいしい話", "恋の話", "もう大変！",
+            "腹の立つ話", "映画や音楽", "最近ハマった話", "おやすみ前の話"), OpeningTopics.presets)
+        val removed = listOf("今日の楽しみ", "最近の趣味", "食べたいもの", "今日の振り返り", "恋バナ")
+        val kept = listOf(general, "最近ハマった話", night, "恋の話", "旅")
+        val previous = OpeningTopics(
+            mode = OpeningMode.RANDOM, pool = removed + kept, fixed = "恋バナ",
+            custom = listOf("恋の話", "旅"),
+            hours = mapOf("恋バナ" to TopicHours.NIGHT, "恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING),
+        )
+        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = listOf("旅"),
+            hours = mapOf("恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        assertEquals(expected.copy(mode = OpeningMode.FREE),
+            OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
+        assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),
+            OpeningTopics.decode(previous.copy(pool = removed).encode()))
+    }
+
+    @Test fun randomPicksOnlyFromEligibleTopicsAcrossMidnight() {
+        assertEquals(OpeningMode.RANDOM, random.mode)
+        for (time in listOf("18:00", "23:59", "00:00", "04:59")) {
+            assertEquals(listOf(general, night), random.eligible(LocalTime.parse(time)))
+        }
+        for (time in listOf("05:00", "12:00", "17:59")) {
+            assertEquals(listOf(general), random.eligible(LocalTime.parse(time)))
+        }
+        val seed = Random(1)
+        val messages = List(50) { random.messageAt(LocalTime.MIDNIGHT, seed)!! }
+        assertTrue(messages.any { night in it })
+        assertTrue(messages.any { general in it })
+        assertEquals(2, messages.distinct().size)
+    }
+
+    @Test fun fixedIgnoresHoursAndKeepsRandomPool() {
+        val fixed = random.copy(mode = OpeningMode.FIXED).toggle(night)
+        assertTrue(fixed.messageAt(LocalTime.NOON)!!.contains(night))
+        assertEquals(random.pool, fixed.pool)
+        assertFalse(fixed.copy(mode = OpeningMode.RANDOM).messageAt(LocalTime.NOON)!!.contains(night))
+    }
+
+    @Test fun randomWithoutEligibleTopicsDoesNotSendEvenAnUnspecifiedGreeting() {
+        val options = WebChatOptions(greet = true, topics = OpeningTopics().toggle(night))
+        val chat = WebChatSession("a", options = options, openedAt = LocalTime.NOON)
+        assertNull(chat.openingMessage)
+        assertFalse(chat.canGreet)
+        assertThrows(IllegalStateException::class.java) { chat.acceptInput(ChatInput.Invitation.START) }
+        val atNight = WebChatSession("a", options = options, openedAt = LocalTime.MIDNIGHT)
+        assertTrue(atNight.canGreet)
+        atNight.acceptInput(ChatInput.Invitation.START)
+        assertFalse(atNight.canGreet)
+        for (mode in listOf(ChatMode.PREVIEW, ChatMode.RECOGNITION_TEST)) {
+            val test = WebChatSession("a", mode, options = options, openedAt = LocalTime.MIDNIGHT)
+            assertFalse(test.canGreet)
+        }
+        assertNull(WebChatSession("a", options = options.copy(greet = false), openedAt = LocalTime.MIDNIGHT).openingMessage)
+    }
+
+    @Test fun eachTopicKeepsItsOwnWindowIncludingCustomAndAllDay() {
+        val custom = "旅の思い出"
+        val plan = random.copy(custom = listOf(custom), hours = mapOf(
+            custom to TopicHours(LocalTime.of(6, 10), LocalTime.of(7, 35)),
+            general to TopicHours.DAY, night to TopicHours.ALL,
+        )).toggle(custom)
+        val restored = OpeningTopics.decode(plan.encode())
+        assertEquals(plan, restored)
+        assertEquals(listOf(night, custom), restored.eligible(LocalTime.of(6, 10)))
+        assertEquals(listOf(night), restored.eligible(LocalTime.of(7, 35)))
+        assertEquals(listOf(general, night), restored.eligible(LocalTime.of(11, 0)))
+        assertFalse(restored.remove(custom).encode().contains(custom))
+        assertTrue(TopicHours.ALL.includes(LocalTime.MIDNIGHT))
+    }
+
+    @Test fun oldSettingsKeepTheOriginalGreeting() {
+        assertEquals(OpeningTopics(), OpeningTopics.decode(null))
+        assertEquals(OpeningTopics(), OpeningTopics.decode("invalid"))
+        assertEquals(ChatInput.Invitation.START.message, OpeningTopics().messageAt(LocalTime.NOON))
+        assertFalse(OpeningTopics().copy(mode = OpeningMode.RANDOM).valid)
+        assertFalse(OpeningTopics().copy(mode = OpeningMode.FIXED).valid)
+    }
+}

@@ -82,6 +82,13 @@ def check_start(adb):
     raise RuntimeError("更新済みですが、待機画面・サービス・音声待機の復帰を確認できません")
 
 
+def prepare_chat_ui():
+    """Build the embedded UI."""
+    if not Path("web/node_modules/.bin/esbuild").is_file():
+        run("npm", "--prefix", "web", "ci", "--ignore-scripts", "--no-audit", "--no-fund", timeout=300)
+    run("npm", "--prefix", "web", "run", "device", timeout=120, stage="Webチャット画面の作成")
+
+
 def deploy(options):
     # Don't pass signing passwords to Gradle, adb, or git.
     password = os.environ.pop("ECHO_STORE_PASSWORD", None)
@@ -138,13 +145,15 @@ def deploy(options):
         if options.apk:
             shutil.copyfile(options.apk, unsigned)
         else:
-            commit = run("git", "rev-parse", "--short=12", "HEAD")
+            prepare_chat_ui()
+            commit = run("git", "rev-parse", "--short=12", "HEAD") if Path(".git").exists() else "snapshot"
             print(f"専用鍵と端末を確認しました。ローカル版 {code} をビルドします", flush=True)
             build = subprocess.run(["./gradlew", ":app:assemblePersonal", f"-PechoVersionCode={code}",
                                     f"-PechoVersionLabel=local-{commit}"])
             if build.returncode:
                 raise RuntimeError("ビルドに失敗したためインストールを中止します")
             shutil.copyfile("app/build/outputs/apk/personal/app-personal-unsigned.apk", unsigned)
+            run(sys.executable, "scripts/ci/check_personal_chat.py", stage="Webチャット用 APK の内容確認")
         if apk_version(tools, unsigned) != code:
             raise RuntimeError(f"端末と同じ -PechoVersionCode={code} でビルドしてください")
         if not password and sys.platform == "darwin" and keystore == home / "owner.p12":

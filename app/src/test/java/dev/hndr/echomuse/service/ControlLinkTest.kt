@@ -10,8 +10,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
@@ -58,6 +60,7 @@ class ControlLinkTest {
     }
 
     private val owner get() = store.loadPairing()!!.pairingId
+    private val side = "00000000-0000-4000-8000-000000000001"
 
     private inner class Link(val session: LinkSession, val outcome: Deferred<LinkOutcome>, val stop: CompletableDeferred<Unit>)
 
@@ -89,6 +92,427 @@ class ControlLinkTest {
     private fun body(id: String) = JSONObject().put("call_id", id).toString()
     private fun sent(id: String) = "/voice/end-call ${body(id)}"
     private fun waiting() = runtime.pendingEndCallCountForTest()
+
+    @Test fun webChatRequiresTheCurrentPairingAndDoesNotReplaceTheWakeWordSetting() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        assertFalse(runtime.startWebChat())
+        val first = open()
+        register(first)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        assertEquals(owner, chat.owner)
+        assertEquals(ScreenStage.WEB_CHAT, state.effectiveStage)
+        assertFalse(runtime.startWebChat())
+        runtime.startVoiceCall()
+        assertSame(chat, state.webChat)
+        assertEquals(CallPhase.IDLE, state.callPhase)
+
+        pair("B")
+        assertNull(state.webChat)
+        assertTrue(state.wakeWordEnabled)
+        assertTrue(runCatching { runtime.chatWithMuse(chat, note()) }.isFailure)
+        assertTrue(muse.requests.isEmpty())
+        close(first)
+    }
+
+    @Test fun tapAndHeyMuseUseTheSameThreadAndConsents() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val values = mutableMapOf<String, Any>(
+            "webChat" to true, "useSideChat.$owner" to true, "sideSession.$owner" to side,
+            "greet.$owner.true" to true, "nudge.$owner.true" to 15,
+        )
+        val type = android.content.SharedPreferences::class.java
+        val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            val key = args[0] as String
+            when (method.name) {
+                "contains" -> values.containsKey(key)
+                "getBoolean", "getString", "getInt" -> values[key] ?: args[1]
+                else -> error("Unexpected settings write")
+            }
+        } as android.content.SharedPreferences
+        val settings = CallPreferences(prefs, true)
+        for (seconds in listOf(0, 5, 10, 15, 30, 60)) {
+            values["nudge.$owner.true"] = seconds
+            assertEquals(seconds, settings.optionsFor(owner).nudgeSeconds)
+            assertEquals(0, settings.optionsFor(owner, side = false).nudgeSeconds)
+        }
+        values["nudge.$owner.true"] = 3
+        assertEquals(0, settings.optionsFor(owner).nudgeSeconds)
+        values["nudge.$owner.true"] = 15
+        val topics = OpeningTopics().toggle("映画や音楽").toggle(OpeningTopics.NIGHT_TOPIC)
+        values["openingTopics.$owner.true"] = topics.encode()
+        assertFalse(runtime.startSelectedCall(wake = true, settings = settings))
+        assertEquals(CallPhase.IDLE, state.callPhase)
+        val link = open()
+        register(link)
+        val opened = mutableSetOf<String>()
+        for (wake in listOf(false, true)) {
+            assertTrue(runtime.startSelectedCall(wake, settings))
+            val chat = state.webChat!!
+            assertNotEquals(side, chat.sideSessionId)
+            assertTrue(opened.add(checkNotNull(chat.sideSessionId)))
+            assertEquals(WebChatOptions(true, 15, topics), chat.options)
+            assertEquals(wake, chat.muteUntilMs > 0)
+            runtime.endWebChat(chat)
+        }
+        values["newSideChat.$owner"] = false
+        assertTrue(runtime.startSelectedCall(true, settings))
+        assertEquals(side, state.webChat!!.sideSessionId)
+        runtime.endWebChat(state.webChat!!)
+        values["useSideChat.$owner"] = false
+        assertTrue(runtime.startSelectedCall(true, settings))
+        val main = state.webChat!!
+        assertNull(main.sideSessionId)
+        assertEquals(WebChatOptions(), main.options)
+        assertTrue(muse.requests.isEmpty())
+        runtime.endWebChat(main)
+        close(link)
+    }
+
+    @Test fun recordingTestCanRunOfflineAndCanNeverPost() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        assertFalse(state.linkConnected)
+        assertTrue(runtime.startWebChat(testOnly = true, sideSessionFor = { error("No chat on a test") }))
+        val test = state.webChat!!
+        assertNotNull(test.listen())
+        val link = open()
+        register(link)
+        assertTrue(runCatching { runtime.chatWithMuse(test, note()) }.isFailure)
+        assertTrue(muse.requests.isEmpty())
+        runtime.endWebChat(test)
+        close(link)
+    }
+
+    @Test fun punctuationIsNotShownAsTheVoiceTranscript() {
+        for (text in listOf("。", "…", "？！", "ー", "々", "  ")) assertFalse(hasSpeech(text))
+        for (text in listOf("うん。", "え？", "あ。", "3", "７", "OK!")) assertTrue(hasSpeech(text))
+    }
+
+    private fun note(): ChatInput.Voice {
+        val recorder = dev.hndr.echomuse.audio.MuseVoiceNote()
+        val frame = ShortArray(640)
+        repeat(12) { recorder.push(frame, true) }
+        repeat(11) { recorder.push(frame, false) }
+        return ChatInput.Voice(checkNotNull(recorder.push(frame, false)))
+    }
+
+    @Test fun aVoiceNoteIsOneWavInTheSelectedThreadWithoutAnExtraTextMessage() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat(sideSessionFor = { side }, optionsFor = {
+            WebChatOptions(greet = true, nudgeSeconds = 5,
+                topics = OpeningTopics().toggle("映画や音楽"))
+        }))
+        val chat = state.webChat!!
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/subscribe" -> if (muse.requests.size == 1) 404 to "" else 200 to
+                    """{"type":"event","event":"message.assistant","payload":{"session_id":"$side","message_id":"a","reply_to_message_id":"mine","display_text":"はい"}}"""
+                "/chat/stream" -> 200 to """{"message_id":"mine","session_id":"$side","is_thread":true}"""
+                else -> 404 to ""
+            }
+        }
+        val recorder = dev.hndr.echomuse.audio.MuseVoiceNote()
+        val frame = ShortArray(640)
+        repeat(425) { recorder.push(frame, true) }
+        repeat(11) { recorder.push(frame, false) }
+        val wav = recorder.push(frame, false)!!
+        val heard = mutableListOf<String>()
+        withTimeout(10000) {
+            for (input in listOf(ChatInput.Invitation.START, ChatInput.Voice(wav), ChatInput.Invitation.IDLE))
+                runtime.chatWithMuse(chat, input) { heard += it.text }
+        }
+        assertEquals(listOf("はい", "はい", "はい"), heard)
+        val posts = muse.requests.filter { it.startsWith("/chat/stream ") }.map { JSONObject(it.substringAfter(" ")) }
+        assertEquals(listOf("「映画や音楽」を話題に、そっちから短く話しかけて。", "", ChatInput.Invitation.IDLE.message),
+            posts.map { it.getString("message") })
+        assertTrue(posts.all { it.getString("session_id") == side && it.getString("output_modality") == "text" })
+        val file = posts[1].getJSONArray("items").getJSONObject(0)
+        assertEquals("audio/wav", file.getString("mime_type"))
+        assertArrayEquals(wav, java.util.Base64.getDecoder().decode(file.getString("data_base64")))
+        runtime.endWebChat(chat)
+        close(link)
+    }
+
+    @Test fun firstSideUtteranceCreatesOneChatAndNextTurnSubscribesBeforeSending() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat(sideSessionFor = { assertEquals(owner, it); side }))
+        val chat = state.webChat!!
+        assertTrue(muse.requests.isEmpty())
+        var posts = 0
+        var subscriptions = 0
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/stream" -> {
+                    posts++
+                    200 to """{"result":{"message_id":"u$posts","session_id":"$side","is_thread":true}}"""
+                }
+                "/chat/subscribe" -> when (++subscriptions) {
+                    1 -> 404 to ""
+                    2 -> 200 to """{"type":"event","event":"message.assistant","payload":{"session_id":"$side","message_id":"a1","display_text":"最初"}}"""
+                    else -> 200 to """
+                        {"type":"event","event":"message.assistant","payload":{"session_id":"$side","message_id":"old","display_text":"前回"}}
+                        {"type":"event","event":"message.user","payload":{"session_id":"$side","message_id":"u2"}}
+                        {"type":"event","event":"message.assistant","payload":{"session_id":"main","message_id":"x","reply_to_message_id":"u2","display_text":"別の会話"}}
+                        {"type":"event","event":"message.assistant","payload":{"session_id":"$side","message_id":"a2","display_text":"続き"}}
+                    """.trimIndent()
+                }
+                else -> 404 to ""
+            }
+        }
+        val heard = mutableListOf<String>()
+        withTimeout(5_000) {
+            repeat(2) { runtime.chatWithMuse(chat, note()) { heard += it.text } }
+        }
+        assertEquals(listOf("最初", "続き"), heard)
+        val calls = muse.requests.filter { it.startsWith("/chat/stream ") || it.startsWith("/chat/subscribe ") }
+        assertEquals(listOf("/chat/subscribe", "/chat/stream", "/chat/subscribe", "/chat/subscribe", "/chat/stream"),
+            calls.map { it.substringBefore(' ') })
+        val bodies = calls.map { JSONObject(it.substringAfter(' ')) }
+        assertTrue(bodies.all { it.getString("session_id") == side })
+        assertEquals(listOf("", ""), bodies.mapNotNull { it.opt("message") })
+        runtime.endWebChat(chat)
+        assertTrue(runtime.startWebChat())
+        assertNull(state.webChat!!.sideSessionId)
+        runtime.endWebChat(state.webChat!!)
+        close(link)
+    }
+
+    @Test fun aFastFirstReplyCanBeRecoveredOnlyFromTheMatchingSideExecution() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat(sideSessionFor = { side }))
+        val chat = state.webChat!!
+        fun row(role: String, id: String, root: String) = """
+            {"payload":{"session_id":"$side","is_thread":true,"role":"$role","message_id":"$id",
+             "chat_context":{"device_id":"gadget-112233"},"metadata":{"root_message_execution_id":"$root"},
+             "display_text":"$id","status":"completed","display_text_ready":true}}
+        """.trimIndent()
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/subscribe" -> if (muse.requests.size == 1) 404 to "" else 200 to "\n"
+                "/chat/stream" -> 200 to """{"message_id":"mine","session_id":"$side","is_thread":true}"""
+                "/chat/history?session_id=$side&limit=100" -> 200 to """{"chat_events":[
+                    ${row("user", "mine", "current")}, ${row("assistant", "foreign", "old")}, ${row("assistant", "reply", "current")}
+                ]}"""
+                else -> 404 to ""
+            }
+        }
+        val seen = mutableListOf<String>()
+        withTimeout(5000) { runtime.chatWithMuse(chat, note()) { seen += it.text } }
+        assertEquals(listOf("reply"), seen)
+        assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        runtime.endWebChat(chat)
+        close(link)
+    }
+
+    @Test fun aSideFailureNeverRetriesOrPostsToMain() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat(sideSessionFor = { side }))
+        val chat = state.webChat!!
+        muse.answer = { 503 to "" }
+        suspend fun attempt() = withTimeout(5000) { runCatching { runtime.chatWithMuse(chat, note()) }.isFailure }
+        assertTrue(attempt())
+        assertTrue(muse.requests.single().startsWith("/chat/subscribe "))
+        muse.answer = { body ->
+            if (body.contains("\"message\"")) 200 to """{"message_id":"mine","session_id":"main","is_thread":false}"""
+            else 200 to "\n"
+        }
+        assertTrue(attempt())
+        assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        assertTrue(muse.requests.all { JSONObject(it.substringAfter(' ')).getString("session_id") == side })
+        runtime.endWebChat(chat)
+        close(link)
+    }
+
+    @Test fun vmVoiceLoadsOnlyFromTheOriginalChatLink() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        val wav = "RIFF,\u0000\u0000\u0000WAVE" + "0".repeat(40)
+        muse.answer = { body ->
+            if (body.contains("\"message\"")) 200 to """{"result":{"message_id":"mine","session_id":"main"}}"""
+            else if (muse.requests.last().startsWith("/fs/")) 200 to wav
+            else 200 to """{"type":"event","event":"message.assistant","payload":{"session_id":"main","message_id":"a","reply_to_message_id":"mine","display_text":"朝だよ。[voice](sandbox://irodori/reply.wav)"}}"""
+        }
+        val replies = mutableListOf<WebChatReply>()
+        withTimeout(5000) { runtime.chatWithMuse(chat, note()) { replies.add(it) } }
+        assertEquals("朝だよ。", replies.single().text)
+        val request = JSONObject(muse.requests.single { it.startsWith("/chat/stream ") }.substringAfter(" "))
+        assertFalse(request.has("session_id"))
+        assertEquals("", request.getString("message"))
+        assertEquals("audio/wav", request.getJSONArray("items").getJSONObject(0).getString("mime_type"))
+        assertEquals("text", request.getString("output_modality"))
+        val fetch = replies.single().voices.single()
+        assertArrayEquals(wav.toByteArray(), withTimeout(5000) { fetch.single() })
+        runtime.endWebChat(chat)
+        assertTrue(runCatching { fetch.single() }.isFailure)
+        assertEquals(listOf("/fs/raw/irodori/reply.wav "), muse.requests.filter { it.substringBefore(" ").endsWith(".wav") })
+        close(link)
+    }
+
+    @Test fun commandCanPlayBeforeTheChatLink() = earlyVoiceTest(command = true)
+    @Test fun fileCanPlayBeforeTheChatLink() = earlyVoiceTest(command = false)
+    @Test fun timestampCanPlayBeforeTheChatLink() = earlyVoiceTest(command = false, timed = true)
+
+    private fun earlyVoiceTest(command: Boolean, timed: Boolean = false) = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        val wav = "RIFF,\u0000\u0000\u0000WAVE" + "0".repeat(40)
+        val marker = "/fs/raw/irodori/echo-voice-ready.json "
+        val filename = if (timed) "reply_voice1234.wav" else "ready.wav"
+        val current = if (timed) JSONObject().put("version", 2).put("device_id", "gadget-112233")
+            .put("utterance_time", "2024-01-01T09:00:30+09:00").put("file", filename)
+        else JSONObject().put("version", 1).put("reply_to_message_id", "mine").put("file", filename)
+        val old = JSONObject(current.toString()).put("file", "old.wav")
+        if (timed) old.put("utterance_time", "2024-01-01T09:00:15+09:00") else old.put("reply_to_message_id", "old")
+        fun notifyVoice(params: JSONObject) = runtime.acceptVoiceNotice(link.session, owner, params).getBoolean("accepted")
+        if (!timed) assertFalse(notifyVoice(current))
+        muse.holdChatOpen = true
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/stream" -> 200 to """{"result":{"message_id":"mine","session_id":"main"}}"""
+                "/chat/subscribe" -> 200 to "\n"
+                "/chat/history?limit=10" -> 200 to """{"result":{"chat_events":[
+                    {"occurred_at_ms":1704067230900,"payload":{"role":"user","session_id":"main","message_id":"mine","chat_context":{"device_id":"gadget-112233"}}}
+                ]}}"""
+                "/fs/raw/irodori/echo-voice-ready.json" ->
+                    200 to (if (muse.requests.count { it == marker } == 1) old else current).toString()
+                "/fs/raw/irodori/$filename" -> 200 to wav
+                "/fs/raw/irodori/reply_voice1234.txt" -> 200 to "おはよう。\n[voice](sandbox://irodori/reply_voice1234.wav)"
+                else -> 404 to ""
+            }
+        }
+        val heard = CompletableDeferred<ByteArray>()
+        val shown = CompletableDeferred<String>()
+        val turn = async {
+            runtime.chatWithMuse(chat, note()) {
+                assertTrue(it.fromNotice)
+                if (it.text.isNotEmpty()) shown.complete(it.text)
+                if (it.voices.isNotEmpty()) heard.complete(it.voices.single().single())
+            }
+        }
+        try {
+            if (command) {
+                waitUntil { notifyVoice(current) }
+                assertFalse(notifyVoice(current))
+            }
+            assertArrayEquals(wav.toByteArray(), withTimeout(5000) { heard.await() })
+            assertEquals(listOf("/fs/raw/irodori/$filename "), muse.requests.filter { it.endsWith(".wav ") })
+            if (timed) assertEquals("おはよう。", withTimeout(5000) { shown.await() })
+            assertEquals(if (timed) 1 else 0, muse.requests.count { it.endsWith(".txt ") })
+            if (!command) assertEquals(2, muse.requests.count { it == marker })
+            assertEquals(if (timed) 1 else 0, muse.requests.count { it.startsWith("/chat/history?") })
+            assertFalse(muse.requests.any { it.startsWith("/fs/upload") })
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+        } finally {
+            turn.cancelAndJoin()
+            if (!timed) assertFalse(notifyVoice(current))
+            runtime.endWebChat(chat)
+            close(link)
+        }
+    }
+
+    @Test fun textOnlyMarkerPrecedesWavAndPollingDoesNotDuplicateEither() = textThenVoice(null)
+    @Test fun sideChatUsesItsOwnHistoryForEarlyCaptionAndAudio() = textThenVoice(side)
+
+    private fun textThenVoice(session: String?) = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat(sideSessionFor = { session }))
+        val chat = state.webChat!!
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val target = session ?: "main"
+        val thread = session != null
+        val scope = if (thread) "session_id=$session&" else ""
+        val finished = CompletableDeferred<Unit>()
+        val results = kotlinx.coroutines.channels.Channel<WebChatReply>(4)
+        val marker = JSONObject().put("version", 2).put("device_id", "gadget-112233")
+            .put("utterance_time", "2024-01-01T09:00:30+09:00").put("text", "おはよう。")
+        val wav = "RIFF,\u0000\u0000\u0000WAVE" + "0".repeat(40)
+        muse.holdChatOpen = true
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/stream" -> 200 to """{"result":{"message_id":"mine","session_id":"$target","is_thread":$thread}}"""
+                "/chat/subscribe" -> 200 to "\n"
+                "/chat/history?${scope}limit=10" -> 200 to """{"result":{"chat_events":[
+                    {"occurred_at_ms":1704067230900,"payload":{"role":"user","session_id":"$target","is_thread":$thread,"message_id":"mine","chat_context":{"device_id":"gadget-112233"}}}
+                ]}}"""
+                "/fs/raw/irodori/echo-voice-ready.json" -> {
+                    val json = JSONObject(marker.toString())
+                    if (reads.incrementAndGet() == 1) json.put("utterance_time", "2024-01-01T09:00:15+09:00").put("text", "古い発話")
+                    if (finished.isCompleted) json.put("file", "reply_voice9.wav")
+                    200 to json.toString()
+                }
+                "/fs/raw/irodori/reply_voice9.wav" -> 200 to wav
+                else -> 404 to ""
+            }
+        }
+        val turn = async { runtime.chatWithMuse(chat, note()) { results.send(it) } }
+        try {
+            val first = withTimeout(5000) { results.receive() }
+            assertEquals("おはよう。", first.text)
+            assertTrue(first.textOnlyNotice && first.voices.isEmpty())
+            waitUntil { reads.get() >= 4 }
+            assertTrue(results.tryReceive().isFailure)
+            assertFalse(muse.requests.any { it.endsWith(".wav ") || it.endsWith(".txt ") })
+            finished.complete(Unit)
+            val second = withTimeout(5000) { results.receive() }
+            assertTrue(second.text.isEmpty())
+            assertArrayEquals(wav.toByteArray(), withTimeout(5000) { second.voices.single().single() })
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/history?") })
+            assertEquals(1, muse.requests.count { it.endsWith(".wav ") })
+            assertFalse(muse.requests.any { it.endsWith(".txt ") })
+        } finally {
+            turn.cancelAndJoin()
+            runtime.endWebChat(chat)
+            close(link)
+        }
+    }
+
+    @Test fun rejectedMainChatSubscriptionDoesNotSendOrRetryTheMessage() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = state.webChat!!
+        muse.answer = { 503 to """{"ok":false}""" }
+        val failed = withTimeout(5000) { runCatching { runtime.chatWithMuse(chat, note()) }.isFailure }
+        assertTrue(failed)
+        assertTrue(muse.requests.single().startsWith("/chat/subscribe"))
+        runtime.endWebChat(chat)
+        close(link)
+    }
+
+    @Test fun staleExitDoesNotStopANewerTurnOrStartACall() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val previous = state.webChat!!
+        runtime.endWebChat(previous)
+        assertTrue(runtime.startWebChat())
+        val current = state.webChat!!
+        runtime.endWebChat(previous, switchToCall = true)
+        assertSame(current, state.webChat)
+        assertNull(previous.listen())
+        runtime.endWebChat(current)
+        assertTrue(runCatching { runtime.chatWithMuse(current, note()) }.isFailure)
+        assertTrue(muse.requests.isEmpty())
+        close(link)
+    }
 
     @Test fun lostLinkIsShownUntilTheNextSessionRegisters() = runBlocking {
         val first = open()

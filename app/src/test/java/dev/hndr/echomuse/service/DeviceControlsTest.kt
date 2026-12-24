@@ -51,6 +51,7 @@ class DeviceControlsTest {
         assertEquals(
             setOf(
                 "sound.play",
+                "echomuse.voice_ready",
                 "echomuse.health",
                 "display.card",
                 "alarm.set",
