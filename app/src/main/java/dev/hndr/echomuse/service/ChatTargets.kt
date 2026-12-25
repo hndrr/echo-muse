@@ -32,25 +32,36 @@ data class ChatTargets(
         switch: Boolean,
         vm: String,
         persist: (ChatTargets) -> Unit,
+        exists: suspend (String) -> Boolean? = { null },
         send: suspend (String, String) -> Unit,
     ): ChatTargets {
         val key = name.trim()
         if (!validName(key)) throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
         if (key in threads) throw CommandFailure("duplicate_chat", "同じ名前の会話先がすでにあります")
-        if ((threads.isNotEmpty() || pending.isNotEmpty()) && vm != vmId) {
+        if (threads.isNotEmpty() && vm != vmId) {
             throw CommandFailure("vm_changed", "接続先の Muse が変わりました")
         }
-        if (key in pending) throw CommandFailure("create_unconfirmed", "作成を確認中です。再接続後に一覧をご確認ください")
-        val id = UUID.randomUUID().toString()
-        val reserved = copy(vmId = vm, pending = pending + (key to id))
-        persist(reserved)
+        // Unconfirmed IDs belong to their original VM and must never be probed on a new one.
+        val current = if (vm == vmId) this else ChatTargets(vmId = vm)
+        val previous = current.pending[key]
+        val id = previous ?: UUID.randomUUID().toString()
+        val reserved = if (previous == null) {
+            current.copy(pending = current.pending + (key to id)).also(persist)
+        } else {
+            // An explicit retry may post again only after a definitive "not found".
+            when (exists(id)) {
+                true -> return current.confirm(key, switch)
+                false -> current
+                null -> throw CommandFailure("create_unconfirmed", "会話先を確認できません。接続後に同じ名前でもう一度お試しください")
+            }
+        }
         // Never forward dictated labels or previous conversations as a prompt.
         send(FIRST_MESSAGE, id)
-        val created = reserved.confirm(key)
-        return if (switch) created.select(key) else created
+        return reserved.confirm(key, switch)
     }
 
-    internal fun confirm(key: String) = copy(
+    internal fun confirm(key: String, switch: Boolean = false) = copy(
+        selected = if (switch) key else selected,
         threads = threads + (key to pending.getValue(key)),
         pending = pending - key,
     )

@@ -115,6 +115,84 @@ class ControlLinkTest {
         close(link)
     }
 
+    @Test fun explicitRetryAfterRejectionReusesTheIdOnlyAfterNotFound() = runBlocking {
+        reloadChats()
+        val first = open()
+        register(first)
+        muse.answer = { 400 to "" }
+        val failure = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE_AND_SELECT) }.exceptionOrNull()
+        assertEquals("create_unconfirmed", (failure as? CommandFailure)?.code)
+        val id = state.chats!!.pending.getValue("料理")
+        assertNull(state.chats!!.threadId)
+        close(first)
+
+        // Reconnecting only probes the saved ID, even if the thread is missing.
+        reloadChats()
+        muse.answer = { 404 to "" }
+        val next = open()
+        register(next)
+        waitUntil { muse.requests.size == 2 }
+        assertEquals(listOf("/chat/stream", "/chat/subscribe"), muse.requests.map { it.substringBefore(' ') })
+        muse.answer = { body ->
+            if (JSONObject(body).has("message")) 200 to """{"message_id":"mine","session_id":"$id","is_thread":true}"""
+            else 404 to ""
+        }
+        val retry = runtime.changeChat(owner, " 料理 ", ChatAction.CREATE_AND_SELECT)
+        assertEquals(id, retry.threadId)
+        assertTrue(retry.pending.isEmpty())
+        assertEquals(retry, ChatTargets.load(files.root, owner))
+        assertEquals(listOf("/chat/stream", "/chat/subscribe", "/chat/subscribe", "/chat/stream"),
+            muse.requests.map { it.substringBefore(' ') })
+        for (request in muse.requests) {
+            assertEquals(id, JSONObject(request.substringAfter(' ')).getString("session_id"))
+        }
+        close(next)
+    }
+
+    @Test fun explicitRetryKeepsTheReservationOnLookupErrorAndNeverRepostsAnExistingThread() = runBlocking {
+        reloadChats()
+        val link = open()
+        register(link)
+        muse.answer = { 503 to "" }
+        val failed = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE_AND_SELECT) }.exceptionOrNull()
+        assertEquals("create_unconfirmed", (failed as? CommandFailure)?.code)
+        val reserved = state.chats!!
+        val retry = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE) }.exceptionOrNull()
+        assertEquals("create_unconfirmed", (retry as? CommandFailure)?.code)
+        assertEquals(reserved, ChatTargets.load(files.root, owner))
+        assertEquals(reserved, state.chats)
+
+        muse.answer = { 200 to "\n" }
+        val recovered = runtime.changeChat(owner, "料理", ChatAction.CREATE)
+        assertEquals(reserved.pending["料理"], recovered.threads["料理"])
+        assertTrue(recovered.pending.isEmpty())
+        assertNull(recovered.threadId)
+        assertEquals(recovered, ChatTargets.load(files.root, owner))
+        assertEquals(listOf("/chat/stream", "/chat/subscribe", "/chat/subscribe"),
+            muse.requests.map { it.substringBefore(' ') })
+        close(link)
+    }
+
+    @Test fun oldVmReservationsDoNotBlockNewChatsOrReachTheNewVm() = runBlocking {
+        ChatTargets(vmId = "previous-vm", pending = mapOf("料理" to side)).save(files.root, owner)
+        reloadChats()
+        val link = open()
+        register(link)
+        muse.answer = { body ->
+            val id = JSONObject(body).getString("session_id")
+            200 to """{"message_id":"mine","session_id":"$id","is_thread":true}"""
+        }
+        val created = runtime.changeChat(owner, "旅行", ChatAction.CREATE_AND_SELECT)
+        assertEquals(FakeMuse.VM, created.vmId)
+        assertTrue(created.pending.isEmpty())
+        assertEquals(created, ChatTargets.load(files.root, owner))
+        val request = muse.requests.single()
+        assertEquals("/chat/stream", request.substringBefore(' '))
+        assertNotEquals(side, created.threadId)
+        assertEquals(created.threadId, JSONObject(request.substringAfter(' ')).getString("session_id"))
+        close(link)
+    }
+
     @Test fun successfulPostSurvivesFailedFinalSaveAndRestartWithoutSwitchingOrResending() = runBlocking {
         ChatTargets("元の会話", mapOf("元の会話" to side), FakeMuse.VM).save(files.root, owner)
         reloadChats()

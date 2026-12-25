@@ -24,8 +24,8 @@ class ChatTargetsTest {
             ids.add(id)
         }
         val persist: (ChatTargets) -> Unit = { it.save(dir, "owner") }
-        val living = empty.create(" リビング ", true, "vm", persist, send)
-        val food = living.create("料理", false, "vm", persist, send)
+        val living = empty.create(" リビング ", true, "vm", persist, send = send)
+        val food = living.create("料理", false, "vm", persist, send = send)
         assertEquals(2, ids.distinct().size)
         assertEquals("リビング", food.selected)
         assertEquals(ids[0], food.threadId)
@@ -53,7 +53,7 @@ class ChatTargetsTest {
         assertEquals("料理", existing.selected)
     }
 
-    @Test fun failedPostIsNotRetriedOrSelected() = runBlocking {
+    @Test fun failedPostStaysUnselectedAndCannotBeRetriedWithoutALookup() = runBlocking {
         var sends = 0
         val before = ChatTargets()
         val dir = temp.newFolder()
@@ -73,10 +73,26 @@ class ChatTargetsTest {
         val restored = requireNotNull(ChatTargets.load(dir, "owner"))
         assertEquals(ChatTargets.MAIN, restored.selected)
         assertEquals(ChatTargets(), ChatTargets.load(dir, "other"))
-        for (vm in listOf("vm", "elsewhere")) {
-            val retry = runCatching { restored.create("料理", true, vm, { fail() }) { _, _ -> fail() } }
-            assertTrue(retry.exceptionOrNull() is CommandFailure)
+        val retry = runCatching { restored.create("料理", true, "vm", { fail() }) { _, _ -> fail() } }
+        assertEquals("create_unconfirmed", (retry.exceptionOrNull() as? CommandFailure)?.code)
+        assertEquals(restored, ChatTargets.load(dir, "owner"))
+    }
+
+    @Test fun aNewVmReservesAFreshIdEvenForTheSameName() = runBlocking {
+        val dir = temp.newFolder()
+        val old = UUID.randomUUID().toString()
+        val before = ChatTargets(vmId = "old", pending = mapOf("料理" to old))
+        before.save(dir, "owner")
+        val created = before.create("料理", true, "new", { it.save(dir, "owner") }, exists = {
+            error("Old VM IDs must not be queried")
+        }) { _, id ->
+            assertNotEquals(old, id)
+            val saved = requireNotNull(ChatTargets.load(dir, "owner"))
+            assertEquals("new", saved.vmId)
+            assertEquals(mapOf("料理" to id), saved.pending)
         }
+        assertEquals("料理", created.selected)
+        assertTrue(created.pending.isEmpty())
     }
 
     @Test fun failedReservationPreventsTheFirstMessage() = runBlocking {

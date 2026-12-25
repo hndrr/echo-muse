@@ -2497,7 +2497,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 )
             }
         }
-        if (_state.value.chats?.pending?.isNotEmpty() == true) {
+        val chats = _state.value.chats
+        if (chats != null && chats.vmId == session.vmId && chats.pending.isNotEmpty()) {
             scope.launch { recoverChats(ownerKey, session) }
         }
         val hasPendingEndCalls = synchronized(pendingEndCallsLock) {
@@ -2788,6 +2789,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { if (it.pairedOwnerKey == owner) it.copy(chats = next) else it }
     }
 
+    // The SDK returns false only for HTTP 404. Other failures leave creation unconfirmed.
+    private suspend fun LinkSession.sideChatExists(id: String): Boolean? = try {
+        withTimeoutOrNull(5_000L) { openSideChat(id).exists }
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        null
+    } catch (_: Exception) {
+        null
+    }
+
     // Only check existence via the SDK subscription. Never replay the first message or
     // change the selection, even if creation originally requested a switch.
     private suspend fun recoverChats(owner: String, session: LinkSession) {
@@ -2796,14 +2807,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (snapshot.vmId != session.vmId) return
             for ((name, id) in snapshot.pending) {
                 chatsFor(owner, session)
-                val exists = try {
-                    withTimeoutOrNull(5_000L) { session.openSideChat(id).exists }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null // One unavailable thread must not block recovery of the others.
-                }
-                if (exists != true) continue
+                if (session.sideChatExists(id) != true) continue
                 chatEdit.withLock {
                     val live = chatsFor(owner, session)
                     if (live.vmId == session.vmId && live.pending[name] == id) {
@@ -2833,6 +2837,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 current.create(
                     name, action == ChatAction.CREATE_AND_SELECT, session.vmId,
                     persist = { saveChats(owner, session, it) },
+                    exists = { session.sideChatExists(it) },
                 ) { message, id ->
                     currentCoroutineContext().ensureActive()
                     chatsFor(owner, session)
@@ -2841,7 +2846,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        throw CommandFailure("create_unconfirmed", "作成を確認できません。再接続後に一覧をご確認ください")
+                        throw CommandFailure("create_unconfirmed", "作成を確認できません。一覧にない場合は同じ名前でやり直せます")
                     }
                 }
             }
