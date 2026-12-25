@@ -273,6 +273,7 @@ class MainActivity : Activity() {
     private lateinit var webContainer: FrameLayout
     private var webPanel: WebChatPanel? = null
     private var duoPanel: DuoChatPanel? = null
+    private lateinit var household: HouseholdPanel
     private lateinit var duoSetup: DuoSetup
     private lateinit var duoButton: TextView
     private val chatSettings by lazy {
@@ -437,8 +438,9 @@ class MainActivity : Activity() {
                 if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
                 val standby = resumed && standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
                     !accountOverlay.isShown && !duoSetup.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
-                updates?.tick(standby)
-                walk.tick(standby, EchoMuseRuntime.state.value.nightDimEnabled)
+                if (resumed) household.tick(standby, DeviceAlarms.get(this@MainActivity).currentRingId() != null)
+                updates?.tick(standby && !household.occupied)
+                walk.tick(standby && !household.occupied, EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
             }
         }
@@ -465,6 +467,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         // A singleTask wake intent also pauses the visible Activity. Only stop on exit.
+        household.shutdown()
         EchoMuseRuntime.leaveWebChatScreen()
         weatherPanel.stop()
         DeviceAlarms.get(this).setScreenVisible(false)
@@ -555,6 +558,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (alarmPanel.back()) return
+        if (household.back()) return
         if (calendarPanel.isShown) {
             calendarPanel.close()
             return
@@ -694,6 +698,12 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFF11172E.toInt())
         }
 
+        household = HouseholdPanel(this, uiScope, ::showCommandResult, { loadedStillBitmap }) {
+            standbyPrimaryCard.cancelSwipe()
+            EchoMuseRuntime.cancelSwitch()
+            walk.stop()
+            settingsOverlay.visibility = View.GONE
+        }
         weatherPanel = WeatherPanel(this)
         calendarPanel = CalendarPanel(this)
         standbyContainer = buildStandbyLayout()
@@ -726,6 +736,7 @@ class MainActivity : Activity() {
         rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         duoSetup = DuoSetup(this, uiScope)
         rootFrame.addView(duoSetup, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(household, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         alarmPanel = AlarmPanel(this)
@@ -891,6 +902,8 @@ class MainActivity : Activity() {
         talk = label("", 25, true).apply {
             setTextColor(ink)
         }
+        portrait.place(household.badge, 82, 395, 228, 48)
+        household.attachPortrait(standbyPrimaryCard)
         val actions = FrameLayout(context)
         actions.place(talk, 0, 0, 438, 74)
         duoButton = label("ふたりトーク", 21, true).apply {
@@ -1240,6 +1253,7 @@ class MainActivity : Activity() {
             bluetoothAudio.refresh()
             bluetoothAudio.visibility = View.VISIBLE
         }
+        if (chatSettings.available) place(menuButton("Muse同居モード", action = household::show), 119, 30, 184, 50)
         updates?.let { place(menuButton("更新を確認", SettingsButton.ACTION, it::open), 314, 30, 168, 50) }
         place(menuButton("アラーム") { alarmPanel.showList() }, 500, 30, 156, 50)
         place(menuButton("アカウント") { showAccounts() }, 674, 30, 168, 50)
@@ -1553,6 +1567,7 @@ class MainActivity : Activity() {
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
+        household.bind(st)
         val stage = st.effectiveStage
         if ((webPanel?.session ?: duoPanel?.session)?.let { it !== st.webChat } == true) closeWebPanel()
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
@@ -1755,6 +1770,7 @@ class MainActivity : Activity() {
 
     private fun renderWebChat(st: EchoMuseUiState) {
         val session = st.webChat ?: return
+        if (session.household) { releaseClip(); return }
         if (session.duo != null) {
             releaseClip()
             if (session.owner != st.pairedOwnerKey || !session.duo.paired()) {

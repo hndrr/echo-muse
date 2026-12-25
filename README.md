@@ -6,6 +6,10 @@ Amazon Echo Show 5（第2世代 / `C76N8S` / コードネーム `cronos`、Linea
 
 > このリポジトリは [`nuitsjp/echo-muse`](https://github.com/nuitsjp/echo-muse) のフォークです。フォーク独自の機能やクラウド仮想端末での動作確認手順は [docs/fork.md](docs/fork.md) を参照してください。
 
+## 2台で Muse と暮らす
+
+同じ Wi-Fi の Echo Show 5 に別々の Muse を登録し、「設定」→「[Muse同居モード](docs/fork.md#muse同居モード)」から接続できます。2人の対談を聞いたり、片方の画面に遊びに来てもらったり、別の部屋へ伝言を送ったりできます。
+
 ## Bluetooth ヘッドフォンで聴く
 
 「設定」→「Bluetooth 音声」で接続状況とメディア音量を確認できます。「通話設定」の右上にある「Bluetooth 音声」からも開けます。

@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Surface
+import dev.hndr.echomuse.household.clearHousehold
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1239,6 +1240,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         avatarSyncJob = null
         avatarSyncOwnerKey = ""
         val st = store
+        st?.loadPairing()?.pairingId?.let { owner -> appContext?.let { clearHousehold(it, scope, owner) } }
         st?.unpair()
         val baseDir = storeDir ?: appContext?.let { File(it.filesDir, "musegadget") }
         if (st != null) {
@@ -1373,6 +1375,30 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         )
     }
 
+    internal fun householdReady(owner: String): Boolean = canChangeAccount && state.value.pairedOwnerKey == owner &&
+        closingCallJob?.isCompleted != false && state.value.wakePauseId == null && hasLiveControlSession(owner)
+
+    internal val householdPreview get() = BuildConfig.DEBUG && previewing
+
+    internal fun householdLink(owner: String): LinkSession? = activeControlLink.get()?.takeIf {
+        it.ownerKey == owner && it.session.isReadyAndOpen && store?.matchesPairing(owner) == true
+    }?.session
+
+    @Synchronized
+    internal fun startHousehold(owner: String): WebChatSession? {
+        val st = state.value
+        if (!canChangeAccount || st.effectiveStage != ScreenStage.STANDBY || st.suspendedVmId != null ||
+            st.pairedOwnerKey != owner || st.wakePauseId != null || !st.linkConnected ||
+            closingCallJob?.isCompleted == false || (!householdPreview && householdLink(owner) == null)) return null
+        cancelSwitch()
+        closeSoundPlayer()
+        detectorResetRequested.set(true)
+        val mode = if (householdPreview) ChatMode.PREVIEW else ChatMode.CHAT
+        val chat = WebChatSession(owner, mode, household = true)
+        _state.update { it.copy(webChat = chat, wakeListeningActive = false) }
+        return chat
+    }
+
     @Synchronized
     internal fun startDuo(duo: DuoChatSession): Boolean {
         val st = state.value
@@ -1447,7 +1473,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         chat.stop()
         if (state.value.webChat !== chat) return
         detectorResetRequested.set(true)
-        val fallback = switchToCall && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
+        val fallback = switchToCall && !chat.household && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
         val guard = if (fallback) 0L else SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
         _state.update { it.copy(webChat = null, postHangupGuardUntilElapsedMs = guard) }
         if (fallback) startVoiceCall()
@@ -2810,6 +2836,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     private fun chatsFor(owner: String, session: LinkSession?): ChatTargets {
         val state = _state.value
+        if (state.webChat?.household == true) throw CommandFailure("busy", "同居モードの会話中です")
         if (owner.isEmpty() || state.pairedOwnerKey != owner || store?.matchesPairing(owner) != true) {
             throw CommandFailure("unpaired", "登録が変わりました")
         }
@@ -2956,6 +2983,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         suspend fun invokeGuarded(cmdName: String, params: JSONObject): JSONObject {
             if (activeControlLink.get()?.session !== session || store?.matchesPairing(ownerKey) != true) {
                 throw CommandFailure("unpaired", "unpaired")
+            }
+            if (state.value.webChat?.household == true) {
+                throw CommandFailure("busy", "Device commands are unavailable during a household conversation")
             }
             if (cmdName.startsWith("alarm.")) {
                 synchronized(this@EchoMuseRuntime) {

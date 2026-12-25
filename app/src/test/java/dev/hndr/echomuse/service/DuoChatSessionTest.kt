@@ -1,8 +1,11 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.household.TestHome
 import jp.nuits.muse.protocol.ChatReceipt
 import jp.nuits.muse.protocol.LinkSession
 import jp.nuits.muse.protocol.SavedPairing
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -85,6 +88,25 @@ class DuoChatSessionTest {
 
     private fun posts(index: Int) = servers[index].requests.filter { it.startsWith("/chat/stream ") }
         .map { JSONObject(it.substringAfter(' ')) }
+
+    @Test fun twoDevicesDriveSeparateLinksAndNeverExchangeVmFiles() = links { pair ->
+        coroutineScope {
+            val home = TestHome(this)
+            for (i in 0..1) {
+                val participant = DuoParticipant(pair[i], duo.threads.owners[i])
+                home.devices[i].responder = { turn, previous, wav ->
+                    participant.reply(i, duo.threads.ids[i], turn >= 2, previous.ifEmpty { "温泉" }, wav, { true }).text
+                }
+            }
+            home.start(102)
+            while (home.ends.any { it.active }) delay(1)
+            assertEquals(listOf(51, 51), home.devices.map { it.turns.size })
+            assertTrue(home.packets.isEmpty())
+            assertTrue(home.devices.all { it.failures.isEmpty() })
+            assertEquals("返信0-1", posts(1).first().getString("message"))
+            assertEquals("返信1-50", posts(0).last().getString("message"))
+        }
+    }
 
     @Test fun alternatesWithoutLeakingAttachmentsOrReplayingRecordings() = links { pair ->
         repeat(102) { n ->

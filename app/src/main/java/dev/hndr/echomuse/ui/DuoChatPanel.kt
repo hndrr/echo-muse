@@ -4,9 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
-import dev.hndr.echomuse.audio.MicResampler
+import dev.hndr.echomuse.service.recordUtterance
 import dev.hndr.echomuse.audio.MuseVoiceNote
-import dev.hndr.echomuse.audio.SpeechDetector
 import dev.hndr.echomuse.audio.playVmVoice
 import dev.hndr.echomuse.audio.vmVoiceChunks
 import dev.hndr.echomuse.service.DuoProblem
@@ -233,27 +232,9 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
         var wav: ByteArray? = null
         try {
             val job = launch(Dispatchers.Default) {
-                val note = MuseVoiceNote()
-                val resampler = MicResampler()
-                var frames = 0
-                SpeechDetector().use { detector ->
-                    for (raw in source) {
-                        ensureActive()
-                        val frame = resampler.convert(raw)
-                        val speech = detector.speech(frame)
-                        val wasRecording = note.recording
-                        val result = note.push(frame, speech)
-                        if (!wasRecording && note.recording) withContext(Dispatchers.Main.immediate) {
-                            recording = true
-                            render()
-                        }
-                        if (result != null) {
-                            wav = result
-                            return@launch
-                        }
-                        if (++frames >= seconds * 25 && !speech && !note.recording) return@launch
-                    }
-                    throw DuoProblem("マイクの聞き取りが停止しました。")
+                wav = recordUtterance(source, seconds) {
+                    recording = true
+                    render()
                 }
             }
             capture = job
