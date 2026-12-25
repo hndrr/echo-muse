@@ -253,6 +253,7 @@ def say(config, voice, pace, text, pending, deadline):
 
 
 def render(directory, config, tag, text):
+    """Yield the text with its first link, then each further link once its WAV is ready."""
     turn = parse_tag(tag)
     if turn["device_id"] != config["device"]:
         raise ValueError("This turn belongs to a different device")
@@ -273,7 +274,7 @@ def render(directory, config, tag, text):
     deadline = time.monotonic() + SYNTHESIS_SECONDS
     parts = split_reply(text)
     voice, pace = config["voice"], []
-    links = [wav.name]
+    done = 1
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp) / wav.name
         synthesize(config, voice, pace, parts[0], pending, wav, deadline)
@@ -281,6 +282,7 @@ def render(directory, config, tag, text):
             publish_timed(directory, **turn, file=wav.name)
         except (ValueError, OSError):
             print("WAV ready, using the normal link only", file=sys.stderr)
+        yield f"{text}\n{link(wav.name)}"
         try:
             if len(parts) > 1 and voice == "none":
                 # "none" draws another speaker for each request. Keep the first one.
@@ -290,13 +292,17 @@ def render(directory, config, tag, text):
             for number, part in enumerate(parts[1:MAX_PARTS], 2):
                 name = f"{stem}_{number}.wav"
                 synthesize(config, voice, pace, part, Path(tmp) / name, directory / name, deadline)
-                links.append(name)
+                done = number
+                yield link(name)
         except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
             # The first part may already be playing. Keep every finished part.
             print(f"Voice stopped: {type(error).__name__}", file=sys.stderr)
-    if len(links) < len(parts):
-        print(f"Voice covers {len(links)} of {len(parts)} parts", file=sys.stderr)
-    return "\n".join([text, *(f"[voice](sandbox://irodori/{name})" for name in links)])
+    if done < len(parts):
+        print(f"Voice covers {done} of {len(parts)} parts", file=sys.stderr)
+
+
+def link(name):
+    return f"[voice](sandbox://irodori/{name})"
 
 
 def instructions(config):
@@ -307,7 +313,8 @@ def instructions(config):
 本文は UTF-8 で4096バイト（日本語で約1300文字）以内。長い本文はコマンドが分割して合成するため、自分では分けない。
 python3 -I {script} reply --tag TAG
 標準出力の本文と音声リンクを、複数行あればすべて順番どおりに同じスレッドに返す。ほかの読み上げ処理は重ねない。
-タグを特定できないときやコマンドが失敗したときは本文のみ返す。"""
+コマンドが途中で止まったときも、出力済みの本文と音声リンクは返す。
+タグを特定できないときや音声リンクが1つも出力されないときは本文のみ返す。"""
 
 
 def voice_command():
@@ -352,11 +359,16 @@ def voice_command():
             prepare(directory, config)
         return
     text = sys.stdin.read().strip()
+    printed = False
     try:
-        print(render(directory, config, args.tag, text))
+        for lines in render(directory, config, args.tag, text):
+            # Whatever stops this command later, the finished links are already out.
+            printed = True
+            print(lines, flush=True)
     except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
-        print(f"Text only: {type(error).__name__}", file=sys.stderr)
-        print(text)
+        print(f"{'Voice stopped' if printed else 'Text only'}: {type(error).__name__}", file=sys.stderr)
+        if not printed:
+            print(text)
 
 
 if __name__ == "__main__":

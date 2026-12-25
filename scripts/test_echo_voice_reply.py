@@ -2,9 +2,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +28,7 @@ class VoiceReplyTest(unittest.TestCase):
 from pathlib import Path
 import json
 import sys
+import time
 
 args = sys.argv[1:]
 with (Path.home() / 'calls').open('a') as log:
@@ -48,6 +51,8 @@ if args[0] == 'say':
     assert not (folder / target.name).exists()
     if text.startswith('fail'):
         sys.exit(1)
+    if text.startswith('hang'):
+        time.sleep(60)
     # One silent PCM frame. Exercise the container checks without a synthesizer.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
     if text.startswith('slow') and '--speed' not in args:
@@ -135,6 +140,28 @@ if args[0] == 'voice':
         self.assertNotIn("Voice", stderr)
         paces = [c[8:] for c in self.calls()[2:] if c[0] == "say"]
         self.assertEqual([[], [], ["--speed", "1.2"], ["--speed", "1.2"]], paces)
+
+    def test_killed_command_has_already_output_finished_links(self):
+        self.call(*self.setup_args)
+        text = "あ" * 170 + "。hang" + "い" * 160
+        process = subprocess.Popen(
+            [sys.executable, "-I", voice.__file__, "reply", "--tag", self.tag], start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env=dict(os.environ, HOME=str(self.home)))
+        timer = threading.Timer(20, os.killpg, (process.pid, signal.SIGKILL))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        process.stdin.write(text)
+        process.stdin.close()
+        output = [process.stdout.readline(), process.stdout.readline()]
+        timer.cancel()
+        self.assertIsNone(process.poll())
+        os.killpg(process.pid, signal.SIGKILL)
+        output.append(process.stdout.read())
+        process.stdout.close()
+        process.wait()
+        file = json.loads(self.marker.read_bytes())["file"]
+        self.assertEqual([text + "\n", f"[voice](sandbox://irodori/{file})\n", ""], output)
 
     def test_expired_deadline_starts_no_further_work(self):
         with patch.object(voice.time, "monotonic", return_value=100.0):
