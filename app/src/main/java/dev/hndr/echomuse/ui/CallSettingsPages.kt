@@ -2,7 +2,6 @@ package dev.hndr.echomuse.ui
 
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
-import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -15,11 +14,7 @@ internal class CallSettingsPages(context: Context) : FrameLayout(context) {
         showDividers = LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_MIDDLE
     }
     val controls = FrameLayout(context)
-    private val heading = context.label("操作と待受", 20, true).apply {
-        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setTextColor(SettingsColors.muted)
-        isAccessibilityHeading = true
-    }
+    val destination = FrameLayout(context)
     private val tabs = FrameLayout(context)
     private val chatTab = context.label("チャット設定", 20, true)
     private val controlsTab = context.label("操作と待受", 20, true)
@@ -30,7 +25,7 @@ internal class CallSettingsPages(context: Context) : FrameLayout(context) {
         tabs.place(chatTab, 0, 0, TAB_WIDTH, 50)
         tabs.place(controlsTab, TAB_WIDTH + GAP, 0, TAB_WIDTH, 50)
         tabs.place(indicator, 0, 46, TAB_WIDTH, 4)
-        place(heading, 40, 8, 880, 50)
+        place(destination, 40, 0, 880, 58)
         place(tabs, 40, 8, 880, 50)
         place(conversation, 40, 58, 880, 280)
         place(controls, 0, 58, 960, 280)
@@ -44,7 +39,7 @@ internal class CallSettingsPages(context: Context) : FrameLayout(context) {
         mode = active
         val web = active == TalkMode.WEB
         tabs.visibility = if (web) VISIBLE else GONE
-        heading.visibility = if (web) GONE else VISIBLE
+        destination.visibility = if (web) GONE else VISIBLE
         showPage(chat = web)
     }
 

@@ -112,6 +112,44 @@ class AccountSwitchTest {
         assertEquals("A", state.museName)
     }
 
+    @Test fun eachAccountKeepsItsOwnCallDestination() = runBlocking {
+        val ownerA = a.store.loadPairing()!!.pairingId
+        val ownerB = b.store.loadPairing()!!.pairingId
+        val first = ChatTargets().create("料理", true, FakeMuse.VM, { it.save(a.directory, ownerA) }) { _, _ -> }
+        val second = ChatTargets().create("料理", false, FakeMuse.VM, { it.save(b.directory, ownerB) }) { _, _ -> }
+        first.save(a.directory, ownerA)
+        second.save(b.directory, ownerB)
+        attach(online = true, AccountReach.READY)
+        assertEquals(first, state.chats)
+        assertTrue(runtime.switchAccount(b))
+        assertEquals(second, state.chats)
+        runtime.changeChat(ownerB, "料理", ChatAction.SELECT)
+        assertEquals(second.threads["料理"], state.chats?.threadId)
+        assertNotEquals(first.threadId, state.chats?.threadId)
+        assertEquals(first, ChatTargets.load(a.directory, ownerA))
+        assertEquals(state.chats, ChatTargets.load(b.directory, ownerB))
+    }
+
+    @Test fun stoppedAndExpiredAdditionStillTargetsTheNewAccount() {
+        val original = state.pairedOwnerKey
+        runtime.addAccount()
+        val candidate = requireNotNull(accounts.adding)
+        for (end in listOf<() -> Unit>({ runtime.stopBlePairing() }, { runtime.handleBleServerClosed("timeout") })) {
+            end()
+            assertTrue(state.addingAccount)
+            assertFalse(state.pairingWindowOpen)
+            assertFalse(state.forcePairing)
+            assertFalse(state.repairPairing)
+            assertEquals(candidate.identity.bleName, state.bleName)
+            assertSame(candidate.store, runtime.beginTokenInput())
+            assertEquals(original, state.pairedOwnerKey)
+            assertSame(a, accounts.selected)
+        }
+        runtime.openSetupStep(null)
+        assertTrue(state.forcePairing)
+        assertSame(a.store, runtime.beginTokenInput())
+    }
+
     @Test fun readyAccountIsUsedAtOnce() {
         attach(online = true, AccountReach.READY)
         assertTrue(runtime.switchAccount(b))
