@@ -25,8 +25,8 @@ mkdir -p "$HOME/.local/share/echo-muse"
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py' -o "$tmp"
-echo "ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py' -o "$tmp"
+echo "737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a  $tmp" | sha256sum -c -
 if [ -e echo_voice_ready.py ]; then
   cmp "$tmp" echo_voice_ready.py
 else
@@ -48,8 +48,8 @@ python3 -I echo_voice_ready.py rules
 ```text
 今の声、モデル、常駐処理を維持したまま、Echo Show の返信に字幕と最初の WAV の先行通知を追加したいです。
 既存スクリプトのバックアップを取り、次の Python モジュールの関数を合成処理から直接呼ぶ形でお願いします。
-https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py
-SHA-256 は ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f です。
+https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py
+SHA-256 は 737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a です。
 
 - 初回の発話前に ~/irodori/echo-voice-ready.json がなければ {"version":2} で初期化。既存の別方式の通知があれば変更前に相談。directory は ~/irodori/ の絶対パス。
 - メインとサイドの両方で、対象端末の今回の発話タグを parse_tag に渡す。device_id と utterance_time は戻り値を使い、推測や現在時刻での補完は禁止。
@@ -129,8 +129,8 @@ umask 077
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/97055a0fbc276b32b27070c8269fe17b4fc6341d/scripts/echo_voice_ready.py' -o "$tmp"
-echo "ab3c9cd152f1bd1e13ce8036866fa1add0af1a29042befd3248ee4703478fb7f  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py' -o "$tmp"
+echo "737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a  $tmp" | sha256sum -c -
 echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  echo_voice_ready.py" | sha256sum -c -
 cp -p echo_voice_ready.py echo_voice_ready.previous.py
 mv "$tmp" echo_voice_ready.py
