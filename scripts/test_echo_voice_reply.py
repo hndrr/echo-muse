@@ -190,6 +190,10 @@ if args[0] == 'voice':
                 parts = self.check_split("あ" * shift + unit * 60)
                 self.assertGreater(len(parts), 1)
                 self.assertEqual(60, sum(part.count(unit[:-1]) for part in parts), unit)
+        for word in ["don't", "it’s", "rock'n'roll"]:
+            for shift in range(170, 182):
+                parts = self.check_split("あ" * shift + word + "い" * 40)
+                self.assertEqual(1, sum(part.count(word) for part in parts), (word, shift, parts))
 
     def test_no_unbound_notice(self):
         self.call(*self.setup_args)

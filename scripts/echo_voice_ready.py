@@ -107,7 +107,8 @@ SPACE = re.compile(r"\s+")
 # The last resort, between characters: not inside a word or a number, nor before its unit.
 UNBROKEN = r"[0-9０-９A-Za-zＡ-Ｚａ-ｚ.,．，:：/%+-]"
 NUMBER_END = r"[0-9０-９〇一二三四五六七八九十百千万億兆]"
-ANYWHERE = re.compile(rf"(?<=.)(?!(?<={UNBROKEN}){UNBROKEN})(?<!{NUMBER_END})", re.DOTALL)
+APOSTROPHE = r"(?<=[A-Za-z])['’][A-Za-z]|(?<=[A-Za-z]['’])[A-Za-z]"  # As in "don't".
+ANYWHERE = re.compile(rf"(?<=.)(?!(?<={UNBROKEN}){UNBROKEN}|{APOSTROPHE})(?<!{NUMBER_END})", re.DOTALL)
 TAG = re.compile(
     r"\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) "
     r"(JST|UTC|Z|[+-]\d\d:\d\d)\]\s*\[device_id=([a-zA-Z0-9_-]{1,128})\]"
