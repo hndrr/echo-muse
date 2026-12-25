@@ -53,3 +53,34 @@ header span { color: #b0bbd5; font-size: 17px; white-space: nowrap; }
 .preview .scene { border-radius: 16px; }
 @media (prefers-reduced-motion: reduce) { * { animation:none!important; } }
 body:has(.preview) { overflow: auto; }
+
+/* The native avatar views sit over these two circles on the 960×480 device. */
+.scene.duo { display: block; }
+.duo::before { transform: none; background-position: center 34%; }
+.duo::after { background: linear-gradient(#0b143087, #0d1838bd 31%, #10172ff5 47%, #10172f 100%); }
+.duo header { position:absolute; top: 26px; left: 36px; display: block; border: 0; font-size: 24px; font-weight: bold; }
+.duo header span { display: block; margin-top: 7px; color: #d8e3f9; font-size: 18px; }
+.duo .guest-0 { --who: #9af4e3; }
+.duo .guest-1 { --who: #cab5ff; }
+.duo .guest { position: absolute; top: 38px; left: 180px; width: 208px; text-align: center; color: var(--who); }
+.duo .guest-1.guest { left: 572px; }
+.duo .face { border-radius: 50%; width: 124px; height: 124px; margin: auto; background: #202747;
+  box-shadow: 0 0 0 3px #ffffff45; transition: box-shadow .2s; }
+.duo .active .face { box-shadow: 0 0 0 5px var(--who), 0 0 34px -1px var(--who); }
+.duo .face img { width: 100%; }
+.duo .guest-1 img { filter: hue-rotate(90deg); }
+.duo strong { display:block; margin-top: 9px; font-size: 22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.duo-state { position:absolute; top: 71px; left: 370px; width: 220px; height: 64px; color: var(--accent);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; font-size: 20px; font-weight: 700; }
+.duo .history { position:absolute; left:40px; right:40px; top:210px; bottom:104px; margin:0; padding:9px 8px 5px;
+  border-top: 1px solid #ffffff29; }
+.duo .history>div { display:flex; gap:22px; font-size:23px; }
+.duo .history>div+div { margin-top: 10px; }
+.duo .history b { color:var(--who,#ffd6ac); flex: 0 0 140px; overflow:hidden; text-overflow:ellipsis;
+  text-align:right; white-space:nowrap; font-size:21px; padding-top:2px; }
+.duo .history .welcome { justify-content:center; margin-top:46px; color:#cad6ef; }
+.duo .latest { bottom:108px; right:44px; }
+.duo footer { position:absolute; left:40px; right:40px; bottom:24px; gap:16px; }
+.duo footer button { min-width:154px; }
+.duo footer button:not(.interrupt,.exit) { background:#2f3d60; color:white; }
+.duo footer button:disabled { opacity:.48; }

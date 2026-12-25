@@ -28,6 +28,12 @@ internal data class WebChatOptions(
 
 internal sealed interface ChatInput {
     class Voice(val wav: ByteArray) : ChatInput
+    class Relay(
+        val prompt: String,
+        val wav: ByteArray?,
+        val beforeSend: () -> Unit,
+        val acknowledged: (ChatReceipt) -> Unit,
+    ) : ChatInput
     enum class Invitation(val message: String) : ChatInput {
         START("会話の始まりに、そっちから一言話しかけて。"),
         IDLE("少し間が空いたので、何か話題を振って。"),
@@ -43,6 +49,8 @@ class WebChatSession internal constructor(
     internal val muteUntilMs: Long = 0,
     private val onSideCreated: (String, String) -> Unit = { _, _ -> },
     openedAt: LocalTime = LocalTime.now(),
+    internal val duo: DuoChatSession? = null,
+    existingSide: Boolean = false,
 ) {
     // Reconnecting is not a new conversation. One nudge per acknowledged user turn.
     @Volatile private var first = true
@@ -55,8 +63,9 @@ class WebChatSession internal constructor(
 
     @Synchronized
     internal fun acceptInput(input: ChatInput) {
-        check(!stopped && mode == ChatMode.CHAT)
+        check(!stopped && mode == ChatMode.CHAT && duo == null)
         when (input) {
+            is ChatInput.Relay -> error("Only a dedicated duo thread accepts relays")
             is ChatInput.Voice -> Unit
             ChatInput.Invitation.START -> check(canGreet)
             ChatInput.Invitation.IDLE -> check(canNudge)
@@ -65,7 +74,7 @@ class WebChatSession internal constructor(
         afterSpeech = false
     }
 
-    @Volatile internal var sideChatEstablished = false
+    @Volatile internal var sideChatEstablished = existingSide
         private set
 
     @Synchronized
@@ -86,6 +95,15 @@ class WebChatSession internal constructor(
     internal val preview get() = mode == ChatMode.PREVIEW
     internal val testOnly get() = mode == ChatMode.RECOGNITION_TEST
     @Volatile private var capture: Channel<ByteArray>? = null
+    @Volatile internal var participating = false
+        private set
+
+    @Synchronized
+    internal fun participate(enabled: Boolean) {
+        if (duo == null || stopped) return
+        participating = enabled
+        if (!enabled) pause()
+    }
     private var stopped = false
     private var waiting: ChatReceipt? = null
     private var notifyVoice: ((String) -> Boolean)? = null
@@ -116,7 +134,7 @@ class WebChatSession internal constructor(
 
     @Synchronized
     internal fun listen(): Channel<ByteArray>? {
-        if (stopped || preview) return null
+        if (stopped || preview || (duo != null && !participating)) return null
         pause()
         return Channel<ByteArray>(25).also { capture = it }
     }
@@ -137,6 +155,8 @@ class WebChatSession internal constructor(
     @Synchronized
     internal fun stop() {
         stopped = true
+        participating = false
+        duo?.lifetime?.cancel()
         waiting?.let(::clearVoice)
         pause()
     }

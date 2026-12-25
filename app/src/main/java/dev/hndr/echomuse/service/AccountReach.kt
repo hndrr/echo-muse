@@ -87,20 +87,32 @@ internal class AccountCheck(
     }
 
     private suspend fun check(store: GadgetStateStore, wake: Boolean): AccountReach {
-        var pairing = store.loadPairing() ?: return AccountReach.UNREACHABLE
-        var (vms, status) = fetchVms(pairing)
-        if (status == 401) {
-            if (!refresh(store, pairing)) return AccountReach.UNREACHABLE
-            pairing = store.loadPairing() ?: return AccountReach.UNREACHABLE
-            vms = fetchVms(pairing).first
-        }
-        val vm = MuseApi.selectVm(vms, pairing.preferredVmId) ?: return AccountReach.UNREACHABLE
+        val (pairing, vm) = resolve(store) ?: return AccountReach.UNREACHABLE
         val vmId = MuseApi.vmSessionId(vm)
-        if (vmId.isEmpty()) return AccountReach.UNREACHABLE
         if (vm.suspended) return AccountReach.SUSPENDED
         val failure = failureToOpen(session(store, pairing, vm)) ?: return AccountReach.READY
         if (wake && failure == LinkOutcome.UNREACHABLE) store.wake(pairing, vmId)
         return AccountReach.UNREACHABLE
+    }
+
+    /** The guest can post to its own chat but never registers device commands. */
+    suspend fun guest(store: GadgetStateStore, owner: String): LinkSession {
+        val (pairing, vm) = checkNotNull(resolve(store))
+        check(pairing.pairingId == owner && store.pairingMatchesOwner(owner))
+        if (vm.suspended) throw DuoProblem("相手の Muse は休止中です。muse.ai で復帰させてください。")
+        return session(store, pairing, vm)
+    }
+
+    private suspend fun resolve(store: GadgetStateStore): Pair<SavedPairing, MuseVmEntry>? {
+        var pairing = store.loadPairing() ?: return null
+        var (vms, status) = fetchVms(pairing)
+        if (status == 401) {
+            if (!refresh(store, pairing)) return null
+            pairing = store.loadPairing() ?: return null
+            vms = fetchVms(pairing).first
+        }
+        val vm = MuseApi.selectVm(vms, pairing.preferredVmId) ?: return null
+        return if (MuseApi.vmSessionId(vm).isBlank()) null else pairing to vm
     }
 
     private suspend fun failureToOpen(link: LinkSession): LinkOutcome? = coroutineScope {

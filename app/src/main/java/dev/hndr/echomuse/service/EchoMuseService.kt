@@ -587,6 +587,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val ctx = appContext ?: return
         val hasMic = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        if (!hasMic) state.value.webChat?.participate(false)
         _state.update { it.copy(hasMicPermission = hasMic) }
         if (hasMic) {
             ensureAudioLoop()
@@ -649,6 +650,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     fun refreshStateFromDisk() = refreshStateFromDiskInternal(null)
 
     internal fun availableAccounts() = accounts.available()
+
+    internal fun selectedAccount() = accounts.selected
 
     internal fun otherAccounts() = accounts.others()
 
@@ -815,7 +818,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     val selection = selectionChanges
                     coroutineScope {
                         for (account in owners.others()) launch {
-                            if (pendingSwitch === account) return@launch
+                            if (pendingSwitch === account || state.value.webChat?.duo?.accounts?.contains(account) == true)
+                                return@launch
                             val reach = if (online) accountCheck.run(account.store) else AccountReach.UNREACHABLE
                             synchronized(this@EchoMuseRuntime) {
                                 // An answer from before a switch may be out of date by now.
@@ -1370,6 +1374,46 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     @Synchronized
+    internal fun startDuo(duo: DuoChatSession): Boolean {
+        val st = state.value
+        val preview = BuildConfig.DEBUG && previewing
+        if (!canChangeAccount || st.effectiveStage != ScreenStage.STANDBY || st.suspendedVmId != null ||
+            closingCallJob?.isCompleted == false || st.wakePauseId != null || !st.linkConnected ||
+            st.pairedOwnerKey != duo.threads.owners[0] || accounts.selected !== duo.accounts[0] ||
+            duo.accounts[1] !in accounts.others() || !duo.paired() ||
+            (!preview && !hasLiveControlSession(st.pairedOwnerKey))) return false
+        cancelSwitch()
+        closeSoundPlayer()
+        detectorResetRequested.set(true)
+        val chat = WebChatSession(st.pairedOwnerKey, if (preview) ChatMode.PREVIEW else ChatMode.CHAT, duo = duo)
+        _state.update { it.copy(webChat = chat, wakeListeningActive = false) }
+        return true
+    }
+
+    internal suspend fun runDuo(
+        chat: WebChatSession,
+        run: suspend (List<LinkSession>, () -> Boolean) -> Unit,
+    ) {
+        val duo = checkNotNull(chat.duo)
+        check(!chat.preview && state.value.webChat === chat)
+        val primary = checkNotNull(activeControlLink.get()).also { check(it.ownerKey == chat.owner) }
+        val guest = withContext(Dispatchers.IO) {
+            accountCheck.guest(duo.accounts[1].store, duo.threads.owners[1])
+        }
+        val links = listOf(primary.session, guest)
+        fun current() = duo.lifetime.isActive && state.value.webChat === chat &&
+            activeControlLink.get() === primary && links.all { it.isReadyAndOpen } && duo.paired()
+        withDuoGuest(guest) {
+            withContext(Dispatchers.IO) {
+                check(current())
+                duo.prepare(links)
+                check(current())
+            }
+            run(links, ::current)
+        }
+    }
+
+    @Synchronized
     internal fun startWebChat(
         testOnly: Boolean = false,
         sideSessionFor: (String) -> String? = { null },
@@ -1403,7 +1447,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         chat.stop()
         if (state.value.webChat !== chat) return
         detectorResetRequested.set(true)
-        val fallback = switchToCall && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
+        val fallback = switchToCall && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
         val guard = if (fallback) 0L else SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
         _state.update { it.copy(webChat = null, postHangupGuardUntilElapsedMs = guard) }
         if (fallback) startVoiceCall()
@@ -3179,6 +3223,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         val cur = _state.value
                         if (woke || cur.wakeListeningActive != shouldDetect || cur.hardwareMicMuted != hwMuted) {
+                            if (hwMuted && !cur.hardwareMicMuted) cur.webChat?.participate(false)
                             val score = if (woke) detector.takePeakScore() else 0f
                             _state.update { s ->
                                 s.copy(

@@ -29,6 +29,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
 
+private val widget = Regex("""\[\[hatch_widget:.*?(?:]]|$)""", RegexOption.DOT_MATCHES_ALL)
+internal fun String.withoutChatWidgets() = replace(widget, "")
+
 // Keep attachment paths and PCM out of WebView. Audio is consumed once, in reply order.
 internal data class WebChatReply(
     val text: String,
@@ -209,16 +212,19 @@ internal class WebChatReplies(
             if (!row.bound) continue
             if (!row.done) {
                 if (audio != null && files.isEmpty() && row.text.contains("sandbox:")) {
-                    irodoriFiles(row.text.replace(widget, "")).firstOrNull()?.let(audio::prepare)
+                    irodoriFiles(row.text.withoutChatWidgets()).firstOrNull()?.let(audio::prepare)
                 }
                 continue
             }
-            val body = row.text.replace(widget, "")
+            val body = row.text.withoutChatWidgets()
             val caption = visibleReply(body)
             if (caption.isNotBlank() && seen.add(row.messageId.bare())) captions += caption
-            if (audio != null && files.size < MAX_CLIPS) {
+            if (files.size < MAX_CLIPS) {
                 for (file in irodoriFiles(body)) {
+                    // A relay can settle after a final link even though it defers all
+                    // file access until the owning VM confirms the reply in history.
                     linked = true
+                    if (audio == null) break
                     if (files.add(file)) voices.add(audio.confirm(file))
                     if (files.size >= MAX_CLIPS) break
                 }
@@ -241,7 +247,6 @@ internal class WebChatReplies(
     private companion object {
         const val MAX_CLIPS = 8
         val messageTypes = setOf("message.assistant", "delta.message_start", "delta.text_append", "delta.message_done")
-        val widget = Regex("""\[\[hatch_widget:.*?(?:]]|$)""", RegexOption.DOT_MATCHES_ALL)
     }
 }
 
@@ -280,12 +285,20 @@ internal suspend fun LinkSession.webChat(
             suspend fun post(): ChatReceipt {
                 check(current())
                 val ack = when (input) {
+                    is ChatInput.Relay -> {
+                        checkNotNull(side)
+                        input.beforeSend()
+                        check(current())
+                        if (input.wav == null) sendChat(input.prompt, side, voice = false)
+                        else sendVoice(input.wav, side, message = input.prompt, voice = false)
+                    }
                     is ChatInput.Voice -> sendVoice(input.wav, sessionId = side, voice = false)
                     ChatInput.Invitation.START -> sendChat(checkNotNull(chat.openingMessage), sessionId = side, voice = false)
                     ChatInput.Invitation.IDLE -> sendChat(ChatInput.Invitation.IDLE.message, sessionId = side, voice = false)
                 }
                 check(current())
                 chat.acceptReceipt(ack, input)
+                if (input is ChatInput.Relay) input.acknowledged(ack)
                 events.send(Update.Open(ack, fresh))
                 return ack
             }
@@ -309,11 +322,16 @@ internal suspend fun LinkSession.webChat(
             val opened = events.receive() as Update.Open
             receipt = opened.receipt
             check(current())
-            val replies = WebChatReplies(receipt, audio, opened.fresh, voiceNote = input is ChatInput.Voice)
-            chat.awaitVoice(receipt) { file -> current() && events.trySend(Update.Notice(file)).isSuccess }
-            watcher = launch {
-                watchVmVoice(chat, receipt, current) { file, text ->
-                    events.trySend(Update.Caption(file, text)).isSuccess
+            // Relays play only the final files from the bound history, never a preview.
+            val relay = input is ChatInput.Relay
+            val replies = WebChatReplies(receipt, audio.takeUnless { relay }, opened.fresh,
+                voiceNote = input is ChatInput.Voice || (input as? ChatInput.Relay)?.wav != null)
+            if (!relay) {
+                chat.awaitVoice(receipt) { file -> current() && events.trySend(Update.Notice(file)).isSuccess }
+                watcher = launch {
+                    watchVmVoice(chat, receipt, current) { file, text ->
+                        events.trySend(Update.Caption(file, text)).isSuccess
+                    }
                 }
             }
             while (true) {
@@ -372,5 +390,5 @@ internal suspend fun LinkSession.webChat(
             subscription.cancel()
         }
     }
-    if (finished == null && !delivered) throw IOException("Chat reply timed out")
+    if (finished == null && (!delivered || input is ChatInput.Relay)) throw IOException("Chat reply timed out")
 }
