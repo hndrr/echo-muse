@@ -155,6 +155,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## 6. Runtime Maven Dependencies (Fetched via Gradle)
 
 - **Kotlin Coroutines** (`org.jetbrains.kotlinx:kotlinx-coroutines-*`) — Apache License 2.0
+- **Gson** (`com.google.code.gson:gson`, transitive via `muse-gadget-android:core`) — Apache License 2.0
 - **OkHttp** (`com.squareup.okhttp3:okhttp`, also used by `muse-gadget-android:core`) — Apache License 2.0
 - **Bouncy Castle Provider** (`org.bouncycastle:bcprov-jdk18on`, transitive via `muse-gadget-android:core`) — MIT License
 

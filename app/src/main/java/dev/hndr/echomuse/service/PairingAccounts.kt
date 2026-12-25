@@ -25,7 +25,7 @@ internal class PairingAccount(val directory: File) {
     // Read-only, so accounts without a live connection keep their last avatar.
     fun avatar(): AvatarAssets {
         val pairing = store.loadPairing() ?: return AvatarAssets()
-        return AvatarSync.loadCached(directory, pairing.pairingId)
+        return AvatarSync.loadCached(directory, pairing.pairingId).withLegacyMedia(directory, pairing.pairingId)
     }
 
     fun clearName() {
