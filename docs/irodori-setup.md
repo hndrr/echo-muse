@@ -25,8 +25,8 @@ mkdir -p "$HOME/.local/share/echo-muse"
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py' -o "$tmp"
-echo "737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a  $tmp" | sha256sum -c -
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/eff2b7c71d3ab56e739772ff8d3a19a57c3a2a5d/scripts/echo_voice_ready.py' -o "$tmp"
+echo "534e1b40f9db0289de3120f3d59b9d23c6f95c42624875323265cacfd8842186  $tmp" | sha256sum -c -
 if [ -e echo_voice_ready.py ]; then
   cmp "$tmp" echo_voice_ready.py
 else
@@ -48,8 +48,8 @@ python3 -I echo_voice_ready.py rules
 ```text
 今の声、モデル、常駐処理を維持したまま、Echo Show の返信に字幕と最初の WAV の先行通知を追加したいです。
 既存スクリプトのバックアップを取り、次の Python モジュールの関数を合成処理から直接呼ぶ形でお願いします。
-https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py
-SHA-256 は 737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a です。
+https://raw.githubusercontent.com/hndrr/echo-muse/eff2b7c71d3ab56e739772ff8d3a19a57c3a2a5d/scripts/echo_voice_ready.py
+SHA-256 は 534e1b40f9db0289de3120f3d59b9d23c6f95c42624875323265cacfd8842186 です。
 
 - 初回の発話前に ~/irodori/echo-voice-ready.json がなければ {"version":2} で初期化。既存の別方式の通知があれば変更前に相談。directory は ~/irodori/ の絶対パス。
 - メインとサイドの両方で、対象端末の今回の発話タグを parse_tag に渡す。device_id と utterance_time は戻り値を使い、推測や現在時刻での補完は禁止。
@@ -103,7 +103,7 @@ SHA-256 は 737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a で
 1. 返信本文を `reply_voice<数字>.txt` に保存し、合成前に `text` を含む通知を出します。
 2. 最初の WAV の書き込みと検査が終わったら、同じ JSON を `file` を含む通知で置き換えます。どちらの通知も、一時ファイルを書き終えてから差し替えます。
 3. 長い返信では、続けて残りの WAV を作ります。
-4. 標準出力に本文と音声リンクを再生順に返します。通常の返信にもこのリンクを残すので、通知を取り逃しても再生できます。
+4. 標準出力に本文と音声リンクを再生順に返します。リンクは WAV ができるたびに出力するので、コマンドが途中で止まっても、できた分は残ります。通常の返信にもこのリンクを残すので、通知を取り逃しても再生できます。
 
 `echo-voice-ready.json` は最新の通知だけを保持します。最後に `file` だけが残るのは正常です。合成が速いと、Echo Show が `text` を読む前に `file` に切り替わることもあります。
 
@@ -128,11 +128,13 @@ set -eu
 umask 077
 cd "$HOME/.local/share/echo-muse"
 tmp=$(mktemp ./voice.XXXXXXXX)
-trap 'rm -f "$tmp"' EXIT
-curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/53de65ec0d19809b8a88601aa782adbf03c166de/scripts/echo_voice_ready.py' -o "$tmp"
-echo "737572788978717167e3f0f50af8dd8a1c7b3399d06a68ddee3c0c5542ee829a  $tmp" | sha256sum -c -
-echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  echo_voice_ready.py" | sha256sum -c -
-cp -p echo_voice_ready.py echo_voice_ready.previous.py
+old=$(mktemp ./voice.XXXXXXXX)
+trap 'rm -f "$tmp" "$old"' EXIT
+curl -fsSL 'https://raw.githubusercontent.com/hndrr/echo-muse/eff2b7c71d3ab56e739772ff8d3a19a57c3a2a5d/scripts/echo_voice_ready.py' -o "$tmp"
+echo "534e1b40f9db0289de3120f3d59b9d23c6f95c42624875323265cacfd8842186  $tmp" | sha256sum -c -
+cp -p echo_voice_ready.py "$old"
+echo "0d6f02265ef0546fd36d4aec78c0fcd96e88b9a31e2dd8074aabe51b6eb74d4b  $old" | sha256sum -c -
+mv "$old" echo_voice_ready.previous.py
 mv "$tmp" echo_voice_ready.py
 python3 -I echo_voice_ready.py rules
 
