@@ -416,14 +416,15 @@ object EchoMuseRuntime {
     @Volatile
     private var closingCallJob: Job? = null
 
-    internal data class PendingEndCall(
+    internal class PendingEndCall(
         val ownerKey: String,
         val vmId: String,
         val callId: String,
         val bodyBytes: ByteArray,
-        val createdAtElapsedMs: Long,
-        val pauseId: Long,
-    )
+        val expiresAtElapsedMs: Long,
+    ) {
+        var expiry: Job? = null
+    }
     private val pendingEndCallsLock = Any()
     private const val END_PENDING = "通話の終了を確認できず、起動語の待機を一時停止しています"
     private val nextWakePauseId = AtomicLong()
@@ -1093,21 +1094,27 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(pairingWindowOpen = false, pairingRemainingSec = 0) }
     }
 
+    // A queue entry owns its timeout. Discarding it must also release the last wake
+    // pause for this pairing, even if there is no further registration or UI action.
+    private fun removePendingEndCallsLocked(remove: (PendingEndCall) -> Boolean) {
+        val changed = pendingEndCalls.removeIf { item ->
+            if (!remove(item)) return@removeIf false
+            item.expiry?.cancel()
+            true
+        }
+        if (!changed) return
+        val current = _state.value
+        val pauseId = current.wakePauseId ?: return
+        if (pendingEndCalls.none { it.ownerKey == current.pairedOwnerKey }) confirmCallEnded(pauseId)
+    }
+
     private fun prunePendingEndCallsLocked(now: Long = SystemClock.elapsedRealtime()): String {
         val st = store
-        if (st != null) {
-            val liveOwner = st.loadPairing()?.pairingId ?: ""
-            if (liveOwner.isEmpty()) {
-                pendingEndCalls.clear()
-            } else {
-                pendingEndCalls.removeIf {
-                    now - it.createdAtElapsedMs > PENDING_END_CALL_TTL_MS || it.ownerKey != liveOwner
-                }
-            }
-            return liveOwner
+        val liveOwner = st?.loadPairing()?.pairingId.orEmpty()
+        removePendingEndCallsLocked {
+            now >= it.expiresAtElapsedMs || (st != null && it.ownerKey != liveOwner)
         }
-        pendingEndCalls.removeIf { now - it.createdAtElapsedMs > PENDING_END_CALL_TTL_MS }
-        return ""
+        return liveOwner
     }
 
     internal fun pendingEndCallCountForTest(ownerKey: String? = null): Int =
@@ -1139,10 +1146,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         synchronized(pendingEndCallsLock) {
             if (store != null) {
                 prunePendingEndCallsLocked()
-            } else if (newOwnerKey.isEmpty()) {
-                pendingEndCalls.clear()
             } else {
-                pendingEndCalls.removeIf { it.ownerKey != newOwnerKey }
+                removePendingEndCallsLocked { it.ownerKey != newOwnerKey }
             }
         }
         val liveOwner = store?.loadPairing()?.pairingId ?: newOwnerKey
@@ -2045,8 +2050,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    // Detection and the warning use the same state. A rejected request or expired retry
-    // is not proof that the remote call ended. The user can confirm directly on standby.
+    // Detection and the warning use the same pause, independent of link status.
     private inline fun updateStatus(change: (EchoMuseUiState) -> EchoMuseUiState) {
         _state.update { previous ->
             val next = change(previous)
@@ -2070,8 +2074,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     private fun clearPendingEndCalls() {
         synchronized(pendingEndCallsLock) {
-            pendingEndCalls.clear()
-            updateStatus { it.copy(wakePauseId = null) }
+            removePendingEndCallsLocked { true }
         }
     }
 
@@ -2081,38 +2084,36 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         callId: String,
         bodyBytes: ByteArray,
         autoFlush: Boolean = true,
+        waitForExpiry: suspend (Long) -> Unit = { delay(it) },
     ) {
         if (ownerKey.isEmpty() || vmId.isBlank()) return
         val st = store
-        if (st != null && !st.matchesPairing(ownerKey)) return
-        val now = SystemClock.elapsedRealtime()
-        val queued = synchronized(pendingEndCallsLock) {
-            if (st != null && !st.matchesPairing(ownerKey)) {
-                pendingEndCalls.removeIf { it.ownerKey != (st.loadPairing()?.pairingId ?: "") }
-                false
-            } else {
-                pendingEndCalls.removeIf {
-                    now - it.createdAtElapsedMs > PENDING_END_CALL_TTL_MS ||
-                        it.ownerKey != ownerKey ||
-                        it.callId == callId
+        synchronized(pendingEndCallsLock) {
+            if (st !== store || (st != null && !st.matchesPairing(ownerKey))) {
+                prunePendingEndCallsLocked()
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val item = PendingEndCall(ownerKey, vmId, callId, bodyBytes, now + PENDING_END_CALL_TTL_MS)
+            // Add first so replacing a duplicate never briefly re-enables detection.
+            pendingEndCalls.addLast(item)
+            removePendingEndCallsLocked {
+                it !== item && (now >= it.expiresAtElapsedMs || it.ownerKey != ownerKey ||
+                    (it.vmId == vmId && it.callId == callId))
+            }
+            if (pendingEndCalls.size > 4) {
+                val oldest = pendingEndCalls.first()
+                removePendingEndCallsLocked { it === oldest }
+            }
+            val pauseId = nextWakePauseId.incrementAndGet()
+            updateStatus { if (it.pairedOwnerKey == ownerKey) it.copy(wakePauseId = pauseId) else it }
+            item.expiry = scope.launch {
+                waitForExpiry((item.expiresAtElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                synchronized(pendingEndCallsLock) {
+                    removePendingEndCallsLocked { it === item }
                 }
-                while (pendingEndCalls.size >= 4) {
-                    pendingEndCalls.removeFirst()
-                }
-                val item = PendingEndCall(
-                    ownerKey = ownerKey,
-                    vmId = vmId,
-                    callId = callId,
-                    bodyBytes = bodyBytes,
-                    createdAtElapsedMs = now,
-                    pauseId = nextWakePauseId.incrementAndGet(),
-                )
-                pendingEndCalls.addLast(item)
-                updateStatus { if (it.pairedOwnerKey == ownerKey) it.copy(wakePauseId = item.pauseId) else it }
-                true
             }
         }
-        if (!queued) return
         Log.w(TAG, "Waiting for end-call acknowledgement")
         if (autoFlush) {
             scope.launch {
@@ -2141,6 +2142,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (item.ownerKey != link.ownerKey) continue
             if (st != null && !st.matchesPairing(ownerKey)) break
             if (activeControlLink.get() !== link || !ctrlSession.isReadyAndOpen) break
+            // A previous request may have taken long enough for this entry to expire or be replaced.
+            val stillPending = synchronized(pendingEndCallsLock) {
+                prunePendingEndCallsLocked()
+                item in pendingEndCalls
+            }
+            if (!stillPending) continue
             var done = false
             try {
                 val (status, resp) = ctrlSession.request(
@@ -2152,7 +2159,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 )
                 if (isEndCallAcknowledged(status, resp)) {
                     done = true
-                    confirmCallEnded(item.pauseId)
                     Log.i(TAG, "End-call acknowledged")
                 } else if (status in 400..499) {
                     done = true
@@ -2168,7 +2174,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             synchronized(pendingEndCallsLock) {
                 prunePendingEndCallsLocked()
                 // Retry transient failures on the next registration, bounded by the TTL.
-                if (done) pendingEndCalls.removeIf { it === item }
+                if (done) removePendingEndCallsLocked { it === item }
             }
         }
     }

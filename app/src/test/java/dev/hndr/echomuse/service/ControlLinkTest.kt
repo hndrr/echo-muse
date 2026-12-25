@@ -746,9 +746,9 @@ class ControlLinkTest {
         endCall("earlier")
         endCall("later")
         val warning = state.errorMessage
-        muse.answer = { if (it == body("earlier")) 200 to FakeMuse.ENDED else 404 to "" }
+        muse.answer = { if (it == body("earlier")) 200 to FakeMuse.ENDED else 503 to "" }
         runtime.flushPendingEndCalls(owner)
-        assertEquals(0, waiting())
+        assertEquals(1, waiting())
         assertEquals(warning, state.errorMessage)
         close(link)
     }
@@ -800,15 +800,72 @@ class ControlLinkTest {
         assertEquals(ErrorSeverity.NONE, state.errorSeverity)
     }
 
-    @Test fun refusedEndCallIsNotRepeated() = runBlocking {
+    @Test fun expirationReleasesWakeWithoutAConnectionOrAnotherUserAction() = runBlocking {
+        val scheduled = CompletableDeferred<Long>()
+        val deadline = CompletableDeferred<Unit>()
+        runtime.enqueuePendingEndCall(owner, FakeMuse.VM, "offline", body("offline").toByteArray(), autoFlush = false) {
+            scheduled.complete(it)
+            deadline.await()
+        }
+        assertEquals(600_000L, withTimeout(5_000) { scheduled.await() })
+        assertNotNull(state.wakePauseId)
+        assertEquals(ErrorSeverity.NETWORK_WARNING, state.errorSeverity)
+        deadline.complete(Unit)
+        // Only observe state. No queue lookup or reconnect should be needed to apply the timeout.
+        waitUntil { state.wakePauseId == null }
+        assertEquals(0, waiting())
+        assertEquals(ErrorSeverity.NONE, state.errorSeverity)
+        assertEquals("", state.errorMessage)
+        assertTrue(state.wakeWordEnabled)
+        assertTrue(muse.requests.isEmpty())
+    }
+
+    @Test fun expiryOfOneEntryKeepsThePauseUntilAllOtherCallsAreSettled() = runBlocking {
+        val deadline = CompletableDeferred<Unit>()
+        runtime.enqueuePendingEndCall(owner, FakeMuse.VM, "old", body("old").toByteArray(), autoFlush = false) {
+            deadline.await()
+        }
+        endCall("new")
+        val current = requireNotNull(state.wakePauseId)
+        deadline.complete(Unit)
+        waitUntil { waiting() == 1 }
+        assertEquals(current, state.wakePauseId)
+        assertEquals(ErrorSeverity.NETWORK_WARNING, state.errorSeverity)
+        val link = open()
+        register(link)
+        waitUntil { waiting() == 0 }
+        assertEquals(listOf(sent("new")), muse.requests)
+        assertNull(state.wakePauseId)
+        close(link)
+    }
+
+    @Test fun settlingLatestCallDoesNotUnpauseWhileOlderCleanupIsPending() = runBlocking {
+        val link = open()
+        register(link)
+        endCall("unconfirmed")
+        endCall("confirmed")
+        muse.answer = { if (it == body("unconfirmed")) 503 to "" else 200 to FakeMuse.ENDED }
+        runtime.flushPendingEndCalls(owner)
+        assertEquals(1, waiting())
+        assertNotNull(state.wakePauseId)
+        assertEquals(ErrorSeverity.NETWORK_WARNING, state.errorSeverity)
+        muse.answer = { 404 to "" }
+        runtime.flushPendingEndCalls(owner)
+        assertEquals(0, waiting())
+        assertNull(state.wakePauseId)
+        assertEquals(ErrorSeverity.NONE, state.errorSeverity)
+        close(link)
+    }
+
+    @Test fun refusedEndCallResumesWakeAndIsNotRepeated() = runBlocking {
         val link = open()
         register(link)
         muse.answer = { 404 to "" }
         endCall("already-over")
         runtime.flushPendingEndCalls(owner)
         assertEquals(0, waiting())
+        runtime.flushPendingEndCalls(owner)
         assertEquals(1, muse.requests.size)
-        runtime.confirmCallEnded(requireNotNull(state.wakePauseId))
         assertNull(state.wakePauseId)
         assertEquals("", state.errorMessage)
         assertTrue(state.wakeWordEnabled)

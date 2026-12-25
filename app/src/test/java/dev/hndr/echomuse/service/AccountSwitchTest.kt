@@ -130,6 +130,26 @@ class AccountSwitchTest {
         assertEquals(state.chats, ChatTargets.load(b.directory, ownerB))
     }
 
+    @Test fun stoppedAndExpiredAdditionStillTargetsTheNewAccount() {
+        val original = state.pairedOwnerKey
+        runtime.addAccount()
+        val candidate = requireNotNull(accounts.adding)
+        for (end in listOf<() -> Unit>({ runtime.stopBlePairing() }, { runtime.handleBleServerClosed("timeout") })) {
+            end()
+            assertTrue(state.addingAccount)
+            assertFalse(state.pairingWindowOpen)
+            assertFalse(state.forcePairing)
+            assertFalse(state.repairPairing)
+            assertEquals(candidate.identity.bleName, state.bleName)
+            assertSame(candidate.store, runtime.beginTokenInput())
+            assertEquals(original, state.pairedOwnerKey)
+            assertSame(a, accounts.selected)
+        }
+        runtime.openSetupStep(null)
+        assertTrue(state.forcePairing)
+        assertSame(a.store, runtime.beginTokenInput())
+    }
+
     @Test fun readyAccountIsUsedAtOnce() {
         attach(online = true, AccountReach.READY)
         assertTrue(runtime.switchAccount(b))
