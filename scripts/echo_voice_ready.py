@@ -1,7 +1,9 @@
 """Muse VM voice replies and optional notification hooks for existing renderers."""
 import argparse
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 import hashlib
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -90,6 +92,23 @@ DEFAULT_MODEL = "irodori-tts-v5-mf"
 # Use the upstream install layout so its signed "update" can replace the CLI.
 INSTALLER = "https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh"
 INSTALLER_SHA256 = "e6bba4e886ae479351ccea18352fa9881f0b19bbafe3f461ec3ea353d90a54cd"
+# Echo Show plays up to eight WAVs of 60 seconds per reply and waits 120 seconds
+# for the links. Measured with the default model, Japanese, digits, capitals and
+# symbols take up to 0.28 seconds each, English small letters up to 0.08.
+# Count them as 3 and 1: 540 is about 180 Japanese characters or 50 seconds.
+MAX_PARTS = 8
+PART_LENGTH = 540
+PART_LENGTH_MAX = 585
+SYNTHESIS_SECONDS = 90
+FASTER = ("--speed", "1.2")  # More can drop the end of a sentence.
+SENTENCE_END = re.compile(r"(?:[。！？!?]+|\.(?=\s))[」』）)]*|\n+")
+COMMA = re.compile(r"、|，(?!\d)|,(?=\s)")
+SPACE = re.compile(r"\s+")
+# The last resort, between characters: not inside a word or a number, nor before its unit.
+UNBROKEN = r"[0-9０-９A-Za-zＡ-Ｚａ-ｚ.,．，:：/%+-]"
+NUMBER_END = r"[0-9０-９〇一二三四五六七八九十百千万億兆]"
+APOSTROPHE = r"(?<=[A-Za-z])['’][A-Za-z]|(?<=[A-Za-z]['’])[A-Za-z]"  # As in "don't".
+ANYWHERE = re.compile(rf"(?<=.)(?!(?<={UNBROKEN}){UNBROKEN}|{APOSTROPHE})(?<!{NUMBER_END})", re.DOTALL)
 TAG = re.compile(
     r"\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) "
     r"(JST|UTC|Z|[+-]\d\d:\d\d)\]\s*\[device_id=([a-zA-Z0-9_-]{1,128})\]"
@@ -128,10 +147,9 @@ def find_cli(explicit):
     return cli
 
 
-def run_cli(config, *arguments):
-    # No shell. The caller receives only the final caption and link on stdout.
-    subprocess.run([config["cli"], *arguments], check=True, stdout=subprocess.DEVNULL,
-                   timeout=90 if arguments[0] == "say" else 1800)
+def run_cli(config, *arguments, timeout=1800):
+    # No shell. The caller receives only the final caption and links on stdout.
+    subprocess.run([config["cli"], *arguments], check=True, stdout=subprocess.DEVNULL, timeout=timeout)
 
 
 def is_v2(marker):
@@ -150,12 +168,97 @@ def prepare(directory, config):
         raise ValueError("Existing notification is not version 2. Check the current integration first.")
 
 
+def spoken_length(text):
+    return sum(1 if c.isspace() or "a" <= c <= "z" or c in ".,'\"!?" else 3 for c in text)
+
+
+def split_reply(text):
+    """Cut into parts well under one minute, at the most natural places that fit MAX_PARTS."""
+    text = text.strip()
+    end = len(text)
+    # Where the next part starts and how long the text is without spaces around a cut.
+    total = [0, *accumulate(map(spoken_length, text))]
+    spoken, following = [0] * (end + 1), [end] * (end + 1)
+    for i, c in enumerate(text):
+        spoken[i + 1] = spoken[i] if c.isspace() else total[i + 1]
+    for i in reversed(range(end)):
+        following[i] = following[i + 1] if text[i].isspace() else i
+    natural = [[m.end() for m in boundary.finditer(text)] for boundary in (SENTENCE_END, COMMA, SPACE)]
+    allowed = sorted({end, *(m.end() for m in ANYWHERE.finditer(text)), *(cut for cuts in natural for cut in cuts)})
+
+    def last(cuts, low, high):
+        i = bisect_right(cuts, high) - 1
+        return cuts[i] if i >= 0 and cuts[i] >= low else None
+
+    for limit in (PART_LENGTH, PART_LENGTH_MAX):
+        def farthest(start):
+            high = bisect_right(spoken, total[start] + limit) - 1
+            return last(allowed, start + 1, high) or high  # Only an endless word is cut inside.
+
+        # The fewest parts that can hold the text from each position on.
+        needed = [0] * (end + 1)
+        for i in reversed(range(end)):
+            needed[i] = 1 + needed[following[farthest(i)]] if following[i] == i else needed[following[i]]
+        if needed[0] <= MAX_PARTS:
+            break
+
+    parts, start, files = [], 0, max(MAX_PARTS, needed[0])
+    while start < end:
+        files -= 1
+        cut = high = farthest(start)
+        if high < end:
+            low = bisect_left(spoken, total[start] + limit // 3)
+            for cuts in natural:
+                choice = last(cuts, low, high)
+                if choice and needed[following[choice]] <= files:
+                    cut = choice
+                    break
+        parts.append(text[start:cut].strip())
+        start = following[cut]
+    return parts
+
+
+def seconds_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Out of time")
+    return left
+
+
+def synthesize(config, voice, pace, text, pending, wav, deadline):
+    try:
+        say(config, voice, pace, text, pending, deadline)
+    except (ValueError, subprocess.CalledProcessError):
+        if pace:
+            raise
+        # The length is an estimate, and a slow voice can pass one minute.
+        # Speak this part again and the rest a little faster.
+        pace += FASTER
+        say(config, voice, pace, text, pending, deadline)
+    # The final basename never refers to a partial WAV.
+    os.link(pending, wav)
+
+
+def say(config, voice, pace, text, pending, deadline):
+    run_cli(config, "say", config["model"], "--voice", voice, "--text", text, "-o", str(pending), *pace,
+            timeout=seconds_left(deadline))
+    check_wav(pending.parent, pending.name)
+    with wave.open(str(pending), "rb") as audio:
+        frames = audio.getnframes()
+        if not 0 < frames <= 60 * audio.getframerate():
+            raise ValueError("Empty or overlong WAV")
+        expected = frames * audio.getnchannels() * audio.getsampwidth()
+        if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
+            raise ValueError("Empty, truncated or overlong WAV")
+
+
 def render(directory, config, tag, text):
+    """Yield the text with its first link, then each further link once its WAV is ready."""
     turn = parse_tag(tag)
     if turn["device_id"] != config["device"]:
         raise ValueError("This turn belongs to a different device")
     if not text or "\x00" in text or len(text.encode()) > 4096 or re.search(r"(?:https?|sandbox)://", text, re.I):
-        raise ValueError("Expected a short reply without attachments")
+        raise ValueError("Expected a reply of up to 4096 bytes without attachments")
 
     # Avoid guessing the next sequence of a pre-existing renderer. Reserve
     # the caption name exclusively before starting the first transfer.
@@ -168,35 +271,50 @@ def render(directory, config, tag, text):
         output.write(text)
     publish_caption(directory, **turn, text=text)
 
-    # The final basename never refers to a partial WAV.
+    deadline = time.monotonic() + SYNTHESIS_SECONDS
+    parts = split_reply(text)
+    voice, pace = config["voice"], []
+    done = 1
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp) / wav.name
-        run_cli(config, "say", config["model"], "--voice", config["voice"],
-                "--text", text, "-o", str(pending))
-        check_wav(pending.parent, pending.name)
-        with wave.open(str(pending), "rb") as audio:
-            frames = audio.getnframes()
-            if not 0 < frames <= 60 * audio.getframerate():
-                raise ValueError("Empty or overlong WAV")
-            expected = frames * audio.getnchannels() * audio.getsampwidth()
-            if expected > 6 * 1024 * 1024 or len(audio.readframes(frames)) != expected:
-                raise ValueError("Empty, truncated or overlong WAV")
-        os.link(pending, wav)
+        synthesize(config, voice, pace, parts[0], pending, wav, deadline)
         try:
             publish_timed(directory, **turn, file=wav.name)
         except (ValueError, OSError):
             print("WAV ready, using the normal link only", file=sys.stderr)
-    return f"{text}\n[voice](sandbox://irodori/{wav.name})"
+        yield f"{text}\n{link(wav.name)}"
+        try:
+            if len(parts) > 1 and voice == "none":
+                # "none" draws another speaker for each request. Keep the first one.
+                voice = str(Path(tmp) / "reply.voice.gguf")
+                run_cli(config, "voice", str(pending), voice, "--model", config["model"],
+                        timeout=seconds_left(deadline))
+            for number, part in enumerate(parts[1:MAX_PARTS], 2):
+                name = f"{stem}_{number}.wav"
+                synthesize(config, voice, pace, part, Path(tmp) / name, directory / name, deadline)
+                done = number
+                yield link(name)
+        except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
+            # The first part may already be playing. Keep every finished part.
+            print(f"Voice stopped: {type(error).__name__}", file=sys.stderr)
+    if done < len(parts):
+        print(f"Voice covers {done} of {len(parts)} parts", file=sys.stderr)
+
+
+def link(name):
+    return f"[voice](sandbox://irodori/{name})"
 
 
 def instructions(config):
     script = shlex.quote(str(Path(__file__).resolve()))
     return f"""Echo Show（device_id={config["device"]}）限定。メインとサイドの両方で有効。
 ユーザー発話の先頭にある日時と device_id のタグをそのまま使う。時刻の推測や補完はしない。
-各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない短い返信本文を渡す。
+各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない返信本文を渡す。
+本文は UTF-8 で4096バイト（日本語で約1300文字）以内。長い本文はコマンドが分割して合成するため、自分では分けない。
 python3 -I {script} reply --tag TAG
-標準出力の本文と音声リンクをそのまま同じスレッドに返す。ほかの読み上げ処理は重ねない。
-タグを特定できないときやコマンドが失敗したときは本文のみ返す。"""
+標準出力の本文と音声リンクを、複数行あればすべて順番どおりに同じスレッドに返す。ほかの読み上げ処理は重ねない。
+コマンドが途中で止まったときも、出力済みの本文と音声リンクは返す。
+タグを特定できないときや音声リンクが1つも出力されないときは本文のみ返す。"""
 
 
 def voice_command():
@@ -241,11 +359,16 @@ def voice_command():
             prepare(directory, config)
         return
     text = sys.stdin.read().strip()
+    printed = False
     try:
-        print(render(directory, config, args.tag, text))
+        for lines in render(directory, config, args.tag, text):
+            # Whatever stops this command later, the finished links are already out.
+            printed = True
+            print(lines, flush=True)
     except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
-        print(f"Text only: {type(error).__name__}", file=sys.stderr)
-        print(text)
+        print(f"{'Voice stopped' if printed else 'Text only'}: {type(error).__name__}", file=sys.stderr)
+        if not printed:
+            print(text)
 
 
 if __name__ == "__main__":

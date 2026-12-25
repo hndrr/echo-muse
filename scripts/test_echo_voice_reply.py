@@ -2,9 +2,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -26,23 +28,40 @@ class VoiceReplyTest(unittest.TestCase):
 from pathlib import Path
 import json
 import sys
+import time
 
 args = sys.argv[1:]
 with (Path.home() / 'calls').open('a') as log:
     print(json.dumps(args), file=log)
 if args[0] == 'say':
     folder = Path.home() / 'irodori'
+    text = args[args.index('--text') + 1]
     marker = folder / 'echo-voice-ready.json'
     target = Path(args[args.index('-o') + 1])
-    if marker.is_file():
+    first = '_' not in target.stem.removeprefix('reply_voice')
+    if first and marker.is_file():
         (Path.home() / 'before').write_bytes(marker.read_bytes())
-    assert (folder / (target.stem + '.txt')).read_text() == args[args.index('--text') + 1]
+    caption = target.stem if first else target.stem.rsplit('_', 1)[0]
+    assert text in (folder / (caption + '.txt')).read_text()
+    if not first:
+        # Playback of the first part does not wait for the others.
+        assert json.loads(marker.read_bytes())['file'] == caption + '.wav'
+        voice = args[args.index('--voice') + 1]
+        assert voice != 'none' and Path(voice).is_file()
     assert not (folder / target.name).exists()
-    if 'fail' in args:
+    if text.startswith('fail'):
         sys.exit(1)
+    if text.startswith('hang'):
+        time.sleep(60)
     # One silent PCM frame. Exercise the container checks without a synthesizer.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
-    target.write_bytes(data[:-1] if 'truncated' in args else data)
+    if text.startswith('slow') and '--speed' not in args:
+        samples = bytes(2 * 48000 * 61)
+        data = data[:4] + (36 + len(samples)).to_bytes(4, 'little') + data[8:40] + len(samples).to_bytes(4, 'little') + samples
+    target.write_bytes(data[:-1] if text == 'truncated' else data)
+if args[0] == 'voice':
+    assert Path(args[1]).is_file()
+    Path(args[2]).touch()
 ''', encoding="utf-8")
         self.cli.chmod(0o700)
         self.setup_args = ["setup", "--device-id", self.binding["device_id"], "--cli", str(self.cli)]
@@ -81,6 +100,127 @@ if args[0] == 'say':
         self.call("update")
         self.assertEqual(["update", "pull", "options"], [c[0] for c in self.calls()[-3:]])
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
+
+    def reply_parts(self, text, *options):
+        self.call(*self.setup_args, *options)
+        result = self.call("reply", "--tag", self.tag, text=text)
+        body, *links = result.stdout.rstrip("\n").rsplit("\n[voice](sandbox://irodori/")
+        self.assertEqual(text, body)
+        return [link.removesuffix(")") for link in links], result.stderr
+
+    def test_long_reply_keeps_one_voice_across_ordered_parts(self):
+        text = "今日は朝からよく晴れているよ。" * 30
+        links, _ = self.reply_parts(text)
+        stem = links[0].removesuffix(".wav")
+        self.assertEqual([f"{stem}.wav", f"{stem}_2.wav", f"{stem}_3.wav"], links)
+        for link in links:
+            voice.check_wav(self.directory, link)
+        self.assertEqual(links[0], json.loads(self.marker.read_bytes())["file"])
+        calls = self.calls()[2:]
+        self.assertEqual(["say", "voice", "say", "say"], [c[0] for c in calls])
+        self.assertEqual("none", calls[0][3])
+        self.assertEqual({calls[1][2]}, {c[3] for c in calls[2:]})
+        self.assertEqual(text, "".join(c[5] for c in calls if c[0] == "say"))
+
+    def test_long_reply_uses_the_configured_voice(self):
+        speaker = self.home / "local.voice.gguf"
+        speaker.touch()
+        links, _ = self.reply_parts("今日は晴れだよ。" * 30, "--voice", str(speaker))
+        self.assertEqual(2, len(links))
+        self.assertEqual([str(speaker)] * 2, [c[3] for c in self.calls()[2:]])
+
+    def test_failed_later_part_keeps_the_finished_voice(self):
+        links, stderr = self.reply_parts("あ" * 170 + "。" + "fail" + "い" * 100)
+        self.assertEqual(1, len(links))
+        self.assertIn("Voice covers 1 of 2 parts", stderr)
+
+    def test_overlong_part_and_the_rest_are_spoken_faster(self):
+        links, stderr = self.reply_parts("あ" * 170 + "。slow" + "い" * 160 + "。" + "う" * 100)
+        self.assertEqual(3, len(links))
+        self.assertNotIn("Voice", stderr)
+        paces = [c[8:] for c in self.calls()[2:] if c[0] == "say"]
+        self.assertEqual([[], [], ["--speed", "1.2"], ["--speed", "1.2"]], paces)
+
+    def test_killed_command_has_already_output_finished_links(self):
+        self.call(*self.setup_args)
+        text = "あ" * 170 + "。hang" + "い" * 160
+        process = subprocess.Popen(
+            [sys.executable, "-I", voice.__file__, "reply", "--tag", self.tag], start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env=dict(os.environ, HOME=str(self.home)))
+        timer = threading.Timer(20, os.killpg, (process.pid, signal.SIGKILL))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        process.stdin.write(text)
+        process.stdin.close()
+        output = [process.stdout.readline(), process.stdout.readline()]
+        timer.cancel()
+        self.assertIsNone(process.poll())
+        os.killpg(process.pid, signal.SIGKILL)
+        output.append(process.stdout.read())
+        process.stdout.close()
+        process.wait()
+        file = json.loads(self.marker.read_bytes())["file"]
+        self.assertEqual([text + "\n", f"[voice](sandbox://irodori/{file})\n", ""], output)
+
+    def test_expired_deadline_starts_no_further_work(self):
+        with patch.object(voice.time, "monotonic", return_value=100.0):
+            self.assertEqual(0.5, voice.seconds_left(100.5))
+            for deadline in [100.0, 99.0]:
+                with self.assertRaises(TimeoutError):
+                    voice.seconds_left(deadline)
+
+    def test_voice_never_exceeds_eight_files(self):
+        text = "12345、" * 450
+        self.assertGreater(len(voice.split_reply(text)), 8)
+        links, stderr = self.reply_parts(text)
+        self.assertEqual(8, len(links))
+        self.assertIn("Voice covers 8 of ", stderr)
+
+    def check_split(self, text, most=8):
+        parts = voice.split_reply(text)
+        self.assertLessEqual(len(parts), most)
+        self.assertLessEqual(max(map(voice.spoken_length, parts)), voice.PART_LENGTH_MAX)
+        self.assertEqual("".join(text.split()), "".join("".join(parts).split()))
+        return parts
+
+    def test_split_respects_the_player_limits(self):
+        sentence = "明日の天気は、晴れのち曇りだよ。"
+        for text in ["短い返信。", sentence * 85, "あ" * 1365, "、".join(["あ" * 100] * 13),
+                     ("い" * 61 + "。") * 22, ("い" * 61 + "。" + "う" * 121 + "a") * 7, "Hello there. " * 300, "a" * 4096]:
+            self.check_split(text)
+        self.assertEqual(["短い返信。"], voice.split_reply("短い返信。"))
+        self.assertTrue(all(p.endswith("。") for p in voice.split_reply(sentence * 85)))
+        quoted = "「" + "あ" * 150 + "。」と言っていたよ。" + "う" * 60
+        self.assertTrue(voice.split_reply(quoted)[0].endswith("いたよ。"))
+
+    def test_trailing_english_does_not_lengthen_the_japanese(self):
+        japanese = "明日の天気は、晴れのち曇りだよ。" * 24
+        english = ("The quick brown fox jumps over the lazy dog. " * 52).strip()
+        for text in [japanese + "\n" + english, english + "\n" + japanese]:
+            parts = self.check_split(text)
+            self.assertLessEqual(max(len(p) for p in parts if "明日" in p and "fox" not in p), 195)
+            self.assertGreater(max(len(p) for p in parts if "明日" not in p), 400)
+
+    def test_split_keeps_numbers_and_words_whole(self):
+        prices = [f"{n}円" for n in range(10001, 10033)]
+        parts = self.check_split("本日の利用金額は次のとおりです。\n" + " ".join(prices))
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(prices, " ".join(parts).split()[1:])
+        # Early line ends must not leave too little room for the rest.
+        for low, high, row in [(100, 460, 30), (10001, 10209, 16)]:
+            prices = [f"{n}円" for n in range(low, high)]
+            lines = [" ".join(prices[i:i + row]) for i in range(0, len(prices), row)]
+            self.assertEqual(prices, " ".join(self.check_split("\n".join(lines))).split())
+        for unit in ["12,345円と", "１２，３４５円と", "3.5%と", "irodoriで", "二千二十四年に"]:
+            for shift in range(len(unit)):
+                parts = self.check_split("あ" * shift + unit * 60)
+                self.assertGreater(len(parts), 1)
+                self.assertEqual(60, sum(part.count(unit[:-1]) for part in parts), unit)
+        for word in ["don't", "it’s", "rock'n'roll"]:
+            for shift in range(170, 182):
+                parts = self.check_split("あ" * shift + word + "い" * 40)
+                self.assertEqual(1, sum(part.count(word) for part in parts), (word, shift, parts))
 
     def test_no_unbound_notice(self):
         self.call(*self.setup_args)
