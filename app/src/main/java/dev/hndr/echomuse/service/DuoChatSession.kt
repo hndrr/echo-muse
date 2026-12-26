@@ -17,8 +17,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 internal class DuoProblem(val explanation: String) : IOException(explanation)
+
+// Only raised before a network write. Transport failures must never follow this path.
+internal class RecordingDiscarded : IOException()
 
 internal data class DuoReply(
     val speaker: Int,
@@ -39,6 +43,10 @@ internal class DuoChatSession(
     private var previous: DuoReply? = null
     private var started = threads.established.any { it }
     val next get() = threads.speaker
+    val unpresented get() = previous?.takeUnless { threads.presented }
+    val missingTranscript get() = threads.voice && previous?.transcript == null
+
+    fun markPresented() = threads.markPresented(directory)
 
     fun paired() = accounts.indices.all { accounts[it].store.pairingMatchesOwner(threads.owners[it]) }
 
@@ -49,9 +57,23 @@ internal class DuoChatSession(
             if (threads.established[i] && !links[i].openSideChat(threads.ids[i]).exists)
                 throw DuoProblem("前回のチャットが見つかりません。新しく始めてください。")
         }
+        if (previous != null) return
+        val pending = threads.pending
+        val author = if (pending != null) next else 1 - next
+        val link = links[author]
+        val row = if (pending != null || threads.voice)
+            link.duoUser(threads.ids[author], pending, threads.last) else null
+        if (pending != null) {
+            if (row == null) throw DuoProblem("前回の送信結果を確認できません。時間をおいて再開するか、新しく始めてください。")
+            threads.accepted(directory, row.receipt)
+        }
         val last = threads.last
-        if (previous == null && last != null) {
-            previous = links[1 - next].confirmed(1 - next, last)
+        if (last != null) {
+            val reply = DuoParticipant(link, threads.owners[author]).confirmed(author, last)
+                ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
+            previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
+        } else if (started) {
+            throw DuoProblem("前回の送信結果を確認できません。新しく始めてください。")
         }
     }
 
@@ -80,17 +102,35 @@ internal class DuoChatSession(
         current: () -> Boolean,
     ): DuoReply {
         val index = next
-        val side = WebChatSession(threads.owners[index], sideSessionId = threads.ids[index],
-            existingSide = threads.established[index])
-        val message = prompt(wav != null)
-        var transcript: String? = null
-        val input = ChatInput.Relay(message, wav, beforeSend = {
-            if (wav != null && !mayUpload()) throw DuoProblem("録音を破棄しました。")
-            threads.sending(directory)
+        val requestId = UUID.randomUUID().toString()
+        val message = prompt(wav != null) + "\n" + duoMarker(requestId)
+        val participant = DuoParticipant(links[index], threads.owners[index])
+        return participant.reply(index, threads.ids[index], threads.established[index], message, wav, current, beforeSend = {
+            threads.sending(directory, requestId, wav != null) {
+                check(current())
+                if (wav != null && !mayUpload()) throw RecordingDiscarded()
+            }
             previous = null
             started = true
         }, acknowledged = { threads.accepted(directory, it) })
-        links[index].webChat(input, side, current, onReply = { reply ->
+            .also { previous = it }
+    }
+}
+
+/** Only this endpoint knows the owning VM, receipt and audio filenames. */
+internal class DuoParticipant(private val link: LinkSession, private val owner: String) {
+    suspend fun reply(
+        index: Int, thread: String, existing: Boolean, message: String, wav: ByteArray?,
+        current: () -> Boolean, beforeSend: () -> Unit = {}, acknowledged: (ChatReceipt) -> Unit = {},
+    ): DuoReply {
+        val side = WebChatSession(owner, sideSessionId = thread, existingSide = existing)
+        var receipt: ChatReceipt? = null
+        var transcript: String? = null
+        val input = ChatInput.Relay(message, wav, beforeSend) {
+            receipt = it
+            acknowledged(it)
+        }
+        link.webChat(input, side, current, onReply = { reply ->
             if (wav != null) reply.userTranscript?.let { raw ->
                 // Some Muse versions prepend the attachment caption to display_text.
                 transcript = visibleReply(raw.removePrefix(message).trim())
@@ -98,23 +138,23 @@ internal class DuoChatSession(
             }
         })
         check(current())
-        val receipt = checkNotNull(threads.last)
+        val ack = checkNotNull(receipt)
         val answer = withTimeoutOrNull(5_000) {
-            var found = links[index].confirmed(index, receipt)
+            var found = confirmed(index, ack)
             while (found == null && current()) {
                 delay(500)
-                found = links[index].confirmed(index, receipt)
+                found = confirmed(index, ack)
             }
             found
         } ?: throw DuoProblem("返信の本文を確認できませんでした。相手には転送していません。")
         check(current())
-        return answer.copy(transcript = transcript).also { previous = it }
+        return answer.copy(transcript = transcript)
     }
 
     // SDK history binds the device, thread, user receipt and execution. A live preview or a
     // parentless message from another client must never become a cross-account post.
-    private suspend fun LinkSession.confirmed(index: Int, receipt: ChatReceipt): DuoReply? {
-        val body = chatHistory(receipt)?.finalText?.withoutChatWidgets() ?: return null
+    suspend fun confirmed(index: Int, receipt: ChatReceipt): DuoReply? {
+        val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets() ?: return null
         val text = visibleReply(body).takeIf { it.isNotBlank() } ?: return null
         return DuoReply(index, text, irodoriFiles(body).take(8).toList())
     }

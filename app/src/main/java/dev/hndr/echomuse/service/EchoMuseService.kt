@@ -1373,8 +1373,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         )
     }
 
+    // Keep the previous writer alive as a barrier until its last receipt has settled.
+    @Volatile internal var closingDuo: Job? = null
+        private set
+
     @Synchronized
     internal fun startDuo(duo: DuoChatSession): Boolean {
+        if (closingDuo?.isCompleted == false) return false
         val st = state.value
         val preview = BuildConfig.DEBUG && previewing
         if (!canChangeAccount || st.effectiveStage != ScreenStage.STANDBY || st.suspendedVmId != null ||
@@ -1444,6 +1449,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     @Synchronized
     internal fun endWebChat(chat: WebChatSession, switchToCall: Boolean = false) {
+        if (state.value.webChat === chat && chat.duo != null) closingDuo = chat.duo.lifetime
         chat.stop()
         if (state.value.webChat !== chat) return
         detectorResetRequested.set(true)

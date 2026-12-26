@@ -98,11 +98,21 @@ class WebChatSession internal constructor(
     @Volatile internal var participating = false
         private set
 
+    // Once revoked, a note cannot become eligible again by rejoining or resuming.
+    @Volatile internal var recordingEpoch = 0L
+        private set
+
+    @Synchronized
+    internal fun discardRecording() {
+        recordingEpoch++
+        pause()
+    }
+
     @Synchronized
     internal fun participate(enabled: Boolean) {
         if (duo == null || stopped) return
         participating = enabled
-        if (!enabled) pause()
+        if (!enabled) discardRecording()
     }
     private var stopped = false
     private var waiting: ChatReceipt? = null

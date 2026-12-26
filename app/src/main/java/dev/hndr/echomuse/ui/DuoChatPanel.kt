@@ -11,6 +11,7 @@ import dev.hndr.echomuse.audio.playVmVoice
 import dev.hndr.echomuse.audio.vmVoiceChunks
 import dev.hndr.echomuse.service.DuoProblem
 import dev.hndr.echomuse.service.DuoReply
+import dev.hndr.echomuse.service.RecordingDiscarded
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.EchoMuseUiState
 import dev.hndr.echomuse.service.WebChatSession
@@ -122,7 +123,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
                 paused.value = true
                 sound?.cancel()
                 capture?.cancel()
-                session.pause()
+                session.discardRecording()
             }
             "resume" -> if (phase == "error") startConversation() else paused.value = false
         }
@@ -156,25 +157,34 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             try {
                 EchoMuseRuntime.runDuo(session) { links, current ->
                     var wav: ByteArray? = null
+                    var epoch = session.recordingEpoch
+                    if (duo.missingTranscript) {
+                        android.widget.Toast.makeText(context, "前回の文字起こしを復元できず、相手には返信だけを渡します。", android.widget.Toast.LENGTH_LONG).show()
+                    }
                     while (isActive) {
                         paused.first { !it }
-                        speaker = duo.next
-                        val note = wav?.takeIf { joined && canJoin }
-                        val user = note?.let { append(-1, "音声メモ") }
+                        val recovered = duo.unpresented
+                        speaker = recovered?.speaker ?: duo.next
+                        val note = wav?.takeIf { epoch == session.recordingEpoch && joined && canJoin }
+                        wav = null
                         phase = "thinking"
                         render()
-                        val reply = withContext(Dispatchers.IO) {
-                            duo.turn(links, note, mayUpload = {
-                                joined && !paused.value && EchoMuseRuntime.state.value.let {
-                                    it.hasMicPermission && !it.hardwareMicMuted
-                                }
-                            }, current = current)
+                        val reply = recovered ?: try {
+                            withContext(Dispatchers.IO) {
+                                duo.turn(links, note, mayUpload = {
+                                    epoch == session.recordingEpoch && joined && !paused.value &&
+                                        EchoMuseRuntime.state.value.let { it.hasMicPermission && !it.hardwareMicMuted }
+                                }, current = current)
+                            }
+                        } catch (_: RecordingDiscarded) {
+                            continue // Same speaker, no upload. Wait here if paused.
                         }
                         check(current())
-                        reply.transcript?.let { user?.put("text", it) }
                         paused.first { !it }
+                        if (duo.threads.voice) append(-1, reply.transcript ?: "音声メモ")
                         present(reply, links[speaker], current)
                         paused.first { !it }
+                        epoch = session.recordingEpoch
                         wav = if (joined && canJoin) listen(if (interrupted) 7 else 3) else null
                     }
                 }
@@ -220,6 +230,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             }
         }
         sound = target
+        withContext(Dispatchers.IO) { duo.markPresented() }
         target.join()
         sound = null
         // Let buffered speaker output die away before creating a new capture.
