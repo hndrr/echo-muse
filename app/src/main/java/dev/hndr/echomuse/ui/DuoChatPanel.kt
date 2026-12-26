@@ -18,9 +18,22 @@ import dev.hndr.echomuse.service.WebChatSession
 import jp.nuits.muse.protocol.LinkSession
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class DuoRecording(val wav: ByteArray, val epoch: Long)
+
+// A discarded upload and a played reply both lead to the same opt-in listening window.
+internal suspend fun WebChatSession.nextDuoRecording(
+    paused: StateFlow<Boolean>, canJoin: () -> Boolean, listen: suspend () -> ByteArray?,
+): DuoRecording? {
+    paused.first { !it }
+    if (!participating || !canJoin()) return null
+    val epoch = recordingEpoch
+    return listen()?.let { DuoRecording(it, epoch) }
+}
 
 /** All controls run on Main. Only playback and the optional microphone window are interruptible.
  * Pausing an in-flight post waits for its receipt instead of creating a second send on resume. */
@@ -156,8 +169,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             previous?.join()
             try {
                 EchoMuseRuntime.runDuo(session) { links, current ->
-                    var wav: ByteArray? = null
-                    var epoch = session.recordingEpoch
+                    var pendingNote: DuoRecording? = null
                     if (duo.missingTranscript) {
                         android.widget.Toast.makeText(context, "前回の文字起こしを復元できず、相手には返信だけを渡します。", android.widget.Toast.LENGTH_LONG).show()
                     }
@@ -165,27 +177,28 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
                         paused.first { !it }
                         val recovered = duo.unpresented
                         speaker = recovered?.speaker ?: duo.next
-                        val note = wav?.takeIf { epoch == session.recordingEpoch && joined && canJoin }
-                        wav = null
+                        val note = pendingNote
                         phase = "thinking"
                         render()
                         val reply = recovered ?: try {
                             withContext(Dispatchers.IO) {
-                                duo.turn(links, note, mayUpload = {
-                                    epoch == session.recordingEpoch && joined && !paused.value &&
+                                duo.turn(links, note?.wav, mayUpload = {
+                                    note?.epoch == session.recordingEpoch && joined && !paused.value &&
                                         EchoMuseRuntime.state.value.let { it.hasMicPermission && !it.hardwareMicMuted }
                                 }, current = current)
                             }
                         } catch (_: RecordingDiscarded) {
-                            continue // Same speaker, no upload. Wait here if paused.
+                            null // No POST, so leave the same speaker selected.
                         }
                         check(current())
-                        paused.first { !it }
-                        if (duo.threads.voice) append(-1, reply.transcript ?: "音声メモ")
-                        present(reply, links[speaker], current)
-                        paused.first { !it }
-                        epoch = session.recordingEpoch
-                        wav = if (joined && canJoin) listen(if (interrupted) 7 else 3) else null
+                        if (reply != null) {
+                            paused.first { !it }
+                            if (duo.threads.voice) append(-1, reply.transcript ?: "音声メモ")
+                            present(reply, links[speaker], current)
+                        }
+                        pendingNote = session.nextDuoRecording(paused, { canJoin }) {
+                            listen(if (interrupted) 7 else 3)
+                        }
                     }
                 }
             } catch (e: LinkageError) {

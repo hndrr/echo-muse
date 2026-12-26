@@ -1677,6 +1677,7 @@ class MainActivity : Activity() {
             talk.tag = split
             duoButton.visibility = if (split) View.VISIBLE else View.GONE
             talk.layoutParams = talk.layoutParams.apply { width = if (split) 240 else 438 }
+            talk.requestLayout()
             talk.text = caption
             val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 0 else if (split) 8 else 109
             talk.setPadding(inset, 0, inset, 0)

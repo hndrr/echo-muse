@@ -19,6 +19,11 @@ internal class DuoThreads(
     var voice: Boolean = false,
     var presented: Boolean = false,
 ) {
+    var earlier: DuoThreads? = null
+        private set
+    var textConfirmed = false
+        private set
+
     init {
         require(owners.size == 2 && owners.all { it.isNotBlank() } && owners[0] != owners[1])
         require(ids.size == 2 && ids[0] != ids[1] && ids.all { UUID.fromString(it).toString() == it })
@@ -58,8 +63,17 @@ internal class DuoThreads(
         established[speaker] = true
         last = receipt
         pending = null
+        earlier = null
+        textConfirmed = false
         presented = false
         speaker = 1 - speaker
+        save(directory)
+    }
+
+    // A history snapshot omits task.status. Remember a text-only completion for this receipt.
+    fun confirmText(directory: File) {
+        check(last != null)
+        textConfirmed = true
         save(directory)
     }
 
@@ -69,9 +83,12 @@ internal class DuoThreads(
         save(directory)
     }
 
-    private fun save(directory: File, validate: () -> Unit = {}) {
-        // Leave the previous conversation intact until the second participant is about to post.
-        if (!established.all { it } && !(pending != null && established[1 - speaker])) return validate()
+    private fun save(directory: File, validate: (() -> Unit)? = null) {
+        if (!established.all { it } && !(pending != null && established[1 - speaker])) {
+            validate?.invoke()
+            return
+        }
+        validate?.invoke() // Do not stage a known revoked recording.
         val members = JSONObject()
         owners.forEachIndexed { i, owner ->
             members.put(owner, JSONObject().put("vm", vms[i]).put("thread", ids[i]).put("established", established[i]))
@@ -79,11 +96,29 @@ internal class DuoThreads(
         val json = JSONObject().put("members", members).put("next", owners[speaker])
             .put("pending", pending).put("voice", voice).put("presented", presented)
             .put("message", last?.messageId).put("alias", last?.replyToMessageId)
-        val temp = File.createTempFile("duo-", ".tmp", directory)
+            .put("textConfirmed", last != null && textConfirmed)
+        val target = file(directory, owners)
+        val old = if (validate != null && target.exists()) target.readText() else null
+        if (!established[speaker] && old != null) {
+            // The second POST of a new pair of threads may never reach Muse. Keep one
+            // independent, confirmed pair available without retrying an uncertain send.
+            val saved = runCatching { JSONObject(old) }.getOrNull()
+            json.put("earlier", saved?.optJSONObject("earlier") ?: saved?.takeIf { it.has("message") })
+        }
+        replace(target, json.toString())
         try {
-            temp.writeText(json.toString())
-            validate()
-            Files.move(temp.toPath(), file(directory, owners).toPath(),
+            validate?.invoke() // Recheck after all disk I/O, immediately before handing off the note.
+        } catch (e: Exception) {
+            if (old == null) Files.delete(target.toPath()) else replace(target, old)
+            throw e
+        }
+    }
+
+    private fun replace(target: File, contents: String) {
+        val temp = File.createTempFile("duo-", ".tmp", target.parentFile)
+        try {
+            temp.writeText(contents)
+            Files.move(temp.toPath(), target.toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             temp.delete()
@@ -98,6 +133,18 @@ internal class DuoThreads(
 
         fun previous(directory: File, owners: List<String>): DuoThreads? = runCatching {
             val json = JSONObject(file(directory, owners).readText())
+            val current = decode(json, owners)
+            if (current.pending != null && !current.established[current.speaker]) {
+                current.earlier = json.optJSONObject("earlier")?.let { saved ->
+                    runCatching { decode(saved, owners) }.getOrNull()?.takeIf { prior ->
+                        prior.last != null && prior.ids.none { it in current.ids }
+                    }
+                }
+            }
+            current
+        }.getOrNull()
+
+        private fun decode(json: JSONObject, owners: List<String>): DuoThreads {
             val members = json.getJSONObject("members")
             val ids = owners.map { members.getJSONObject(it).getString("thread") }
             val vms = owners.map { members.getJSONObject(it).getString("vm") }
@@ -111,8 +158,10 @@ internal class DuoThreads(
             if (pending != null) require(receipt == null && UUID.fromString(pending).toString() == pending)
             val established = owners.map { members.getJSONObject(it).optBoolean("established", true) }
             require(established[1 - next] && (established[next] || pending != null))
-            DuoThreads(owners, ids, vms.toMutableList(), established.toMutableList(), next, receipt,
-                pending, json.optBoolean("voice"), json.optBoolean("presented"))
-        }.getOrNull()
+            return DuoThreads(owners, ids, vms.toMutableList(), established.toMutableList(), next, receipt,
+                pending, json.optBoolean("voice"), json.optBoolean("presented")).also {
+                it.textConfirmed = receipt != null && json.optBoolean("textConfirmed")
+            }
+        }
     }
 }

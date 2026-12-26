@@ -237,13 +237,15 @@ internal class WebChatReplies(
     // Deferring file reads for a relay must not turn progress text into a final reply.
     val complete get() = (linked || (audio == null && hasFinalCaption && turn.terminalStatus == "completed")) &&
         turn.complete()
+    val completedText get() = if (!linked && turn.terminalStatus == "completed" && turn.complete())
+        turn.finalText?.let { visibleReply(it.withoutChatWidgets()) } else null
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
     // A notification is not a final link, and a progress message can precede
     // the real answer by many seconds. Never settle while MuseTurn is busy.
     val awaitingText get() = (!linked && turn.terminalStatus == null) ||
         turn.replies.any { it.bound && !it.done }
-    val canSettle get() = turn.complete()
+    val canSettle get() = if (audio == null) complete else turn.complete()
     val hasFinalCaption get() = seen.isNotEmpty()
 
     private companion object {
@@ -387,6 +389,7 @@ internal suspend fun LinkSession.webChat(
                 if (replies.complete) break
             }
             if (!replies.hasCaption && !replies.hasAudio) throw IOException("Empty chat reply")
+            if (input is ChatInput.Relay) input.completedText = replies.completedText
         } finally {
             receipt?.let(chat::clearVoice)
             captionRead?.cancel()
