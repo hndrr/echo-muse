@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -66,6 +65,7 @@ if args[0] == 'voice':
 ''', encoding="utf-8")
         self.cli.chmod(0o700)
         self.setup_args = ["setup", "--device-id", self.binding["device_id"], "--cli", str(self.cli)]
+        self.wav_setup = [*self.setup_args, "--format", "wav"]
 
     def call(self, *args, text="", check=True):
         return subprocess.run([sys.executable, "-I", voice.__file__, *args],
@@ -75,8 +75,52 @@ if args[0] == 'voice':
     def calls(self):
         return [json.loads(line) for line in (self.home / "calls").read_text().splitlines()]
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "requires an MP3 encoder")
+    def test_mp3_setup_and_update_require_ffmpeg_with_libmp3lame(self):
+        (self.home / "python3").symlink_to(sys.executable)
+        ffmpeg = self.home / "ffmpeg"
+
+        def install_encoder(name):
+            ffmpeg.write_text(f'#!/bin/sh\n[ "$*" = "-hide_banner -encoders" ] || exit 1\n'
+                              f'echo " A....D {name} MP3"\n')
+            ffmpeg.chmod(0o700)
+
+        def expect_failure(args, reason):
+            result = self.call(*args, check=False)
+            self.assertNotEqual(0, result.returncode)
+            self.assertNotIn("Ready", result.stdout)
+            self.assertIn(reason, result.stderr)
+            self.assertIn("ffmpeg with the libmp3lame encoder", result.stderr)
+            self.assertIn("--format wav", result.stderr)
+
+        with patch.dict(os.environ, PATH=str(self.home)):
+            for args in (self.setup_args, ["update"]):
+                with self.subTest(command=args[0]):
+                    ffmpeg.unlink(missing_ok=True)
+                    expect_failure(args, "Cannot run ffmpeg")
+                    install_encoder("libmp3lame_other")
+                    expect_failure(args, "ffmpeg lacks libmp3lame")
+                    if args[0] == "setup":
+                        self.assertFalse(self.marker.exists())
+                    install_encoder("libmp3lame")
+                    self.call(*args)
+        self.assertEqual(["pull", "options", "update", "pull", "options"], [c[0] for c in self.calls()])
+
+    def test_wav_and_check_only_work_without_ffmpeg(self):
+        (self.home / "python3").symlink_to(sys.executable)
+        with patch.dict(os.environ, PATH=str(self.home)):
+            self.call(*self.wav_setup)
+            self.call("update", "--check")
+            self.assertNotEqual(0, self.call("update", check=False).returncode)
+            self.call("update", "--format", "wav")
+            self.assertIn("--format wav", self.call("rules", "--format", "wav").stdout)
+            result = self.call("reply", "--format", "wav", "--tag", self.tag, text="こんにちは。")
+            self.assertIn(".wav)", result.stdout)
+
     def test_default_reply_only_publishes_mp3(self):
+        try:
+            voice.check_mp3_encoder()
+        except ValueError as error:
+            self.skipTest(str(error))
         self.call(*self.setup_args)
         result = self.call("reply", "--tag", self.tag, text="今日は晴れだよ。" * 30)
         links = result.stdout.strip().split("\n")[1:]
@@ -100,7 +144,7 @@ if args[0] == 'voice':
     def test_complete_flow_preserves_voice_and_reuses_terminal_marker(self):
         speaker = self.home / "local.voice.gguf"
         speaker.touch()
-        options = [*self.setup_args, "--voice", str(speaker), "--model", "irodori-tts-v5-pdd2"]
+        options = [*self.wav_setup, "--voice", str(speaker), "--model", "irodori-tts-v5-pdd2"]
         self.call(*options)
         self.assertEqual({"version": 2}, json.loads(self.marker.read_bytes()))
         rules = self.call("rules").stdout
@@ -117,15 +161,15 @@ if args[0] == 'voice':
         self.assertEqual(self.calls()[-1][:4], ["say", "irodori-tts-v5-pdd2", "--voice", str(speaker)])
         self.call(*options)
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
-        self.assertNotEqual(self.call(*self.setup_args, check=False).returncode, 0)
+        self.assertNotEqual(self.call(*self.wav_setup, check=False).returncode, 0)
         self.call("update", "--check")
         self.assertEqual(["update", "--check"], self.calls()[-1])
-        self.call("update")
+        self.call("update", "--format", "wav")
         self.assertEqual(["update", "pull", "options"], [c[0] for c in self.calls()[-3:]])
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
 
     def reply_parts(self, text, *options):
-        self.call(*self.setup_args, *options)
+        self.call(*self.wav_setup, *options)
         result = self.call("reply", "--format", "wav", "--tag", self.tag, text=text)
         body, *links = result.stdout.rstrip("\n").rsplit("\n[voice](sandbox://irodori/")
         self.assertEqual(text, body)
@@ -165,7 +209,7 @@ if args[0] == 'voice':
         self.assertEqual([[], [], ["--speed", "1.2"], ["--speed", "1.2"]], paces)
 
     def test_killed_command_has_already_output_finished_links(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         text = "あ" * 170 + "。hang" + "い" * 160
         process = subprocess.Popen(
             [sys.executable, "-I", voice.__file__, "reply", "--format", "wav", "--tag", self.tag], start_new_session=True,
@@ -246,7 +290,7 @@ if args[0] == 'voice':
                 self.assertEqual(1, sum(part.count(word) for part in parts), (word, shift, parts))
 
     def test_no_unbound_notice(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         for tag in ["", self.tag.replace("JST", "unknown"), self.tag.replace("example", "other"),
                     self.tag.replace("Mon", "Tue"), self.tag.replace("01-01", "02-31")]:
             result = self.call("reply", "--tag", tag, text="answer")
@@ -255,7 +299,7 @@ if args[0] == 'voice':
         self.assertEqual(["pull", "options"], [c[0] for c in self.calls()])
 
     def test_only_valid_wav_can_trigger_playback(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         for text in ["fail", "truncated"]:
             result = self.call("reply", "--format", "wav", "--tag", self.tag, text=text)
             self.assertEqual(text + "\n", result.stdout)
@@ -263,7 +307,7 @@ if args[0] == 'voice':
             self.assertFalse(list(self.directory.glob("*.wav")))
 
     def test_notice_failure_keeps_the_regular_link(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         self.marker.unlink()
         self.marker.mkdir()
         result = self.call("reply", "--format", "wav", "--tag", self.tag, text="answer")

@@ -205,7 +205,22 @@ def is_v2(marker):
     return isinstance(data, dict) and data.get("version") == 2
 
 
-def prepare(directory, config):
+def check_mp3_encoder():
+    hint = "Install ffmpeg with the libmp3lame encoder for MP3, or use --format wav."
+    try:
+        encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"],
+                                           stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Cannot run ffmpeg. {hint}") from error
+    if not re.search(rb"^\s*A\S*\s+libmp3lame(?:\s|$)", encoders, re.MULTILINE):
+        raise ValueError(f"ffmpeg lacks libmp3lame. {hint}")
+
+
+def prepare(directory, config, audio_format="mp3", *, update=False):
+    if audio_format == "mp3":
+        check_mp3_encoder()
+    if update:
+        subprocess.run([config["cli"], "update"], check=True)
     run_cli(config, "pull", config["model"])
     run_cli(config, "options", config["model"], "--json")
     directory.mkdir(parents=True, exist_ok=True)
@@ -367,13 +382,14 @@ def link(name):
     return f"[voice](sandbox://irodori/{name})"
 
 
-def instructions(config):
+def instructions(config, audio_format="mp3"):
     script = shlex.quote(str(Path(__file__).resolve()))
-    return f"""Echo Show（device_id={config["device"]}）限定。メイン、サイド、キャラトークの返信に MP3 を付ける。
+    override = " --format wav" if audio_format == "wav" else ""
+    return f"""Echo Show（device_id={config["device"]}）限定。メイン、サイド、キャラトークの返信に {audio_format.upper()} を付ける。
 ユーザー発話の先頭にある日時と device_id のタグをそのまま使う。時刻の推測や補完はしない。
 各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない返信本文を渡す。
 本文は UTF-8 で4096バイト（日本語で約1300文字）以内。長い本文はコマンドが分割して合成するため、自分では分けない。
-python3 -I {script} reply --tag TAG
+python3 -I {script} reply --tag TAG{override}
 標準出力の本文と音声リンクを、複数行あればすべて順番どおりに同じスレッドに返す。ほかの読み上げ処理は重ねない。
 コマンドが途中で止まったときも、出力済みの本文と音声リンクは返す。
 タグを特定できないときや音声リンクが1つも出力されないときは本文のみ返す。"""
@@ -388,11 +404,14 @@ def voice_command():
     setup.add_argument("--install", action="store_true", help="Allow the pinned irodori-cpu installer")
     setup.add_argument("--voice", type=Path)
     setup.add_argument("--model", default=DEFAULT_MODEL)
-    commands.add_parser("rules")
+    rules = commands.add_parser("rules")
     reply = commands.add_parser("reply")
     reply.add_argument("--tag", required=True)
-    reply.add_argument("--format", choices=("mp3", "wav"), default="mp3")
-    commands.add_parser("update").add_argument("--check", action="store_true")
+    update = commands.add_parser("update")
+    update.add_argument("--check", action="store_true")
+    for command in (setup, rules, reply, update):
+        command.add_argument("--format", choices=("mp3", "wav"), default="mp3",
+                             help="Reply format for this command only (default: mp3)")
     args = parser.parse_args()
     directory = Path.home() / "irodori"
     settings = Path.home() / ".local/share/echo-muse/voice.json"
@@ -407,21 +426,22 @@ def voice_command():
                       voice=str(args.voice.resolve(strict=True)) if args.voice else "none")
         if settings.exists() and json.loads(settings.read_bytes()) != config:
             raise ValueError("Existing configuration differs. Check voice.json before replacing it.")
-        prepare(directory, config)
+        prepare(directory, config, args.format)
         settings.parent.mkdir(parents=True, exist_ok=True)
         if not settings.exists():
             with settings.open("x", encoding="utf-8") as output:
                 json.dump(config, output)
-        print("Ready: model and version 2 notification checked")
+        print(f"Ready: {args.format.upper()} replies, model and version 2 notification checked")
         return
     config = json.loads(settings.read_bytes())
     if args.command == "rules":
-        print(instructions(config))
+        print(instructions(config, args.format))
         return
     if args.command == "update":
-        subprocess.run([config["cli"], "update"] + (["--check"] if args.check else []), check=True)
-        if not args.check:
-            prepare(directory, config)
+        if args.check:
+            subprocess.run([config["cli"], "update", "--check"], check=True)
+        else:
+            prepare(directory, config, args.format, update=True)
         return
     text = sys.stdin.read().strip()
     printed = False
