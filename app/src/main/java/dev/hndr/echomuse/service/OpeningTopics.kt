@@ -40,6 +40,8 @@ internal data class OpeningTopics(
     val fixed: String? = null,
     val custom: List<String> = emptyList(),
     val hours: Map<String, TopicHours> = emptyMap(),
+    // Only Web chat reads these. The other conversation modes share names, never prompts.
+    val messages: Map<String, String> = emptyMap(),
 ) {
     val valid get() = when (mode) {
         OpeningMode.RANDOM -> pool.isNotEmpty()
@@ -62,13 +64,24 @@ internal data class OpeningTopics(
     }
 
     fun remove(topic: String) = copy(custom = custom - topic, pool = pool - topic,
-        fixed = fixed?.takeUnless { it == topic }, hours = hours - topic)
+        fixed = fixed?.takeUnless { it == topic }, hours = hours - topic, messages = messages - topic)
 
     fun rename(old: String, name: String): OpeningTopics {
-        require(old in custom && name !in presets && name !in custom)
+        require(old in custom && name !in presets && (name == old || name !in custom))
         fun replace(value: String) = if (value == old) name else value
         return copy(custom = custom.map(::replace), pool = pool.map(::replace),
-            fixed = fixed?.let(::replace), hours = hours.mapKeys { replace(it.key) })
+            fixed = fixed?.let(::replace), hours = hours.mapKeys { replace(it.key) },
+            messages = messages.mapKeys { replace(it.key) })
+    }
+
+    fun editCustom(original: String?, name: String, message: String, window: TopicHours): OpeningTopics {
+        require(name.isNotBlank() && name.length <= MAX_LENGTH && name !in presets)
+        require(name == original || name !in custom)
+        val next = if (original == null) copy(custom = custom + name).toggle(name) else rename(original, name)
+        return next.copy(
+            messages = if (message.isBlank()) next.messages - name else next.messages + (name to message.trim()),
+            hours = next.hours + (name to window),
+        )
     }
 
     fun eligible(now: LocalTime) = pool.filter { hoursFor(it).includes(now) }
@@ -79,6 +92,7 @@ internal data class OpeningTopics(
             OpeningMode.FIXED -> fixed
             OpeningMode.RANDOM -> eligible(now).randomOrNull(random)
         } ?: return null // No eligible topic means no automatic post.
+        messages[topic]?.let { return it }
         if (topic == NIGHT_TOPIC && BuildConfig.NIGHT_MESSAGE.isNotBlank()) return BuildConfig.NIGHT_MESSAGE
         return "「$topic」を話題に、そっちから短く話しかけて。"
     }
@@ -86,6 +100,7 @@ internal data class OpeningTopics(
     fun encode(): String = JSONObject()
         .put("mode", mode.name).put("fixed", fixed).put("pool", JSONArray(pool))
         .put("custom", JSONArray(custom))
+        .put("messages", JSONObject(messages))
         .put("hours", JSONObject().also { obj ->
             for ((topic, time) in hours) obj.put(topic, JSONArray(listOf(time.start.toString(), time.end.toString())))
         }).toString()
@@ -97,6 +112,37 @@ internal data class OpeningTopics(
             "腹の立つ話", "映画や音楽", BuildConfig.EXTRA_TOPIC, NIGHT_TOPIC)
 
         private fun JSONArray.strings() = List(length()) { getString(it) }.distinct()
+
+        // Run before decode filters out names missing from the public presets. Only migrate
+        // destinations that used an old preset, and never replace a user's custom message.
+        fun importPresets(raw: String, source: String): OpeningTopics? = runCatching {
+            val json = JSONObject(raw)
+            val data = JSONObject(source)
+            val custom = json.getJSONArray("custom")
+            val hours = json.getJSONObject("hours")
+            val messages = json.optJSONObject("messages") ?: JSONObject()
+            val extra = data.optString("extra")
+            val night = data.optString("night")
+            val existing = custom.strings()
+            val names = listOf(extra, night).distinct().filter {
+                it.isNotBlank() && it.length <= MAX_LENGTH && it !in presets && it !in existing
+            }
+            val previous = json.getJSONArray("pool").strings() + json.optString("fixed")
+            if (names.none { it in previous }) return@runCatching null
+            names.forEach { name ->
+                custom.put(name)
+                if (name == night) {
+                    if (!hours.has(name)) {
+                        val window = TopicHours.NIGHT
+                        hours.put(name, JSONArray(listOf(window.start.toString(), window.end.toString())))
+                    }
+                    val message = data.optString("nightMessage")
+                    if (message.isNotBlank()) messages.put(name, message)
+                }
+            }
+            json.put("messages", messages)
+            decode(json.toString()).takeIf { it.custom.containsAll(names) }
+        }.getOrNull()
 
         fun decode(raw: String?): OpeningTopics {
             if (raw == null) return OpeningTopics()
@@ -113,7 +159,11 @@ internal data class OpeningTopics(
                     val pair = times.getJSONArray(topic)
                     TopicHours(LocalTime.parse(pair.getString(0)), LocalTime.parse(pair.getString(1)))
                 }
-                val saved = OpeningTopics(OpeningMode.valueOf(json.getString("mode")), pool, fixed, custom, hours)
+                val messages = json.optJSONObject("messages")
+                val prompts = custom.mapNotNull { name ->
+                    (messages?.opt(name) as? String)?.takeIf { it.isNotBlank() }?.let { name to it }
+                }.toMap()
+                val saved = OpeningTopics(OpeningMode.valueOf(json.getString("mode")), pool, fixed, custom, hours, prompts)
                 if (saved.valid) saved else saved.copy(mode = OpeningMode.FREE)
             }.getOrElse { OpeningTopics() }
         }

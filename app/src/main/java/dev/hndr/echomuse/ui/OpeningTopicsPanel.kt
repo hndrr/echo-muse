@@ -6,9 +6,11 @@ import android.content.Context
 import android.graphics.Color
 import android.text.InputFilter
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ScrollView
@@ -23,6 +25,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
     private var draft = OpeningTopics()
     private var onSave: ((OpeningTopics) -> Unit)? = null
     private var dialog: android.app.Dialog? = null
+    private var editor: View? = null
     private var hoursPanel: View? = null
     private val grid = FrameLayout(context)
     private val scroll = ScrollView(context).apply { addView(grid) }
@@ -71,10 +74,21 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
     }
 
     fun back() {
-        val panel = hoursPanel
-        if (panel == null) close() else {
-            removeView(panel)
-            hoursPanel = null
+        when {
+            hoursPanel != null -> {
+                removeView(hoursPanel)
+                hoursPanel = null
+            }
+            editor != null -> dismissEditor()
+            else -> close()
+        }
+    }
+
+    private fun dismissEditor() {
+        editor?.let {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            removeView(it)
+            editor = null
         }
     }
 
@@ -83,6 +97,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         dialog = null
         hoursPanel?.let { removeView(it) }
         hoursPanel = null
+        dismissEditor()
         onSave = null
         visibility = GONE
     }
@@ -138,14 +153,28 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                         true
                     }
                 }
-                place(choice, 0, 0, if (fixed) 432 else 288, 57)
+                val custom = topic in draft.custom
+                val right = if (fixed) 432 else 288
+                place(choice, 0, 0, if (custom) right - 66 else right, 57)
+                if (custom) {
+                    place(context.label("編集", 17, true).apply {
+                        setTextColor(SettingsColors.navigation)
+                        contentDescription = "$topic を編集"
+                        setOnClickListener { editTopic(topic) }
+                    }, right - 66, 0, 66, 57)
+                }
                 if (!fixed) {
                     val hours = draft.hoursFor(topic)
                     val action = context.label(hours.label, 17, true).apply {
                         setTextColor(SettingsColors.navigation)
                         background = roundedBg(0x5511172E, 12f)
                         contentDescription = "$topic の時間帯　${hours.label}"
-                        setOnClickListener { editHours(topic) }
+                        setOnClickListener {
+                            editHours(topic, hours) { window ->
+                                draft = draft.copy(hours = draft.hours + (topic to window))
+                                render()
+                            }
+                        }
                     }
                     place(action, 288, 6, 138, 45)
                 }
@@ -154,56 +183,127 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun field(hintText: String, value: String) = EditText(context).apply {
+        hint = hintText
+        setText(value)
+        setTextColor(Color.WHITE)
+        setHintTextColor(0xFFA2B1CC.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, 21f)
+        setPadding(18, 8, 18, 8)
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        isSaveEnabled = false
+        background = roundedBg(0xFF1C2942.toInt(), 14f, SettingsColors.navigationBorder, 1)
+        setOnFocusChangeListener { _, focused ->
+            background = roundedBg(0xFF1C2942.toInt(), 14f, if (focused) mint else SettingsColors.navigationBorder, 2)
+        }
+    }
+
     private fun editTopic(original: String? = null) {
-        val input = EditText(context).apply {
-            hint = "話題を入力（32文字まで）"
+        val sheet = FrameLayout(context).apply {
+            isClickable = true
+            isFocusableInTouchMode = true
+            setBackgroundColor(0xFF11172E.toInt())
+        }
+        editor = sheet
+        place(sheet, 0, 0, 960, 480)
+        sheet.requestFocus()
+        val name = field("例　旅の思い出（32文字まで）", original.orEmpty()).apply {
+            contentDescription = "表示名"
             filters = arrayOf(InputFilter.LengthFilter(OpeningTopics.MAX_LENGTH))
             setSingleLine()
-            if (original != null) {
-                setText(original)
-                setSelection(length())
-            }
-            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            imeOptions = imeOptions or EditorInfo.IME_ACTION_NEXT
         }
-        val editor = AlertDialog.Builder(context)
-            .setTitle(if (original == null) "話題を追加" else "話題を編集")
-            .apply {
-                if (original == null) setMessage("追加した話題は長押しで編集・削除できます。")
-                else setNeutralButton("削除") { _, _ -> confirmRemoval(original) }
-            }
-            .setView(input).setNegativeButton("キャンセル", null)
-            .setPositiveButton(if (original == null) "追加" else "変更", null).show()
-        dialog = editor
-        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val topic = input.text.toString().trim()
+        val message = field("空欄なら表示名を使った定型文を送ります",
+            original?.let { draft.messages[it] }.orEmpty()).apply {
+            contentDescription = "送信文（任意）"
+            setSingleLine(false)
+            gravity = Gravity.TOP or Gravity.START
+            maxLines = 4
+            isVerticalScrollBarEnabled = true
+        }
+        name.setOnEditorActionListener { _, action, _ ->
+            action == EditorInfo.IME_ACTION_NEXT && message.requestFocus()
+        }
+        var window = original?.let(draft::hoursFor) ?: TopicHours.ALL
+        sheet.place(button("話題", SettingsButton.BACK) { back() }, 40, 19, 114, 52)
+        sheet.place(context.label("一覧に戻って「保存」で確定", 17).apply {
+            setTextColor(SettingsColors.muted)
+        }, 322, 19, 299, 52)
+        sheet.place(context.label(if (original == null) "話題を追加" else "話題を編集", 27, true), 154, 19, 160, 52)
+        if (original != null) {
+            sheet.place(button("削除") { confirmRemoval(original) }.apply {
+                setTextColor(0xFFFFA997.toInt())
+            }, 638, 19, 124, 52)
+        }
+        sheet.place(button(if (original == null) "追加" else "変更", SettingsButton.PRIMARY) {
+            val topic = name.text.toString().trim()
             when {
-                topic.isBlank() -> input.error = "話題を入力してください"
-                topic == original -> editor.dismiss()
-                topic in OpeningTopics.presets || topic in draft.custom -> input.error = "追加済みの話題です"
+                topic.isBlank() -> name.error = "表示名を入力してください"
+                topic != original && (topic in OpeningTopics.presets || topic in draft.custom) ->
+                    name.error = "この表示名は使用中です"
                 else -> {
-                    draft = if (original == null) draft.copy(custom = draft.custom + topic).toggle(topic)
-                        else draft.rename(original, topic)
-                    editor.dismiss()
+                    draft = draft.editCustom(original, topic, message.text.toString(), window)
+                    dismissEditor()
                     render()
                     if (original == null) scroll.post { scroll.fullScroll(FOCUS_DOWN) }
                 }
             }
+        }, 784, 19, 136, 52)
+        fun caption(text: String, y: Int) {
+            sheet.place(context.label(text, 20, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL },
+                40, y, 140, 54)
         }
-        input.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_DONE) editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick() else false
+        caption("表示名", 93)
+        sheet.place(name, 186, 93, 734, 54)
+        caption("送信文", 164)
+        sheet.place(context.label("任意", 17).apply {
+            setTextColor(SettingsColors.muted)
+            gravity = Gravity.START
+        }, 40, 211, 130, 36)
+        sheet.place(message, 186, 164, 734, 116)
+        sheet.place(context.label("この話題で始めると入力した文をそのまま送信し、履歴に残します。", 18).apply {
+            setTextColor(SettingsColors.muted)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        }, 186, 284, 734, 36)
+        caption("抽選の時間帯", 340)
+        val presets = listOf(TopicHours.ALL, TopicHours.MORNING, TopicHours.DAY, TopicHours.NIGHT)
+        val choices = presets.map { context.label(it.label, 19, true) }
+        val custom = context.label("", 19, true)
+        fun refresh() {
+            choices.forEachIndexed { i, view -> view.selectSetting(window == presets[i]) }
+            custom.text = if (window in presets) "時刻を指定" else window.label
+            custom.selectSetting(window !in presets)
         }
+        choices.forEachIndexed { i, choice ->
+            choice.setOnClickListener { window = presets[i]; refresh() }
+            sheet.place(choice, 186 + i * 136, 340, 124, 54)
+        }
+        custom.setOnClickListener {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            editHours(name.text.toString().trim().ifBlank { "新しい話題" }, window) {
+                window = it
+                refresh()
+            }
+        }
+        sheet.place(custom, 730, 340, 190, 54)
+        sheet.place(context.label("時間帯はカスタム抽選だけに適用されます。固定ではいつでも使えます。", 18).apply {
+            setTextColor(SettingsColors.muted)
+        }, 40, 413, 880, 48)
+        refresh()
     }
 
     private fun confirmRemoval(topic: String) {
         dialog = AlertDialog.Builder(context).setTitle("「$topic」を削除しますか？")
             .setNegativeButton("キャンセル", null).setPositiveButton("削除") { _, _ ->
                 draft = draft.remove(topic)
+                dismissEditor()
                 render()
             }.show()
     }
 
-    private fun editHours(topic: String) {
-        var value = draft.hoursFor(topic)
+    private fun editHours(topic: String, initial: TopicHours, applyHours: (TopicHours) -> Unit) {
+        var value = initial
         val sheet = FrameLayout(context).apply {
             isClickable = true
             setBackgroundColor(0xFF11172E.toInt())
@@ -217,9 +317,8 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
             ellipsize = TextUtils.TruncateAt.END
         }, 174, 22, 590, 52)
         sheet.place(button("決定", SettingsButton.PRIMARY) {
-            draft = draft.copy(hours = draft.hours + (topic to value))
             back()
-            render()
+            applyHours(value)
         }, 786, 22, 134, 52)
         val presets = listOf(TopicHours.ALL, TopicHours.MORNING, TopicHours.DAY, TopicHours.NIGHT)
         val choices = presets.map { context.label(it.label, 20, true) }

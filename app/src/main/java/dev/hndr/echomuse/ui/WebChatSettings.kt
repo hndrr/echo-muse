@@ -88,11 +88,11 @@ internal class WebChatSettings(
         if (enabled == options.greet) return
         val details = when (options.topics.mode) {
             OpeningMode.FREE -> "「${Invitation.START.message}」"
-            OpeningMode.FIXED -> "毎回「${options.topics.fixed}」を指定します。時間帯の制限はありません。"
-            OpeningMode.RANDOM -> "対象の時間帯に入っている話題から1つ選びます。候補がない時間は送信しません。"
+            OpeningMode.FIXED -> "毎回「${options.topics.fixed}」を使います。時間帯の制限はありません。"
+            OpeningMode.RANDOM -> "今の時間に合う話題から1つ選びます。候補がない時間は送信しません。"
         }
         choose("開始時に Muse から話しかける", if (!enabled) null else
-            "Webチャットを開くと、話しかけてほしいという依頼文を自動送信します。履歴に残ります。\n\n$details") { key ->
+            "Webチャットを開くと、話題の送信文か定型文を自動送信します。チャット履歴に残ります。\n\n$details") { key ->
             preferences.edit().putBoolean("greet.$key", enabled).apply()
         }
     }

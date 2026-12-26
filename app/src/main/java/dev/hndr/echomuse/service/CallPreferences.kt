@@ -2,6 +2,7 @@ package dev.hndr.echomuse.service
 
 import android.content.Context
 import android.content.SharedPreferences
+import dev.hndr.echomuse.BuildConfig
 import java.util.UUID
 
 /** Both the foreground button and the resident wake listener read these settings. */
@@ -12,7 +13,19 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
     fun usesSideChat(owner: String) = owner.isNotBlank() && prefs.getBoolean("useSideChat.$owner", false)
     fun destination(owner: String) = "$owner.${usesSideChat(owner)}"
 
-    fun topics(key: String) = OpeningTopics.decode(prefs.getString("openingTopics.$key", null))
+    fun topics(key: String): OpeningTopics {
+        val storage = "openingTopics.$key"
+        val raw = prefs.getString(storage, null)
+        // Only an explicitly built migration APK contains data for this one-time import.
+        if (BuildConfig.TOPIC_IMPORT.isNotEmpty() && raw != null && !prefs.getBoolean("importedTopics.$key", false)) {
+            val migrated = OpeningTopics.importPresets(raw, BuildConfig.TOPIC_IMPORT)
+            if (migrated != null) {
+                prefs.edit().putString(storage, migrated.encode()).putBoolean("importedTopics.$key", true).apply()
+                return migrated
+            }
+        }
+        return OpeningTopics.decode(raw)
+    }
 
     fun newSideChat(owner: String) = prefs.getBoolean("newSideChat.$owner", true)
 

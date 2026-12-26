@@ -117,6 +117,82 @@ class OpeningTopicsTest {
         assertTrue(TopicHours.ALL.includes(LocalTime.MIDNIGHT))
     }
 
+    @Test fun customMessageSurvivesSavingRenamingAndTimeChanges() {
+        val text = "旅先の朝のことを聞いて。"
+        val draft = OpeningTopics().editCustom(null, "お出かけ", text, TopicHours.NIGHT)
+        val saved = OpeningTopics.decode(draft.encode())
+        assertEquals("お出かけ", saved.custom.single())
+        assertNull(saved.messageAt(LocalTime.NOON))
+        assertEquals(text, saved.messageAt(LocalTime.MIDNIGHT))
+        assertEquals(text, saved.copy(mode = OpeningMode.FIXED, fixed = "お出かけ").messageAt(LocalTime.NOON))
+        val window = TopicHours(LocalTime.of(22, 30), LocalTime.of(4, 15))
+        val updated = saved.editCustom("お出かけ", "旅", "次はどこへ行く？", window)
+        val restored = OpeningTopics.decode(updated.encode())
+        assertEquals(listOf("旅"), restored.pool)
+        assertFalse(restored.encode().contains("お出かけ"))
+        assertEquals("次はどこへ行く？", restored.messageAt(window.start))
+        assertNull(restored.messageAt(window.end))
+        assertFalse(restored.remove("旅").encode().contains("次はどこ"))
+    }
+
+    @Test fun customLabelAndMessageAreIndependentAndRespectConsent() {
+        val original = OpeningTopics(mode = OpeningMode.FIXED)
+            .editCustom(null, "話題A", "最初の一言。", TopicHours.DAY)
+        val edited = original.editCustom("話題A", "話題A", "短く聞いて。", TopicHours.NIGHT)
+        val options = WebChatOptions(greet = true, topics = OpeningTopics.decode(edited.encode()))
+        assertEquals("短く聞いて。", WebChatSession("a", options = options).openingMessage)
+        assertNull(WebChatSession("a", options = options.copy(greet = false)).openingMessage)
+        assertEquals("最初の一言。", original.messageAt(LocalTime.NOON))
+        assertEquals("話題A", edited.fixed)
+        val reset = edited.editCustom("話題A", "話題B", "   ", TopicHours.ALL)
+        assertEquals("話題B", reset.fixed)
+        assertTrue(reset.messages.isEmpty())
+        assertEquals("「話題B」を話題に、そっちから短く話しかけて。", reset.messageAt(LocalTime.NOON))
+        assertThrows(IllegalArgumentException::class.java) {
+            reset.editCustom(null, "話題B", "", TopicHours.ALL)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            reset.editCustom("話題B", general, "", TopicHours.ALL)
+        }
+    }
+
+    @Test fun legacyTopicsAndUnknownMessageKeysAreSafe() {
+        val old = """{"mode":"RANDOM","pool":["旅"],"custom":["旅"],"hours":{"旅":["18:00","05:00"]}}"""
+        val restored = OpeningTopics.decode(old)
+        assertEquals(TopicHours.NIGHT, restored.hoursFor("旅"))
+        assertEquals("「旅」を話題に、そっちから短く話しかけて。", restored.messageAt(LocalTime.MIDNIGHT))
+        val invalid = org.json.JSONObject(old).put("messages", org.json.JSONObject()
+            .put("旅", 7).put("未登録", "別の依頼").put(general, "候補外"))
+        assertEquals(restored, OpeningTopics.decode(invalid.toString()))
+    }
+
+    @Test fun importKeepsThePreviousSelectionAndSurvivesAnOrdinaryBuild() {
+        val local = """{"extra":"昼の散歩","night":"星空","nightMessage":"今夜は何が見える？"}"""
+        val old = """{"mode":"FIXED","fixed":"星空","pool":["昼の散歩"],"custom":["旅"],"hours":{}}"""
+        val saved = requireNotNull(OpeningTopics.importPresets(old, local)).encode()
+        val restored = OpeningTopics.decode(saved)
+        assertEquals(listOf("旅", "昼の散歩", "星空"), restored.custom)
+        assertEquals("星空", restored.fixed)
+        assertEquals("今夜は何が見える？", restored.messageAt(LocalTime.NOON))
+        assertEquals(TopicHours.NIGHT, restored.hoursFor("星空"))
+        assertEquals(TopicHours.ALL, restored.hoursFor("昼の散歩"))
+        assertEquals(listOf("昼の散歩"), restored.pool)
+        assertNull(OpeningTopics.importPresets(saved, local))
+        assertNull(OpeningTopics.importPresets(random.encode(), local))
+        assertNull(OpeningTopics.importPresets("bad", local))
+    }
+
+    @Test fun importDoesNotOverwriteAUserDefinedMessageOrWindow() {
+        val local = """{"extra":"昼の散歩","night":"星空","nightMessage":"設定ファイルの文"}"""
+        val previous = OpeningTopics().editCustom(null, "星空", "手入力の文", TopicHours.MORNING)
+            .copy(fixed = "昼の散歩")
+        val imported = requireNotNull(OpeningTopics.importPresets(previous.encode(), local))
+        assertEquals("手入力の文", imported.messages["星空"])
+        assertEquals(TopicHours.MORNING, imported.hoursFor("星空"))
+        assertEquals(previous.mode, imported.mode)
+        assertEquals(previous.pool, imported.pool)
+    }
+
     @Test fun oldSettingsKeepTheOriginalGreeting() {
         assertEquals(OpeningTopics(), OpeningTopics.decode(null))
         assertEquals(OpeningTopics(), OpeningTopics.decode("invalid"))
