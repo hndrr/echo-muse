@@ -13,7 +13,12 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
     val turns = mutableListOf<Int>()
     val notes = mutableListOf<Int>()
     val playback = mutableListOf<Int>()
+    val captionTimes = mutableListOf<Long>()
+    var clips = 1
+    var clipUnavailable = false
     val failures = mutableListOf<String>()
+    var resume: String? = null
+    var participated = false
     var mic = false
     var listenCount = 0
     var opened = false
@@ -32,22 +37,31 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
         turns.add(turn)
         if (note != null) notes.add(turn)
         val text = responder?.invoke(turn, previous, note?.bytes) ?: "turn-$turn"
-        return Packet("ack").set("text", text).set("clips", 1)
+        return Packet("ack").set("text", text).set("clips", clips)
     }
-    override suspend fun play(index: Int, bytes: ByteArray?) {
+    override suspend fun play(index: Int, bytes: ByteArray?, captionMillis: Long) {
+        if (index < 0) captionTimes += captionMillis
         playback.add(bytes?.first()?.toInt() ?: id)
         val current = gate
         gate = null
         current?.await()
     }
-    override suspend fun clip(index: Int) = byteArrayOf(id.toByte())
+    override suspend fun clip(index: Int): ByteArray {
+        if (clipUnavailable) throw IOException("Missing clip")
+        return byteArrayOf(id.toByte())
+    }
     override suspend fun capture(seconds: Int): ByteArray {
         check(mic)
         listenCount++
         onCapture?.invoke()
         return byteArrayOf(7, 8, 9)
     }
-    override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {}
+    override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {
+        if (spec.optBoolean("manual") && (count >= 2 || spec.optString("resume").isNotEmpty())) {
+            resume = spec.getString("session") + "/" + count + "/" + next
+            this.participated = participated
+        }
+    }
     override fun finished(spec: JSONObject, record: ConversationRecord) { settled = record.privateSession }
     override fun error(text: String) { failures.add(text) }
 }
@@ -73,7 +87,7 @@ internal class TestHome(scope: CoroutineScope) {
     }
 
     fun start(turns: Int, visitor: Int = -1, via: Int = 0, first: Int = 0) {
-        ends[via].start(JSONObject().put("turns", turns).put("first", first).put("visitor", visitor)
+        ends[via].start(JSONObject().put("turns", turns).put("first", first).put("visitor", visitor).put("manual", visitor < 0)
             .put("names", JSONArray(listOf("A", "B"))))
     }
 
@@ -82,6 +96,41 @@ internal class TestHome(scope: CoroutineScope) {
 }
 
 class HouseholdCoordinatorTest {
+    @Test fun endingOrDisconnectingDuringPlaybackPreservesBothCheckpoints() = runBlocking {
+        for (first in 0..1) for (disconnect in listOf(false, true)) {
+            val home = TestHome(this)
+            val speaker = home.devices[first]
+            speaker.responder = { turn, _, _ ->
+                if (turn == 2) {
+                    check(speaker.resume != null)
+                    speaker.resume = null // The speaker invalidates the old checkpoint before POST.
+                    speaker.gate = CompletableDeferred()
+                }
+                "turn-$turn"
+            }
+            home.start(0, first = first)
+            home.waitUntil { speaker.playback.size == 2 }
+            val expected = home.ends.first().spec.getString("session") + "/3/" + (1 - first)
+            if (disconnect) home.ends.forEach { it.stop(notify = false, failed = true) }
+            else home.ends[1 - first].control("end")
+            home.waitForEnd()
+            assertEquals(listOf(expected, expected), home.devices.map { it.resume })
+            assertEquals(3, home.devices.sumOf { it.turns.size })
+        }
+    }
+
+    @Test fun joiningDuringPlaybackMarksTheSavedConversationPrivateOnBothDevices() = runBlocking {
+        val home = TestHome(this)
+        home.devices[1].gate = CompletableDeferred()
+        home.start(0)
+        home.waitUntil { home.devices[1].playback.isNotEmpty() }
+        home.ends[1].control("join")
+        home.waitUntil { home.ends.all { it.joined == 1 } }
+        home.ends[1].control("end")
+        home.waitForEnd()
+        assertTrue(home.devices.all { it.participated && it.resume != null })
+    }
+
     @Test fun onlyLocalOptInCanOpenAMicrophoneAndTheNoteGoesToTheNextSpeaker() = runBlocking {
         val home = TestHome(this)
         val first = home.devices[0]
@@ -289,6 +338,25 @@ class HouseholdCoordinatorTest {
         assertEquals(listOf(1), next.turns)
         assertTrue(next.notes.isEmpty())
         assertEquals(1, home.devices[1].listenCount)
+    }
+
+    @Test fun visitsTimeMissingAndUnavailableAudioFromTheCurrentlyDisplayedLine() = runBlocking {
+        for (visitor in 0..1) for (missing in listOf(false, true)) {
+            val h = TestHome(this)
+            h.devices[visitor].apply {
+                clips = if (missing) 0 else 1
+                clipUnavailable = !missing
+                responder = { turn, _, _ -> "声".repeat(if (turn == 0) 60 else 120) }
+            }
+            val destination = h.devices[1 - visitor]
+            destination.clips = 0
+            h.start(3, visitor = visitor, first = visitor)
+            h.waitUntil { destination.playback.size == 3 }
+            assertEquals(listOf(8400L, 2500L, 12000L), destination.captionTimes)
+            assertTrue(h.devices[visitor].playback.isEmpty())
+            h.ends[visitor].control("end")
+            h.waitForEnd()
+        }
     }
 
     @Test fun visitOnlyPlaysOnDestinationAndReturnsOnTimeout() = runBlocking {

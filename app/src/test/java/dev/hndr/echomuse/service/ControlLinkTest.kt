@@ -3,6 +3,8 @@ package dev.hndr.echomuse.service
 import android.content.SharedPreferences
 import dev.hndr.echomuse.household.HouseholdMuse
 import dev.hndr.echomuse.household.HouseholdNote
+import dev.hndr.echomuse.household.PendingHouseholdTurn
+import dev.hndr.echomuse.household.householdResumeKey
 import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.protocol.LinkOutcome
@@ -456,6 +458,114 @@ class ControlLinkTest {
 
     private enum class Interruption { CLOSE, UNLINK, UNPAIR, NEWER }
 
+    private fun householdPreferences(
+        saved: java.util.concurrent.ConcurrentHashMap<String, Any>, onRemove: () -> Unit = {},
+    ): SharedPreferences {
+        val type = SharedPreferences::class.java
+        val changes = mutableMapOf<String, Any?>()
+        return java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
+            arrayOf(type, SharedPreferences.Editor::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "getAll" -> saved.toMap()
+                "edit" -> proxy
+                "putString", "putBoolean" -> { changes[args[0] as String] = args[1]; proxy }
+                "remove" -> { changes[args[0] as String] = null; proxy }
+                "apply", "commit" -> {
+                    changes.forEach { (key, value) -> if (value == null) saved.remove(key) else saved[key] = value }
+                    val removing = "resume" in changes && changes["resume"] == null
+                    changes.clear()
+                    if (removing) onRemove()
+                    true
+                }
+                else -> error("Unexpected preference call: ${method.name}")
+            }
+        } as SharedPreferences
+    }
+
+    @Test fun stoppedHouseholdGenerationCanResumeFromTheReceiptWithoutReposting() =
+        recoverHouseholdTurn(speaker = 0, acknowledged = true)
+
+    @Test fun householdRecoveryRequiresTheExactMarkerIfTheReceiptWasLost() =
+        recoverHouseholdTurn(speaker = 1, acknowledged = false)
+
+    private fun recoverHouseholdTurn(speaker: Int, acknowledged: Boolean) = runBlocking {
+        val accounts = PairingAccounts(files.root)
+        accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
+        store = accounts.selected.store
+        savePairing("A")
+        runtime.attachAccountsForTest(accounts)
+        val key = "${java.util.UUID.randomUUID()}/4/$speaker"
+        val saved = java.util.concurrent.ConcurrentHashMap<String, Any>(mapOf(
+            "resume" to key, "vm" to FakeMuse.VM, "thread" to side, "pin" to "pin-A", "alias" to "alias-A"))
+        val prefs = householdPreferences(saved)
+        val link = open()
+        register(link)
+        fun device() = HouseholdMuse(owner, prefs, speaker, {}, {}, { _, _ -> }, { true })
+        fun options() = JSONObject().put("resume", key).put("first", speaker).put("manual", true)
+            .put("session", java.util.UUID.randomUUID().toString()).put("names", JSONArray(listOf("A", "B")))
+        fun posts() = muse.requests.filter { it.startsWith("/chat/stream ") }
+        val original = device()
+        val retry = device()
+        try {
+            muse.holdChatOpen = true
+            muse.answer = {
+                when (muse.requests.last().substringBefore(' ')) {
+                    "/chat/subscribe" -> 200 to "\n"
+                    "/chat/stream" -> if (!acknowledged) null else
+                        200 to """{"session_id":"$side","message_id":"u","is_thread":true}"""
+                    else -> 404 to ""
+                }
+            }
+            assertTrue(original.open(options()))
+            val inflight = async { original.generate(0, "", "", null) }
+            waitUntil {
+                posts().isNotEmpty() && (!acknowledged ||
+                    PendingHouseholdTurn.load(saved, speaker)?.receipt?.messageId == "u")
+            }
+            inflight.cancelAndJoin()
+            original.close()
+            assertNull(saved["resume"])
+            assertEquals(key, householdResumeKey(saved, speaker))
+            assertEquals("", householdResumeKey(saved, 1 - speaker))
+            val marker = JSONObject(posts().single().substringAfter(' ')).getString("message").substringAfterLast('\n')
+            assertEquals(duoMarker(checkNotNull(PendingHouseholdTurn.load(saved, speaker)).request), marker)
+            assertFalse(saved.toString().contains("ふたりトークです。"))
+            muse.holdChatOpen = false
+            var displayed = "unrelated"
+            muse.answer = {
+                check(muse.requests.last().startsWith("/chat/history?"))
+                fun row(role: String, id: String, text: String) = """
+                    {"payload":{"role":"$role","session_id":"$side","is_thread":true,"message_id":"$id",
+                    "chat_context":{"device_id":"gadget-112233"},"metadata":{"root_message_execution_id":"root"},
+                    "display_text":"$text","display_text_ready":true,"status":"completed"}}
+                """.trimIndent()
+                200 to """{"chat_events":[${row("user", "u", displayed)},
+                    ${row("assistant", "a", "確認できた返信 [voice](sandbox://irodori/a.wav)")}]}"""
+            }
+            if (!acknowledged) {
+                assertTrue(retry.open(options()))
+                assertTrue(runCatching { retry.generate(0, "", "", null) }.exceptionOrNull() is DuoProblem)
+                retry.close()
+                assertEquals(key, householdResumeKey(saved, speaker))
+                displayed = marker
+            }
+            val spec = options()
+            assertTrue(retry.open(spec))
+            val answer = retry.generate(0, "", "", null)
+            assertEquals("確認できた返信", answer.json.getString("text"))
+            assertEquals(1, answer.json.getInt("clips"))
+            assertEquals(1, posts().size)
+            retry.checkpoint(spec, 1 - speaker, 1, false)
+            assertNull(saved[PendingHouseholdTurn.PREF])
+            assertEquals(spec.getString("session") + "/1/" + (1 - speaker), saved["resume"])
+        } finally {
+            original.close()
+            retry.close()
+            close(link)
+            runtime.attachAccountsForTest(null)
+        }
+    }
+
     private fun householdPost(
         resuming: Boolean, checkpoint: Boolean = true, interruption: Interruption? = null,
     ) = runBlocking {
@@ -468,25 +578,7 @@ class ControlLinkTest {
             mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side,
                 "pin" to "pin-A", "alias" to "alias-A"))
         var onRemove: (() -> Unit)? = null
-        val type = SharedPreferences::class.java
-        val changes = mutableMapOf<String, Any?>()
-        val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
-            arrayOf(type, SharedPreferences.Editor::class.java)) { proxy, method, args ->
-            when (method.name) {
-                "getAll" -> saved
-                "edit" -> proxy
-                "putString", "putBoolean" -> { changes[args[0] as String] = args[1]; proxy }
-                "remove" -> { changes[args[0] as String] = null; proxy }
-                "apply", "commit" -> {
-                    changes.forEach { (key, value) -> if (value == null) saved.remove(key) else saved[key] = value }
-                    val removing = "resume" in changes && changes["resume"] == null
-                    changes.clear()
-                    if (removing) onRemove?.invoke()
-                    true
-                }
-                else -> error("Unexpected preference call: ${method.name}")
-            }
-        } as SharedPreferences
+        val prefs = householdPreferences(saved) { onRemove?.invoke() }
         val link = open()
         register(link)
         val device = HouseholdMuse(owner, prefs, 1, {}, {}, { _, _ -> }, { true })

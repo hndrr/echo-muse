@@ -87,11 +87,7 @@ internal class HouseholdController(
     val otherName get() = peer.optString("name", if (linked) prefs.getString("name", "相手") ?: "相手" else "相手")
     val left get() = settings.optString("place", "左") == "左"
     val separate get() = settings.optString("place") == "別室"
-    private val resumeKey get() = try {
-        prefs.getString("resume", null).orEmpty()
-    } catch (_: ClassCastException) {
-        ""
-    }
+    private val resumeKey get() = householdResumeKey(prefs.all, me)
     val canResume get() = online && resumeKey.let { it == peer.optString("resume") && resumeSpeaker(it) != null }
     val life get() = PresenceController(settings.optInt("wake", 8), settings.optInt("sleep", 23))
     val muted get() = settings.optLong("quiet") > System.currentTimeMillis()
@@ -500,7 +496,7 @@ private class DemoHouseholdDevice(
         val lines = listOf("風が気持ちいいね。少し散歩しない？", "いいね、川沿いの道を歩こうよ。", "帰りにパン屋さんにも寄りたいな。", "じゃあ、焼きたての時間に合わせよう。")
         return Packet("ack").set("text", lines[turn % lines.size])
     }
-    override suspend fun play(index: Int, bytes: ByteArray?) { delay(4200) }
+    override suspend fun play(index: Int, bytes: ByteArray?, captionMillis: Long) { delay(captionMillis) }
     override suspend fun clip(index: Int) = ByteArray(0)
     override suspend fun capture(seconds: Int): ByteArray? { delay(seconds * 1000L); return null }
     override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {}

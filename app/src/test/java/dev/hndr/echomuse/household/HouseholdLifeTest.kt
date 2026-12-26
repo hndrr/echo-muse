@@ -17,6 +17,22 @@ class HouseholdLifeTest {
         }
     }
 
+    @Test fun aPendingTurnCanOnlyResumeForItsOriginalSpeakerThreadAndVm() {
+        val thread = java.util.UUID.randomUUID().toString()
+        val key = "${java.util.UUID.randomUUID()}/3/1"
+        val pending = PendingHouseholdTurn(key, java.util.UUID.randomUUID().toString(), thread, "vm", false)
+        val saved = mapOf("thread" to thread, "vm" to "vm", "alias" to "key", "pin" to "pin",
+            PendingHouseholdTurn.PREF to pending.encode())
+        assertEquals(key, householdResumeKey(saved, 1))
+        assertEquals("", householdResumeKey(saved, 0))
+        for (invalid in listOf(saved - "pin", saved - "alias", saved + ("thread" to "other"),
+            saved + ("vm" to "other"), saved + (PendingHouseholdTurn.PREF to "{}"))) {
+            assertEquals("", householdResumeKey(invalid, 1))
+        }
+        val newer = "${java.util.UUID.randomUUID()}/2/0"
+        assertEquals(newer, householdResumeKey(saved + ("resume" to newer), 1))
+    }
+
     @Test fun eventsStayWithinDailyLimitWithQuietHoursAndRestart() {
         val options = JSONObject()
         var schedule = AmbientScheduler(random = Random(9))

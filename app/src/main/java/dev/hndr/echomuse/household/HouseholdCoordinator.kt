@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.household
 
+import dev.hndr.echomuse.service.DuoProblem
 import dev.hndr.echomuse.service.RecordingDiscarded
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +21,7 @@ internal interface HouseholdDevice {
     fun render()
     fun mic(on: Boolean)
     suspend fun generate(turn: Int, previous: String, transcript: String, note: HouseholdNote?): Packet
-    suspend fun play(index: Int, bytes: ByteArray?)
+    suspend fun play(index: Int, bytes: ByteArray?, captionMillis: Long)
     suspend fun clip(index: Int): ByteArray
     suspend fun capture(seconds: Int): ByteArray?
     fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean)
@@ -123,7 +124,7 @@ internal class HouseholdCoordinator(
                 if (e !is Exception && e !is LinkageError) throw e
                 if (session === lifetime && session.isActive) {
                     stop(failed = true)
-                    device.error("対談を中断しました。送信済みの発言は再送しません。")
+                    device.error((e as? DuoProblem)?.explanation ?: "対談を中断しました。送信済みの発言は再送しません。")
                 }
             }
         }
@@ -205,7 +206,7 @@ internal class HouseholdCoordinator(
             "join" -> {
                 joined = by
                 record.privateSession = true
-                if (turn >= 0 && phase in listOf("ひとやすみ", "話せます"))
+                if (turn >= 0 && phase in listOf("再生中", "ひとやすみ", "話せます"))
                     device.checkpoint(spec, 1 - speaker, turn + 1, true)
                 if (me != by) armed = false
                 device.mic(by == me && armed)
@@ -403,6 +404,9 @@ internal class HouseholdCoordinator(
                 lines.addLast(Caption(speaker, text))
                 while (lines.size > 12) lines.removeFirst()
                 record.add(speaker, spec.getJSONArray("names").getString(speaker), text)
+                // The receipt and reply are confirmed. Save on both devices before
+                // playback can be interrupted, including during remote clip transfer.
+                device.checkpoint(spec, 1 - speaker, turn + 1, record.privateSession)
                 phase = "再生中"
             }
             "clip" -> {
@@ -413,12 +417,13 @@ internal class HouseholdCoordinator(
             }
             "play" -> {
                 check(if (visitor == speaker) me != speaker else me == speaker)
-                if (!paused && skipTurn != turn) interruptible { device.play(j.getInt("index"), p.bytes) }
+                check(phase == "再生中" && lines.last().speaker == speaker)
+                val captionMillis = (lines.last().text.length * 140L).coerceIn(2500, 12_000)
+                if (!paused && skipTurn != turn) interruptible { device.play(j.getInt("index"), p.bytes, captionMillis) }
             }
             "commit" -> {
                 check(j.getInt("turn") == turn)
                 phase = "ひとやすみ"
-                device.checkpoint(spec, 1 - speaker, turn + 1, record.privateSession)
             }
             "listen" -> {
                 if (joined != me || !armed || pendingPauses > 0 || paused || phase != "ひとやすみ") return ack
