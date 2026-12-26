@@ -177,41 +177,53 @@ internal class DuoParticipant(
     suspend fun confirmed(
         index: Int, receipt: ChatReceipt, completedHash: String? = null, textConfirmed: Boolean = false,
         completion: RelayCompletion? = null, current: () -> Boolean = { true },
-    ): DuoReply? = withTimeoutOrNull(5_000) {
-        var evidence = completion
-        var replayed = false
-        var previous: String? = null
-        while (current()) {
-            val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets()
-            val text = body?.let(::visibleReply)?.takeIf { it.isNotBlank() }
-            if (body != null && text != null) {
-                val files = irodoriFiles(body).take(8).toList()
-                if (files.isNotEmpty() || textConfirmed || completion?.liveText == text ||
-                    completedHash != null && completedHash == receipt.captionHash(text))
-                    return@withTimeoutOrNull DuoReply(index, text, files)
-                // With only a status, require two matching reads begun after completion.
-                // An opening snapshot or a pre-replay row never counts toward this pair.
-                if (evidence != null && (evidence.liveText ?: previous) == text) {
-                    rememberCompletion(receipt, receipt.captionHash(text))
-                    return@withTimeoutOrNull DuoReply(index, text, files)
-                }
-                // Older saves may contain a hash of a progress row. Only a matching
-                // replay can repair it. Keep the original proof while history catches up.
-                if (evidence == null && !replayed) {
-                    replayed = true
-                    evidence = try {
-                        link.replayCompletion(receipt)
-                    } catch (_: IOException) {
-                        throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
-                    }
-                    previous = null
-                    continue
-                }
-            }
-            previous = text
-            delay(500)
+    ): DuoReply? {
+        suspend fun read(): DuoReply? {
+            val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets() ?: return null
+            val text = visibleReply(body).takeIf { it.isNotBlank() } ?: return null
+            return DuoReply(index, text, irodoriFiles(body).take(8).toList())
         }
-        null
+
+        fun verified(reply: DuoReply) = reply.files.isNotEmpty() || textConfirmed ||
+            completion?.liveText == reply.text || completedHash != null && completedHash == receipt.captionHash(reply.text)
+
+        // First try the saved proof. Replaying a missed status can take three
+        // seconds by itself, so it must not consume the post-completion read budget.
+        val evidence = if (completion != null) completion else {
+            val first = withTimeoutOrNull(5_000) {
+                while (current()) {
+                    read()?.let { return@withTimeoutOrNull it }
+                    delay(500)
+                }
+                null
+            } ?: return null
+            if (!current()) return null
+            if (verified(first)) return first
+            try {
+                link.replayCompletion(receipt)
+            } catch (_: IOException) {
+                throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
+            }
+        }
+
+        return withTimeoutOrNull(5_000) {
+            var previous: String? = null
+            while (current()) {
+                val reply = read()
+                if (reply != null) {
+                    if (verified(reply)) return@withTimeoutOrNull reply
+                    // Only matching reads begun after a status-only completion count.
+                    // Keep checking the saved proof too, in case history was behind.
+                    if (evidence != null && (evidence.liveText ?: previous) == reply.text) {
+                        rememberCompletion(receipt, receipt.captionHash(reply.text))
+                        return@withTimeoutOrNull reply
+                    }
+                }
+                previous = reply?.text
+                delay(500)
+            }
+            null
+        }
     }
 }
 

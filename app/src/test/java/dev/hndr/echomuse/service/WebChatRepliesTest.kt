@@ -131,6 +131,21 @@ class WebChatRepliesTest {
         assertEquals(2, reads)
     }
 
+    @Test fun onlyAFreshIdleRelayMayProbeBeforeItsFirstCaption() = runBlocking {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        assertFalse(WebChatReplies(ack).canRecheckFirstReply)
+        val audio = FirstVoice(this) { flowOf(byteArrayOf(1)) }
+        assertFalse(WebChatReplies(ack, audio, fresh = true).canRecheckFirstReply)
+        replies = WebChatReplies(ack, fresh = true)
+        assertTrue(replies.canRecheckFirstReply)
+        replies.feed(JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"running"}}"""))
+        assertFalse(replies.canRecheckFirstReply)
+        replies = WebChatReplies(ack, fresh = true)
+        feed("message.assistant", "a", "調べるね。", "mine", "side")
+        assertFalse(replies.canRecheckFirstReply)
+    }
+
     @Test fun historyCannotSupplyTheBodyOfAStatusOnlyCompletionInEitherOrder() {
         val ack = ChatReceipt("mine", "side", isThread = true)
         fun status(parent: String) = JSONObject("""{"type":"event","event":"task.status",
