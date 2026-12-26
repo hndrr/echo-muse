@@ -289,24 +289,28 @@ def seconds_left(deadline):
 
 
 def synthesize(config, voice, pace, text, pending, target, deadline):
-    try:
+    result = pending.with_suffix(target.suffix)
+
+    def generate():
         say(config, voice, pace, text, pending, deadline)
+        if target.suffix == ".mp3":
+            subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-n", "-i", str(pending),
+                            "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame",
+                            "-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", str(result)],
+                           check=True, timeout=seconds_left(deadline), stdout=subprocess.DEVNULL)
+            check_audio(result.parent, result.name)
+
+    try:
+        generate()
     except (ValueError, subprocess.CalledProcessError):
         if pace:
             raise
-        # The length is an estimate, and a slow voice can pass one minute.
-        # Speak this part again and the rest a little faster.
+        # MP3 padding can push even a valid WAV past one minute. Clear the
+        # private files before retrying, since ffmpeg -n will not overwrite them.
+        for path in {pending, result}:
+            path.unlink(missing_ok=True)
         pace += FASTER
-        say(config, voice, pace, text, pending, deadline)
-    # The final basename never refers to a partial WAV.
-    result = pending
-    if target.suffix == ".mp3":
-        result = pending.with_suffix(".mp3")
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-n", "-i", str(pending),
-                        "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame",
-                        "-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", str(result)],
-                       check=True, timeout=seconds_left(deadline), stdout=subprocess.DEVNULL)
-        check_audio(result.parent, result.name)
+        generate()
     # Only the selected format is published. The first WAV can still seed later parts.
     os.link(result, target)
 

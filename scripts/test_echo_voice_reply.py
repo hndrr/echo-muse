@@ -56,6 +56,8 @@ if args[0] == 'say':
     # 100 ms so that libmp3lame can resample even the shortest test clip.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
     frames = 48000 * 61 if text.startswith('slow') and '--speed' not in args else 4800
+    if text == 'minute':
+        frames = 48000 * (50 if '--speed' in args else 60)
     samples = bytes(2 * frames)
     data = data[:4] + (36 + len(samples)).to_bytes(4, 'little') + data[8:40] + len(samples).to_bytes(4, 'little') + samples
     target.write_bytes(data[:-1] if text == 'truncated' else data)
@@ -116,12 +118,15 @@ if args[0] == 'voice':
             result = self.call("reply", "--format", "wav", "--tag", self.tag, text="こんにちは。")
             self.assertIn(".wav)", result.stdout)
 
-    def test_default_reply_only_publishes_mp3(self):
+    def setup_mp3(self):
         try:
             voice.check_mp3_encoder()
         except ValueError as error:
             self.skipTest(str(error))
         self.call(*self.setup_args)
+
+    def test_default_reply_only_publishes_mp3(self):
+        self.setup_mp3()
         result = self.call("reply", "--tag", self.tag, text="今日は晴れだよ。" * 30)
         links = result.stdout.strip().split("\n")[1:]
         files = sorted(self.directory.glob("*.mp3"))
@@ -133,6 +138,25 @@ if args[0] == 'voice':
             self.assertFalse(file.read_bytes().startswith(b"RIFF"))
         self.assertFalse(list(self.directory.glob("*.wav")))
         self.assertTrue(files[0].with_suffix(".txt").is_file())
+
+    def test_mp3_padding_on_a_sixty_second_wav_retries_at_faster_speed(self):
+        self.setup_mp3()
+        result = self.call("reply", "--tag", self.tag, text="minute")
+        paces = [c[8:] for c in self.calls() if c[0] == "say"]
+        self.assertEqual([[], ["--speed", "1.2"]], paces, result.stderr)
+        [file] = self.directory.glob("*.mp3")
+        self.assertEqual(f"minute\n{voice.link(file.name)}\n", result.stdout)
+        self.assertEqual(file.name, json.loads(self.marker.read_bytes())["file"])
+        voice.check_audio(self.directory, file.name)
+        # Tagless 64 kbps at 24 kHz uses 192 bytes per 576-sample frame.
+        frames, remainder = divmod(file.stat().st_size, 192)
+        self.assertEqual(0, remainder)
+        self.assertLessEqual(frames * 576, 60 * 24000)
+
+    def test_sixty_second_wav_needs_no_speed_change(self):
+        links, stderr = self.reply_parts("minute")
+        self.assertEqual(1, len(links), stderr)
+        self.assertEqual([[]], [c[8:] for c in self.calls() if c[0] == "say"])
 
     def test_no_download_when_cli_is_missing(self):
         with patch.object(Path, "home", return_value=self.home), patch.object(voice.shutil, "which", return_value=None), \
