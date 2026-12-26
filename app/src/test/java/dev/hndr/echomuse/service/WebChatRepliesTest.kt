@@ -2,6 +2,7 @@ package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.audio.VmVoiceNotFound
 import jp.nuits.muse.protocol.ChatReceipt
+import jp.nuits.muse.protocol.MuseTurn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
@@ -128,6 +129,49 @@ class WebChatRepliesTest {
         val row = feed("delta.message_done", "a", link, "mine")!!
         assertArrayEquals(byteArrayOf(1), row.voices.single().single())
         assertEquals(2, reads)
+    }
+
+    @Test fun historyAndCompletionMustBelongToTheSameReceiptInEitherOrder() {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        fun status(parent: String) = JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"$parent","status":"completed"}}""")
+        val snapshot = MuseTurn(ack).apply {
+            feed(JSONObject("""{"type":"event","event":"message.assistant",
+                "payload":{"session_id":"side","message_id":"a","reply_to_message_id":"mine","display_text":"答え"}}"""))
+        }
+        for (statusFirst in listOf(false, true)) {
+            replies = WebChatReplies(ack, fresh = true)
+            if (statusFirst) replies.feed(status("mine"))
+            assertNull(replies.catchUp(ack.copy(messageId = "different"), snapshot))
+            assertFalse(replies.complete)
+            assertNull(replies.completedText)
+            assertEquals("答え", replies.catchUp(ack, snapshot)?.text)
+            if (!statusFirst) {
+                replies.feed(status("different"))
+                assertFalse(replies.complete)
+                assertNull(replies.completedText)
+                assertFalse(replies.canSettle)
+                replies.feed(status("mine"))
+            }
+            assertTrue(replies.complete)
+            assertEquals("答え", replies.completedText)
+        }
+    }
+
+    @Test fun liveReplacementSupersedesAnEarlierHistoryCaption() {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        val snapshot = MuseTurn(ack).apply {
+            feed(JSONObject("""{"type":"event","event":"message.assistant",
+                "payload":{"session_id":"side","message_id":"a","reply_to_message_id":"mine","display_text":"途中"}}"""))
+        }
+        replies = WebChatReplies(ack, fresh = true)
+        replies.catchUp(ack, snapshot)
+        feed("message.assistant", "a", "答え", "mine", "side")
+        assertNull(replies.completedText)
+        replies.feed(JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"completed"}}"""))
+        assertEquals("答え", replies.completedText)
+        assertTrue(replies.complete)
     }
 
     @Test fun relayDefersFileReadsWithoutSettlingOnProgressText() = runBlocking {

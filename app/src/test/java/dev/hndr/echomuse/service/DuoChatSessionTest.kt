@@ -135,6 +135,58 @@ class DuoChatSessionTest {
         assertTrue(server.requests.none { it.startsWith("/fs/") })
     }
 
+    private fun completed(index: Int, receipt: String = "${roots[index]}-1") =
+        """{"type":"event","event":"task.status","payload":{"session_id":"${duo.threads.ids[index]}","reply_to_message_id":"$receipt","status":"completed"}}""" + "\n"
+
+    private fun String.withoutVoice() = replace(" [voice](sandbox://irodori/a.wav)", "")
+
+    @Test fun firstTextOnlyHistoryReplyUsesTheLiveCompletionWithoutALiveCaption() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) completed(0) else json.withoutVoice()
+        }
+        val reply = withTimeout(8_000) { duo.turn(pair, null) { true } }
+        assertEquals(DuoReply(0, "返信0-1", emptyList()), reply)
+        assertEquals(1, posts(0).size)
+    }
+
+    @Test fun missedFirstCompletionRechecksTheReceiptWithoutRepostingOrWaitingTwoMinutes() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        var opens = 0
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                !json.contains("先行字幕") -> json.withoutVoice()
+                ++opens == 1 -> "\n"
+                else -> completed(0)
+            }
+        }
+        val reply = withTimeout(10_000) { duo.turn(pair, null) { true } }
+        assertEquals(DuoReply(0, "返信0-1", emptyList()), reply)
+        assertEquals(1, posts(0).size)
+        assertTrue(posts(1).isEmpty())
+    }
+
+    @Test fun aQuietFirstHistoryCaptionAloneCannotAuthorizeForwarding() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) "\n" else json.withoutVoice()
+        }
+        val error = runCatching { withTimeout(12_000) { duo.turn(pair, null) { true } } }.exceptionOrNull()
+        assertTrue("Expected a bounded confirmation failure, got $error", error is DuoProblem)
+        assertNull(duo.unpresented)
+        assertEquals(1, posts(0).size)
+        assertTrue(posts(1).isEmpty())
+    }
+
     @Test fun relayWaitsThroughProgressAndPicksUpTheReplacementVoiceLink() = links { pair ->
         val server = servers[0]
         val id = duo.threads.ids.first()
@@ -246,7 +298,63 @@ class DuoChatSessionTest {
         assertFalse(files.root.listFiles()!!.single { it.name.startsWith("duo-") }.readText().contains(reply.text))
         retry.threads.sending(files.root)
         retry.threads.accepted(files.root, ChatReceipt("u-a-1", retry.threads.ids[0], isThread = true))
+        assertNull(restored().threads.completedHash)
         assertFalse(restored().threads.textConfirmed)
+    }
+
+    @Test fun completionSurvivesMissingHistoryAndOnlyMatchesTheSameBodyOnResume() = links { pair ->
+        duo.turn(pair, null) { true }
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> json.replace("先行字幕", "返信1-1") + "\n" + completed(1)
+                json.contains("chat_events") -> """{"chat_events":[]}"""
+                else -> json
+            }
+        }
+        assertTrue(runCatching { duo.turn(pair, null) { true } }.exceptionOrNull() is DuoProblem)
+        val saved = files.root.listFiles()!!.single { it.name.startsWith("duo-") }.readText()
+        assertFalse(saved.contains("返信1-1"))
+        var wrong = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> "\n"
+                wrong -> json.withoutVoice().replace("返信1-1", "途中です")
+                else -> json.withoutVoice()
+            }
+        }
+        assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
+        wrong = false
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals("返信1-1", retry.unpresented?.text)
+        assertEquals(1, posts(1).size)
+        assertEquals(1, posts(0).size)
+    }
+
+    @Test fun acceptedTextReplyCanRecoverItsMissingCompletionFromASubscriptionWithoutPosting() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val server = servers[1]
+        val original = server.answer
+        var status = completed(1, "other")
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) status else json.withoutVoice()
+        }
+        assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
+        status = completed(1)
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals("返信1-1", retry.unpresented?.text)
+        status = "\n"
+        val again = restored()
+        again.prepare(pair)
+        assertEquals(retry.unpresented, again.unpresented)
+        assertEquals(1, posts(1).size)
+        assertEquals(1, posts(0).size)
     }
 
     @Test fun setupWaitsForTheClosingConversationToSaveItsLastReceipt() = runBlocking {
@@ -285,6 +393,45 @@ class DuoChatSessionTest {
         assertNull(restored().threads.earlier)
         pending.sending(files.root)
         assertNull(restored().threads.earlier) // Never fall back to an earlier turn on the same threads.
+    }
+
+    @Test fun anEarlierEstablishedPairWithALostReceiptRemainsRecoverable() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val older = duo.threads
+        older.sending(files.root)
+        val fresh = DuoThreads(older.owners)
+        fresh.bind(older.vms)
+        fresh.accepted(files.root, ChatReceipt("new", fresh.ids[0], isThread = true))
+        fresh.sending(files.root)
+        val saved = restored().threads
+        assertEquals(fresh.pending, saved.pending)
+        val pending = checkNotNull(saved.earlier)
+        assertEquals(older.pending, pending.pending)
+        assertEquals(older.ids, pending.ids)
+        pending.accepted(files.root, ChatReceipt("recovered", pending.ids[0], isThread = true))
+        assertEquals(fresh.pending, restored().threads.pending)
+        assertEquals("recovered", restored().threads.earlier?.last?.messageId)
+    }
+
+    @Test fun presentingAndContinuingAnEarlierPairKeepsTheNewerPendingLookup() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val first = duo.threads
+        val fresh = DuoThreads(first.owners)
+        fresh.bind(first.vms)
+        fresh.accepted(files.root, ChatReceipt("new", fresh.ids[0], isThread = true))
+        fresh.sending(files.root)
+        val prior = checkNotNull(restored().threads.earlier)
+        val oldSession = DuoChatSession(duo.accounts, prior, files.root, null)
+        oldSession.prepare(pair)
+        oldSession.markPresented()
+        assertEquals(fresh.pending, restored().threads.pending)
+        assertTrue(checkNotNull(restored().threads.earlier).presented)
+        oldSession.turn(pair, null) { true }
+        val saved = checkNotNull(DuoThreads.previous(files.root, first.owners.reversed()))
+        assertEquals(fresh.ids.reversed(), saved.ids)
+        assertEquals(fresh.pending, saved.pending)
+        assertEquals("u-a-2", saved.earlier?.last?.messageId)
+        assertFalse(checkNotNull(saved.earlier).presented)
     }
 
     @Test fun anOptedInListenerGetsAFreshRecordingOnlyAfterResume() = runBlocking {

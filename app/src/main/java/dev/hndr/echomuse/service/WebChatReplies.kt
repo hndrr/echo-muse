@@ -135,6 +135,7 @@ internal class WebChatReplies(
 ) {
     private val ids = setOfNotNull(receipt.messageId, receipt.replyToMessageId)
     private val turn = MuseTurn(receipt)
+    private var historyText: String? = null
     private val seen = mutableSetOf<String>()
     private val files = mutableSetOf<String>()
     private var linked = false
@@ -201,8 +202,12 @@ internal class WebChatReplies(
 
     // The SDK binds history to our user receipt, device, session and execution ID.
     // Use the same deduplication sets for the snapshot, live events and VM notices.
-    fun catchUp(history: MuseTurn): WebChatReply? =
-        if (receipt.isThread && history.finalText != null) collectReplies(history) else null
+    fun catchUp(ack: ChatReceipt, history: MuseTurn): WebChatReply? {
+        if (!receipt.isThread || ack != receipt || history.sessionId != receipt.sessionId) return null
+        val body = history.finalText ?: return null
+        historyText = visibleReply(body.withoutChatWidgets()).takeIf { it.isNotBlank() }
+        return collectReplies(history)
+    }
 
     private fun collectReplies(source: MuseTurn): WebChatReply? {
         // A finalized caption may be followed by the WAV in a replacement row with the same ID.
@@ -235,10 +240,16 @@ internal class WebChatReplies(
     }
 
     // Deferring file reads for a relay must not turn progress text into a final reply.
-    val complete get() = (linked || (audio == null && hasFinalCaption && turn.terminalStatus == "completed")) &&
-        turn.complete()
-    val completedText get() = if (!linked && turn.terminalStatus == "completed" && turn.complete())
-        turn.finalText?.let { visibleReply(it.withoutChatWidgets()) } else null
+    val complete get() = if (linked) turn.complete() else audio == null && completedText != null
+    val completedText: String? get() {
+        if (linked || turn.terminalStatus != "completed" || !turn.complete()) return null
+        // The subscription can miss the assistant row but still deliver its task status.
+        // A live replacement always takes precedence over the subscription-time snapshot.
+        if (turn.replies.isEmpty()) return historyText
+        return turn.finalText?.let { visibleReply(it.withoutChatWidgets()) }?.takeIf { it.isNotBlank() }
+    }
+    val historyOnly get() = audio == null && !linked && historyText != null &&
+        turn.replies.isEmpty() && !turn.busy && turn.terminalStatus == null
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
     // A notification is not a final link, and a progress message can precede
@@ -257,7 +268,7 @@ internal class WebChatReplies(
 private sealed interface Update {
     data class Open(val receipt: ChatReceipt, val fresh: Boolean) : Update
     data class Chat(val event: JSONObject) : Update
-    data class History(val turn: MuseTurn) : Update
+    data class History(val receipt: ChatReceipt, val turn: MuseTurn) : Update
     data class Notice(val file: String) : Update
     data class Caption(val file: String?, val text: String) : Update
     data class Readable(val file: String) : Update
@@ -320,7 +331,7 @@ internal suspend fun LinkSession.webChat(
                     } catch (_: Exception) {
                         null // Keep the live subscription if history is unavailable.
                     }
-                    if (history != null && current()) events.send(Update.History(history))
+                    if (history != null && current()) events.send(Update.History(created, history))
                 }
             }) { events.send(Update.Chat(it)) }
         }
@@ -341,8 +352,15 @@ internal suspend fun LinkSession.webChat(
                     }
                 }
             }
+            var historyDeadline: Long? = null
             while (true) {
+                // A fresh thread may have finished before we subscribed. Bound this wait
+                // even if unrelated events keep arriving, then recheck without posting.
+                val recheck = historyDeadline?.takeIf { replies.historyOnly }
                 val next = when {
+                    recheck != null -> withTimeoutOrNull((recheck - System.nanoTime()) / 1_000_000L) {
+                        events.receiveCatching()
+                    }
                     !replies.awaitingText -> withTimeoutOrNull(3_000L) { events.receiveCatching() }
                     // Some servers never send a task status. Allow a longer idle
                     // fallback only after an actual assistant row, never a notice.
@@ -350,14 +368,17 @@ internal suspend fun LinkSession.webChat(
                     else -> events.receiveCatching()
                 }
                 if (next == null) {
-                    if (replies.canSettle) break
+                    if (recheck != null || replies.canSettle) break
                     continue
                 }
                 check(current())
                 val result = when (val update = next.getOrNull() ?: break) {
                     is Update.Open -> error("Duplicate receipt")
                     is Update.Chat -> replies.feed(update.event)
-                    is Update.History -> replies.catchUp(update.turn)
+                    is Update.History -> {
+                        historyDeadline = System.nanoTime() + 3_000_000_000L
+                        replies.catchUp(update.receipt, update.turn)
+                    }
                     is Update.Notice -> {
                         watcher?.cancel()
                         if (!replies.hasAudio) {
@@ -375,6 +396,7 @@ internal suspend fun LinkSession.webChat(
                     is Update.Caption -> replies.earlyCaption(update.file, update.text)
                     is Update.Readable -> replies.earlyVoice(update.file)
                 }
+                if (input is ChatInput.Relay) replies.completedText?.let { input.completed(receipt, it) }
                 if (replies.hasCaption) captionRead?.cancel()
                 if (replies.hasAudio) {
                     chat.clearVoice(receipt)
@@ -389,7 +411,6 @@ internal suspend fun LinkSession.webChat(
                 if (replies.complete) break
             }
             if (!replies.hasCaption && !replies.hasAudio) throw IOException("Empty chat reply")
-            if (input is ChatInput.Relay) input.completedText = replies.completedText
         } finally {
             receipt?.let(chat::clearVoice)
             captionRead?.cancel()
