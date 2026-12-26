@@ -9,7 +9,8 @@ import java.io.*
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.KeyStore
-import javax.net.ssl.SSLSocket
+import java.net.ServerSocket
+import java.net.Socket
 
 class PeerConnectionTest {
     @get:Rule val dir = TemporaryFolder()
@@ -36,19 +37,19 @@ class PeerConnectionTest {
         val address = InetAddress.getLoopbackAddress()
         val codes = Array(2) { "" }
         suspend fun exchange(peer: PeerIdentity, pins: List<String?>, accept: Boolean) = coroutineScope {
-            a.context(pins[0]).serverSocketFactory.createServerSocket(0, 1, address).use { listener ->
+            ServerSocket(0, 1, address).use { listener ->
                 listener.soTimeout = 6000
                 val server = async(Dispatchers.IO) {
                     runCatching {
-                        (listener.accept() as SSLSocket).use {
-                            a.authenticate(it, true, pins[0]) { code -> codes[0] = code; accept }
+                        listener.accept().use {
+                            a.authenticate(it, true, pins[0]) { code -> codes[0] = code; accept }.first
                         }
                     }.getOrNull()
                 }
                 val client = async(Dispatchers.IO) {
                     runCatching {
-                        (peer.context(pins[1]).socketFactory.createSocket(address, listener.localPort) as SSLSocket).use {
-                            peer.authenticate(it, false, pins[1]) { code -> codes[1] = code; true }
+                        Socket(address, listener.localPort).use {
+                            peer.authenticate(it, false, pins[1]) { code -> codes[1] = code; true }.first
                         }
                     }.getOrNull()
                 }
@@ -60,9 +61,47 @@ class PeerConnectionTest {
         assertTrue(pins.none { it == null })
         assertEquals(19, codes[0].length)
         assertEquals(codes[0], codes[1])
+        val firstCode = codes[0]
+        assertEquals(pins, exchange(b, unknown, true))
+        assertEquals(codes[0], codes[1])
+        assertNotEquals("Each pairing attempt needs fresh challenges", firstCode, codes[0])
         assertEquals(pins, exchange(b, pins, false))
         assertEquals(unknown, exchange(wrong, pins, true))
         assertEquals(unknown, exchange(b, unknown, false))
+    }
+
+    @Test fun pairingChecksTheCommittedKeyRoleAndNonceBeforeDisplayingACode() {
+        val a = PairingChallenge(true, "a".repeat(64))
+        val b = PairingChallenge(false, "b".repeat(64))
+        val code = a.code("b".repeat(64), b.nonce, b.commitment)
+        assertEquals(code, b.code("a".repeat(64), a.nonce, a.commitment))
+        assertTrue(Regex("[0-9A-F]{4}( [0-9A-F]{4}){3}").matches(code))
+        assertThrows(IllegalStateException::class.java) { a.code("c".repeat(64), b.nonce, b.commitment) }
+        assertThrows(IllegalStateException::class.java) { a.code("b".repeat(64), a.nonce, b.commitment) }
+        assertThrows(IllegalStateException::class.java) { a.code("a".repeat(64), a.nonce, a.commitment) }
+    }
+
+    @Test fun firstPairingRejectsIncompatiblePrefacesBeforeTlsOrConfirmation() = runBlocking {
+        val a = identity("new")
+        val address = InetAddress.getLoopbackAddress()
+        var prompted = false
+        ServerSocket(0, 1, address).use { listener ->
+            val result = async(Dispatchers.IO) {
+                listener.accept().use { tcp ->
+                    runCatching { a.authenticate(tcp, true, null) { prompted = true; false } }.exceptionOrNull()
+                }
+            }
+            Socket(address, listener.localPort).use { tcp ->
+                tcp.soTimeout = 5000
+                val input = DataInputStream(tcp.getInputStream())
+                val tag = "EchoMuse/pair-2".toByteArray()
+                assertArrayEquals(tag, ByteArray(tag.size).also(input::readFully))
+                input.readFully(ByteArray(32))
+                tcp.getOutputStream().write("EchoMuse/pair-1".toByteArray())
+                assertTrue(result.await() is IllegalStateException)
+                assertFalse(prompted)
+            }
+        }
     }
 
     @Test fun encryptedConnectionDeliversCaptionsAndBinaryInOrder() = runBlocking {
@@ -71,13 +110,12 @@ class PeerConnectionTest {
         val local = InetAddress.getLoopbackAddress()
         val data = ByteArray(80_000) { it.toByte() }
         val result = CompletableDeferred<List<String>>()
-        a.context(null).serverSocketFactory.createServerSocket(0, 1, local).use { listener ->
+        ServerSocket(0, 1, local).use { listener ->
             listener.soTimeout = 6000
             val pair = (0..1).map { i -> launch(Dispatchers.IO) {
-                val socket = if (i == 0) listener.accept() else b.context(null).socketFactory.createSocket(local, listener.localPort)
-                (socket as SSLSocket).use {
-                    (if (i == 0) a else b).authenticate(it, i == 0, null) { true }
-                    val link = PeerConnection(it)
+                val socket = if (i == 0) listener.accept() else Socket(local, listener.localPort)
+                socket.use {
+                    val (_, link) = (if (i == 0) a else b).authenticate(it, i == 0, null) { true }
                     val received = mutableListOf<String>()
                     if (i == 0) {
                         link.send(Packet("line").set("text", "おはよう"))

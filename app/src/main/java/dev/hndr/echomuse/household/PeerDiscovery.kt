@@ -18,7 +18,6 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
-import javax.net.ssl.SSLSocket
 
 // IpPrefix(InetAddress, Int) is not public on Android 11.
 internal fun sameWifiSubnet(local: Inet4Address, prefix: Int, address: InetAddress): Boolean {
@@ -39,7 +38,7 @@ internal class PeerDiscovery(context: Context) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val type = "_echomuse._tcp."
-    private fun prefix(paired: Boolean) = if (paired) "MuseHome-" else "MusePair-"
+    private fun prefix(paired: Boolean) = if (paired) "MuseHome-" else "MusePair2-"
     @Volatile private var pending: Closeable? = null
     @Volatile private var stopped = false
 
@@ -56,7 +55,7 @@ internal class PeerDiscovery(context: Context) {
         }
     }
 
-    private suspend fun advertise(name: String, listener: ServerSocket): SSLSocket {
+    private suspend fun advertise(name: String, listener: ServerSocket): Socket {
         val info = NsdServiceInfo().apply {
             serviceName = name
             serviceType = type
@@ -73,7 +72,7 @@ internal class PeerDiscovery(context: Context) {
         try {
             withTimeout(10_000) { registered.await() }
             listener.soTimeout = 60_000
-            return listener.accept() as SSLSocket
+            return listener.accept()
         } finally {
             runCatching { nsd.unregisterService(callbacks) }
         }
@@ -126,10 +125,9 @@ internal class PeerDiscovery(context: Context) {
             }
         }
         val identity = PeerIdentity(store, alias)
-        val tls = identity.context(pin)
         var id = rendezvous ?: UUID.randomUUID().toString().take(12)
         val socket = if (host) {
-            tls.serverSocketFactory.createServerSocket(0, 1, local).use {
+            ServerSocket(0, 1, local).use {
                 watch(it)
                 advertise(prefix + id, it)
             }
@@ -143,14 +141,14 @@ internal class PeerDiscovery(context: Context) {
             try {
                 network.bindSocket(tcp)
                 tcp.connect(InetSocketAddress(address, target.port), 6_000)
-                tls.socketFactory.createSocket(tcp, address.hostAddress, target.port, true) as SSLSocket
+                tcp
             } catch (e: Exception) { tcp.close(); throw e }
         }
         socket.use {
             watch(it)
             require(sameWifiSubnet(local, binding.prefixLength, it.inetAddress))
-            val key = identity.authenticate(it, host, pin, confirm)
-            connected(key, id, PeerConnection(it))
+            val (key, link) = identity.authenticate(it, host, pin, confirm)
+            link.use { connected(key, id, it) }
         }
     }
 }

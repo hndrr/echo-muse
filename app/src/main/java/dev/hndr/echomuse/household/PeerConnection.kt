@@ -7,6 +7,7 @@ import java.io.*
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Principal
+import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.net.Socket
@@ -43,10 +44,49 @@ internal class Packet(val json: JSONObject, val bytes: ByteArray? = null) {
     }
 }
 
-private fun fingerprint(vararg certs: X509Certificate): String {
-    val hash = MessageDigest.getInstance("SHA-256")
-    certs.forEach { hash.update(it.publicKey.encoded) }
-    return hash.digest().joinToString("") { "%02x".format(it) }
+private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+private fun fingerprint(cert: X509Certificate) =
+    MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded).hex()
+
+// The only pre-TLS bytes are a fixed version tag and a commitment to a fresh
+// nonce, role and key. Reveal the nonces only after mutual TLS fixes both keys.
+internal class PairingChallenge(private val host: Boolean, private val pin: String) {
+    val nonce = ByteArray(32).also(SecureRandom()::nextBytes)
+    val commitment = commit(host, pin, nonce)
+
+    private fun commit(inviter: Boolean, key: String, random: ByteArray): ByteArray {
+        val role = if (inviter) "host" else "guest"
+        val hash = MessageDigest.getInstance("SHA-256")
+        hash.update("EchoMuse/pair-2/commit/$role/$key/".toByteArray())
+        return hash.digest(random)
+    }
+
+    fun exchange(socket: Socket): ByteArray {
+        val tag = "EchoMuse/pair-2".toByteArray()
+        socket.getOutputStream().apply { write(tag); write(commitment); flush() }
+        val input = DataInputStream(socket.getInputStream())
+        check(tag.contentEquals(ByteArray(tag.size).also(input::readFully)))
+        return ByteArray(32).also(input::readFully)
+    }
+
+    fun code(peer: String, peerNonce: ByteArray, expected: ByteArray): String {
+        require(peerNonce.size == 32)
+        check(MessageDigest.isEqual(expected, commit(!host, peer, peerNonce)))
+        val hash = MessageDigest.getInstance("SHA-256")
+        hash.update("EchoMuse/pair-2/code/".toByteArray())
+        fun add(key: String, random: ByteArray) {
+            hash.update(key.toByteArray())
+            hash.update(random)
+        }
+        if (host) {
+            add(pin, nonce)
+            add(peer, peerNonce)
+        } else {
+            add(peer, peerNonce)
+            add(pin, nonce)
+        }
+        return hash.digest().hex().take(16).uppercase().chunked(4).joinToString(" ")
+    }
 }
 
 /** Mutual TLS. Only the comparison screen can accept a new certificate. Subsequent
@@ -55,7 +95,7 @@ internal class PeerIdentity(store: KeyStore, private val alias: String, password
     private val certificate = store.getCertificate(alias) as X509Certificate
     private val privateKey = store.getKey(alias, password) as java.security.PrivateKey
 
-    fun context(pin: String?): SSLContext {
+    private fun context(pin: String?): SSLContext {
         val keys = object : X509ExtendedKeyManager() {
             override fun getPrivateKey(name: String) = privateKey
             override fun getCertificateChain(name: String) = arrayOf(certificate)
@@ -86,8 +126,12 @@ internal class PeerIdentity(store: KeyStore, private val alias: String, password
     }
 
     suspend fun authenticate(
-        socket: SSLSocket, host: Boolean, pin: String?, confirm: suspend (String) -> Boolean,
-    ): String {
+        tcp: Socket, host: Boolean, pin: String?, confirm: suspend (String) -> Boolean,
+    ): Pair<String, PeerConnection> {
+        tcp.soTimeout = 12_000
+        val challenge = if (pin == null) PairingChallenge(host, fingerprint(certificate)) else null
+        val commitment = challenge?.exchange(tcp)
+        val socket = context(pin).socketFactory.createSocket(tcp, tcp.inetAddress.hostAddress, tcp.port, true) as SSLSocket
         socket.useClientMode = !host
         if (host) socket.needClientAuth = true
         socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
@@ -99,19 +143,23 @@ internal class PeerIdentity(store: KeyStore, private val alias: String, password
         val output = DataOutputStream(socket.outputStream)
         val input = DataInputStream(socket.inputStream)
         // Reject stale pairing attempts and incompatible versions before sending profile data.
-        output.writeUTF(if (pin == null) "pair-1" else "home-1")
+        val version = if (challenge == null) "home-1" else "pair-2"
+        output.writeUTF(version)
         output.flush()
-        check(input.readUTF() == if (pin == null) "pair-1" else "home-1")
-        if (pin == null) {
-            val digest = if (host) fingerprint(certificate, remote) else fingerprint(remote, certificate)
+        check(input.readUTF() == version)
+        if (challenge != null) {
+            output.write(challenge.nonce)
+            output.flush()
+            val nonce = ByteArray(32).also(input::readFully)
+            val code = challenge.code(peer, nonce, checkNotNull(commitment))
             socket.soTimeout = 95_000
-            val accepted = withTimeoutOrNull(90_000) { confirm(digest.take(16).uppercase().chunked(4).joinToString(" ")) } == true
+            val accepted = withTimeoutOrNull(90_000) { confirm(code) } == true
             output.writeBoolean(accepted)
             output.flush()
             check(accepted && input.readBoolean())
         }
         socket.soTimeout = 17_000
-        return peer
+        return peer to PeerConnection(socket)
     }
 }
 
