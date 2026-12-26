@@ -7,6 +7,16 @@ import java.time.LocalDateTime
 import kotlin.random.Random
 
 class HouseholdLifeTest {
+    @Test fun resumeRequiresASessionCompletedTurnAndValidSpeaker() {
+        val id = "e456bfe4-f4e5-4ea0-9ffe-06b49d92c484"
+        assertEquals(0, resumeSpeaker("$id/2/0"))
+        assertEquals(1, resumeSpeaker("$id/1/1"))
+        for (key in listOf("", "invalid/2/1", "$id/2", "$id/0/1", "$id/-1/0", "$id/2147483648/0",
+            "$id/2/", "$id/2/bad", "$id/2/-1", "$id/2/2", "$id/2/01", "$id/2/1/0")) {
+            assertNull(key, resumeSpeaker(key))
+        }
+    }
+
     @Test fun eventsStayWithinDailyLimitWithQuietHoursAndRestart() {
         val options = JSONObject()
         var schedule = AmbientScheduler(random = Random(9))

@@ -84,7 +84,12 @@ internal class HouseholdController(
     val otherName get() = peer.optString("name", if (linked) prefs.getString("name", "相手") ?: "相手" else "相手")
     val left get() = settings.optString("place", "左") == "左"
     val separate get() = settings.optString("place") == "別室"
-    val canResume get() = online && prefs.contains("resume") && prefs.getString("resume", null) == peer.optString("resume")
+    private val resumeKey get() = try {
+        prefs.getString("resume", null).orEmpty()
+    } catch (_: ClassCastException) {
+        ""
+    }
+    val canResume get() = online && resumeKey.let { it == peer.optString("resume") && resumeSpeaker(it) != null }
     val life get() = PresenceController(settings.optInt("wake", 8), settings.optInt("sleep", 23))
     val muted get() = settings.optLong("quiet") > System.currentTimeMillis()
     val preview get() = EchoMuseRuntime.householdPreview
@@ -316,7 +321,7 @@ internal class HouseholdController(
         val info = JSONObject().put("name", myName).put("room", settings.optString("room", "お部屋"))
             .put("place", settings.optString("place", if (host) "左" else "右"))
             .put("ready", ready()).put("auto", ready() && quietAllowed()).put("vm", vmTag())
-            .put("resume", prefs.getString("resume", "")).put("life", life.state(LocalDateTime.now().hour))
+            .put("resume", resumeKey).put("life", life.state(LocalDateTime.now().hour))
             .put("frequency", settings.optInt("frequency", 2)).put("visits", settings.optBoolean("visits", true))
             .put("gestures", settings.optBoolean("gestures", true))
             .put("season", settings.optBoolean("season"))
@@ -385,7 +390,8 @@ internal class HouseholdController(
                 settings.optInt("frequency", 2) == 0 && options.optString("kind") != "ラジオ" ||
                 options.optInt("visitor", -1) >= 0 && !settings.optBoolean("visits", true))) return false
         val resume = options.optString("resume")
-        if (resume.isNotEmpty() && (!canResume || resume != prefs.getString("resume", ""))) return false
+        if (resume.isNotEmpty() && (resume != resumeKey || resume != peer.optString("resume") ||
+                resumeSpeaker(resume) != options.optInt("first", -1))) return false
         return options.optInt("visitor", -1) in -1..1 && options.optInt("turns") in 0..10 &&
             options.optInt("first") in 0..1 && options.getJSONArray("names").length() == 2
     }
@@ -393,9 +399,11 @@ internal class HouseholdController(
     fun start(kind: String, topic: String = "", turns: Int = 0, visitor: Int = -1, auto: Boolean = false,
               resume: Boolean = false, privateSession: Boolean = false, game: Boolean = false) {
         if (!online || busy || owner != state.pairedOwnerKey) return message("相手の接続を確認してください。")
-        if (resume && !canResume) return message("前回の対談を確認できません。")
-        val key = if (resume) prefs.getString("resume", "")!! else ""
-        val first = if (resume) key.substringAfterLast("/").toInt() else if (visitor >= 0) visitor else me
+        val key = if (resume) resumeKey else ""
+        val first = if (resume) {
+            resumeSpeaker(key)?.takeIf { key == peer.optString("resume") }
+                ?: return message("前回の対談を確認できません。新しく始めてください。")
+        } else if (visitor >= 0) visitor else me
         val names = if (host) listOf(myName, otherName) else listOf(otherName, myName)
         val speakers = if (names[0] == names[1]) listOf(names[0] + " A", names[1] + " B") else names
         val title = if (game) "$kind。次のお題への答えだけを一言で。$topic" else topic
@@ -484,7 +492,7 @@ private class DemoHouseholdDevice(
     override fun close() { chat?.let { EchoMuseRuntime.endWebChat(it) }; chat = null }
     override fun render() = redraw()
     override fun mic(on: Boolean) {}
-    override suspend fun generate(turn: Int, previous: String, transcript: String, note: ByteArray?): Packet {
+    override suspend fun generate(turn: Int, previous: String, transcript: String, note: HouseholdNote?): Packet {
         delay(750)
         val lines = listOf("風が気持ちいいね。少し散歩しない？", "いいね、川沿いの道を歩こうよ。", "帰りにパン屋さんにも寄りたいな。", "じゃあ、焼きたての時間に合わせよう。")
         return Packet("ack").set("text", lines[turn % lines.size])

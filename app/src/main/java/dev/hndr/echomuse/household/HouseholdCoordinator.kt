@@ -1,10 +1,17 @@
 package dev.hndr.echomuse.household
 
+import dev.hndr.echomuse.service.RecordingDiscarded
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.util.UUID
+
+internal class HouseholdNote(val bytes: ByteArray, val local: Boolean, private val valid: () -> Boolean) {
+    fun requireUpload(localAllowed: () -> Boolean) {
+        if (!valid() || local && !localAllowed()) throw RecordingDiscarded()
+    }
+}
 
 /** A participant never accepts a peer-supplied local VM ID, filename or chat ID. */
 internal interface HouseholdDevice {
@@ -12,7 +19,7 @@ internal interface HouseholdDevice {
     fun close()
     fun render()
     fun mic(on: Boolean)
-    suspend fun generate(turn: Int, previous: String, transcript: String, note: ByteArray?): Packet
+    suspend fun generate(turn: Int, previous: String, transcript: String, note: HouseholdNote?): Packet
     suspend fun play(index: Int, bytes: ByteArray?)
     suspend fun clip(index: Int): ByteArray
     suspend fun capture(seconds: Int): ByteArray?
@@ -40,7 +47,7 @@ internal class HouseholdCoordinator(
     private var media: Job? = null
     private var localNote: ByteArray? = null
     private var armed = false
-    private var captureVersion = 0L
+    @Volatile private var captureVersion = 0L
     private var interrupted = false
     private var skipTurn = -1
     private var turn = -1
@@ -173,6 +180,7 @@ internal class HouseholdCoordinator(
             }
             "end" -> return stop()
         }
+        if (!host && (action == "pause" || action == "leave" && joined == me)) captureVersion++
         if (host) applyControl(action, 0)
         else send(Packet("request").set("action", action).set("session", id))
     }
@@ -352,9 +360,21 @@ internal class HouseholdCoordinator(
             "generate" -> {
                 check(speaker == me && generated < turn && j.getInt("turn") == turn)
                 generated = turn
-                val wav = if (j.optBoolean("local") && armed) localNote else p.bytes.takeIf { joined == 1 - me }
+                val local = j.optBoolean("local")
+                val bytes = if (local) localNote.takeIf { armed && joined == me } else p.bytes.takeIf { joined == 1 - me }
                 localNote = null
-                return device.generate(turn, j.getString("previous"), j.getString("transcript"), wav)
+                val version = captureVersion
+                val note = bytes?.let { HouseholdNote(it, local) { version == captureVersion && !paused } }
+                val previous = j.getString("previous")
+                val transcript = j.getString("transcript")
+                return try {
+                    device.generate(turn, previous, transcript, note)
+                } catch (e: RecordingDiscarded) {
+                    // The SDK has not posted anything. Keep the speaker and drop only the recording.
+                    if (note == null) throw e
+                    hold.first { !it }
+                    device.generate(turn, previous, transcript, null)
+                }
             }
             "line" -> {
                 check(j.getInt("turn") == turn)

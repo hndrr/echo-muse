@@ -7,6 +7,20 @@ import java.time.MonthDay
 import java.util.UUID
 import kotlin.random.Random
 
+// Both devices must agree on the session, completed turn and next speaker.
+internal fun resumeSpeaker(key: String): Int? {
+    val parts = key.split('/', limit = 4)
+    if (parts.size != 3) return null
+    val count = parts[1].toIntOrNull() ?: return null
+    if (count <= 0 || count.toString() != parts[1]) return null
+    if (runCatching { UUID.fromString(parts[0]).toString() }.getOrNull() != parts[0]) return null
+    return when (parts[2]) {
+        "0" -> 0
+        "1" -> 1
+        else -> null
+    }
+}
+
 internal data class PresenceController(val wake: Int = 8, val sleep: Int = 23) {
     fun state(hour: Int): String {
         val awake = (hour - wake + 24) % 24

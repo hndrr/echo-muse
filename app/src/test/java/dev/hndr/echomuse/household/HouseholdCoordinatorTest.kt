@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.household
 
+import dev.hndr.echomuse.service.RecordingDiscarded
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +18,7 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
     var opened = false
     var settled: Boolean? = null
     var gate: CompletableDeferred<Unit>? = null
+    var beforeUpload: (suspend (HouseholdNote) -> Unit)? = null
     var onCapture: (() -> Unit)? = null
     var responder: (suspend (Int, String, ByteArray?) -> String)? = null
 
@@ -24,10 +26,11 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
     override fun close() { opened = false }
     override fun render() {}
     override fun mic(on: Boolean) { mic = on }
-    override suspend fun generate(turn: Int, previous: String, transcript: String, note: ByteArray?): Packet {
+    override suspend fun generate(turn: Int, previous: String, transcript: String, note: HouseholdNote?): Packet {
+        if (note != null) beforeUpload?.invoke(note)
         turns.add(turn)
         if (note != null) notes.add(turn)
-        val text = responder?.invoke(turn, previous, note) ?: "turn-$turn"
+        val text = responder?.invoke(turn, previous, note?.bytes) ?: "turn-$turn"
         return Packet("ack").set("text", text).set("clips", 1)
     }
     override suspend fun play(index: Int, bytes: ByteArray?) {
@@ -107,6 +110,47 @@ class HouseholdCoordinatorTest {
         assertEquals(1, h.devices[0].listenCount)
         assertTrue(h.packets.isEmpty())
         assertEquals(true, h.devices[0].settled)
+    }
+
+    @Test fun leavingAndRejoiningBeforeUploadDiscardsLocalAndRelayedNotes() = runBlocking {
+        for (recorder in 0..1) {
+            val h = TestHome(this)
+            val first = h.devices[0]
+            val next = h.devices[1]
+            first.gate = CompletableDeferred()
+            val pending = CompletableDeferred<Unit>()
+            val proceed = CompletableDeferred<Unit>()
+            next.beforeUpload = { note ->
+                assertEquals(recorder == 1, note.local)
+                pending.complete(Unit)
+                proceed.await()
+                note.requireUpload { next.mic }
+            }
+            h.start(2)
+            h.waitUntil { first.playback.isNotEmpty() }
+            h.ends[recorder].control("join")
+            h.waitUntil { h.devices[recorder].mic }
+            h.ends[recorder].control("interrupt")
+            withTimeout(4000) { pending.await() }
+            h.ends[recorder].control("leave")
+            h.waitUntil { h.ends.all { it.joined == -1 } }
+            h.ends[recorder].control("join")
+            h.waitUntil { h.ends.all { it.joined == recorder } }
+            proceed.complete(Unit)
+            h.waitForEnd()
+            assertEquals(listOf(1), next.turns)
+            assertTrue(next.notes.isEmpty())
+            assertTrue(h.devices.all { it.failures.isEmpty() })
+            assertEquals(true, first.settled)
+        }
+    }
+
+    @Test fun localMuteOnlyBlocksAudioRecordedHere() {
+        val bytes = byteArrayOf(1)
+        assertThrows(RecordingDiscarded::class.java) {
+            HouseholdNote(bytes, true) { true }.requireUpload { false }
+        }
+        HouseholdNote(bytes, false) { true }.requireUpload { false }
     }
 
     @Test fun aPeerCannotArmTheLocalMicrophone() = runBlocking {

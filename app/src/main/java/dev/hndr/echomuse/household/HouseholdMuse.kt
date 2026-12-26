@@ -40,11 +40,15 @@ internal class HouseholdMuse(
         if (!allowed(spec)) return false
         link = runtime.householdLink(owner) ?: return false
         val resume = spec.optString("resume")
-        if (resume.isNotEmpty() && (prefs.getString("resume", null) != resume ||
-                prefs.getString("vm", null) != link?.vmId)) return false
+        thread = if (resume.isEmpty()) UUID.randomUUID().toString() else {
+            val saved = prefs.all
+            if (saved["resume"] != resume || saved["vm"] != link?.vmId) return false
+            val id = saved["thread"] as? String ?: return false
+            if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return false
+            id
+        }
         session = runtime.startHousehold(owner) ?: return false
         this.spec = spec
-        thread = if (resume.isEmpty()) UUID.randomUUID().toString() else checkNotNull(prefs.getString("thread", null))
         established = resume.isNotEmpty()
         checked = false
         return true
@@ -76,11 +80,11 @@ internal class HouseholdMuse(
     private fun current(chat: WebChatSession, own: LinkSession) =
         runtime.state.value.webChat === chat && runtime.householdLink(owner) === own
 
-    override suspend fun generate(turn: Int, previous: String, transcript: String, note: ByteArray?): Packet {
+    override suspend fun generate(turn: Int, previous: String, transcript: String, note: HouseholdNote?): Packet {
         val chat = checkNotNull(session)
         val own = checkNotNull(link)
         val names = spec.getJSONArray("names")
-        val voiceHere = note != null && chat.participating
+        val epoch = chat.recordingEpoch
         val text = buildString {
             append("ふたりトークです。あなたは${names.getString(side)}、相手は${names.getString(1-side)}です。")
             append("自分の台詞を短く一言か二言だけ。話者名は書かず、相手の言葉に自然に反応して。")
@@ -105,10 +109,11 @@ internal class HouseholdMuse(
         val resume = spec.optString("resume")
         val answer = withContext(Dispatchers.IO) {
             if (verify) check(own.openSideChat(localThread).exists)
-            DuoParticipant(own, owner).reply(side, localThread, existing, text, note,
+            DuoParticipant(own, owner).reply(side, localThread, existing, text, note?.bytes,
                 current = { current(chat, own) }, beforeSend = {
-                    if (voiceHere) check(canHear() && chat.participating)
-                    if (resume.isNotEmpty()) prefs.edit().remove("resume").commit()
+                    if (resume.isNotEmpty()) check(prefs.edit().remove("resume").commit())
+                    check(current(chat, own))
+                    note?.requireUpload { canHear() && chat.participating && epoch == chat.recordingEpoch }
                 })
         }
         check(current(chat, own))
