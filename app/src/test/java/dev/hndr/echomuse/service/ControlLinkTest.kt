@@ -1,6 +1,7 @@
 package dev.hndr.echomuse.service
 
-import android.content.SharedPreferences
+import dev.hndr.echomuse.household.HouseholdCheckpoint
+import dev.hndr.echomuse.household.householdPreferences
 import dev.hndr.echomuse.household.HouseholdMuse
 import dev.hndr.echomuse.household.HouseholdNote
 import dev.hndr.echomuse.household.PendingHouseholdTurn
@@ -458,37 +459,18 @@ class ControlLinkTest {
 
     private enum class Interruption { CLOSE, UNLINK, UNPAIR, NEWER }
 
-    private fun householdPreferences(
-        saved: java.util.concurrent.ConcurrentHashMap<String, Any>, onRemove: () -> Unit = {},
-    ): SharedPreferences {
-        val type = SharedPreferences::class.java
-        val changes = mutableMapOf<String, Any?>()
-        return java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
-            arrayOf(type, SharedPreferences.Editor::class.java)) { proxy, method, args ->
-            when (method.name) {
-                "getAll" -> saved.toMap()
-                "edit" -> proxy
-                "putString", "putBoolean" -> { changes[args[0] as String] = args[1]; proxy }
-                "remove" -> { changes[args[0] as String] = null; proxy }
-                "apply", "commit" -> {
-                    changes.forEach { (key, value) -> if (value == null) saved.remove(key) else saved[key] = value }
-                    val removing = "resume" in changes && changes["resume"] == null
-                    changes.clear()
-                    if (removing) onRemove()
-                    true
-                }
-                else -> error("Unexpected preference call: ${method.name}")
-            }
-        } as SharedPreferences
-    }
-
     @Test fun stoppedHouseholdGenerationCanResumeFromTheReceiptWithoutReposting() =
         recoverHouseholdTurn(speaker = 0, acknowledged = true)
 
     @Test fun householdRecoveryRequiresTheExactMarkerIfTheReceiptWasLost() =
         recoverHouseholdTurn(speaker = 1, acknowledged = false)
 
-    private fun recoverHouseholdTurn(speaker: Int, acknowledged: Boolean) = runBlocking {
+    @Test fun resolvingALostLineAckDoesNotRepostOrRepeatTheRecoveredReply() =
+        recoverHouseholdTurn(speaker = 0, acknowledged = true, loseLineAck = true)
+
+    private fun recoverHouseholdTurn(
+        speaker: Int, acknowledged: Boolean, loseLineAck: Boolean = false,
+    ) = runBlocking {
         val accounts = PairingAccounts(files.root)
         accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
         store = accounts.selected.store
@@ -555,7 +537,18 @@ class ControlLinkTest {
             assertEquals("確認できた返信", answer.json.getString("text"))
             assertEquals(1, answer.json.getInt("clips"))
             assertEquals(1, posts().size)
-            retry.checkpoint(spec, 1 - speaker, 1, false)
+            if (loseLineAck) {
+                val delivered = spec.getString("session") + "/1/1"
+                retry.checkpoint(spec, 1, 1, false, prepare = true)
+                retry.close()
+                val restart = householdPreferences(saved)
+                assertFalse(HouseholdCheckpoint.reconcile(restart, key, FakeMuse.VM))
+                assertEquals("u", PendingHouseholdTurn.load(saved, speaker)?.receipt?.messageId)
+                assertTrue(HouseholdCheckpoint.reconcile(restart, delivered, FakeMuse.VM))
+                assertFalse(HouseholdCheckpoint.reconcile(restart, delivered, FakeMuse.VM))
+                assertTrue(retry.open(options().put("resume", delivered).put("first", 1)))
+                assertEquals(1, posts().size)
+            } else retry.checkpoint(spec, 1 - speaker, 1, false)
             assertNull(saved[PendingHouseholdTurn.PREF])
             assertEquals(spec.getString("session") + "/1/" + (1 - speaker), saved["resume"])
         } finally {

@@ -75,14 +75,31 @@ internal class HouseholdMuse(
         spec = JSONObject()
     }
 
-    override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {
+    override suspend fun checkpoint(
+        spec: JSONObject, next: Int, count: Int, participated: Boolean, prepare: Boolean,
+    ) {
         if (!spec.optBoolean("manual") || (count < 2 && spec.optString("resume").isEmpty())) return
+        check(this.spec === spec && (!prepare || side == 0))
+        val chat = checkNotNull(session)
+        val own = checkNotNull(link)
+        val line = HouseholdCheckpoint(spec.getString("session") + "/" + count + "/" + next,
+            thread, own.vmId, participated)
+        withContext(Dispatchers.IO) {
+            synchronized(prefs) {
+                check(current(chat, own))
+                line.write(prefs, prepare)
+            }
+        }
+        if (!prepare) recovery = null
+    }
+
+    // A late join may only tighten privacy, never publish an unacknowledged line.
+    override fun markPrivate(spec: JSONObject) {
+        if (this.spec !== spec || !spec.optBoolean("manual")) return
         synchronized(prefs) {
-            if (this.spec !== spec || session == null) return
-            recovery = null
-            prefs.edit().remove(PendingHouseholdTurn.PREF)
-                .putString("resume", spec.getString("session") + "/" + count + "/" + next)
-                .putString("thread", thread).putString("vm", link?.vmId).putBoolean("participated", participated).apply()
+            val key = prefs.all["resume"] as? String ?: return
+            if (key.startsWith(spec.getString("session") + "/"))
+                prefs.edit().putBoolean("participated", true).apply()
         }
     }
 
@@ -113,7 +130,8 @@ internal class HouseholdMuse(
             check(checkpoint["thread"] == localThread && checkpoint["vm"] == vm)
             val staged = PendingHouseholdTurn(checkNotNull(saved), request, localThread, vm, voice).encode()
             try {
-                check(prefs.edit().remove("resume").putString(PendingHouseholdTurn.PREF, staged).commit())
+                check(prefs.edit().remove("resume").remove(HouseholdCheckpoint.OFFER)
+                    .putString(PendingHouseholdTurn.PREF, staged).commit())
                 validate() // The chat or recording may have ended during the disk write.
             } catch (e: Exception) {
                 // No POST yet. Do not restore an unlinked or superseded checkpoint.

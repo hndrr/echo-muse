@@ -8,6 +8,8 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.*
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal class TestDevice(val id: Int) : HouseholdDevice {
     val turns = mutableListOf<Int>()
@@ -17,8 +19,12 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
     var clips = 1
     var clipUnavailable = false
     val failures = mutableListOf<String>()
-    var resume: String? = null
-    var participated = false
+    val saved = ConcurrentHashMap<String, Any>(mapOf("alias" to "alias-$id", "pin" to "pin-$id"))
+    val thread = UUID.randomUUID().toString()
+    val vm = "vm-$id"
+    val resume get() = householdResumeKey(saved, id).ifEmpty { null }
+    val participated get() = saved["participated"] == true
+    var beforeSave: (suspend (Int, Boolean) -> Unit)? = null
     var mic = false
     var listenCount = 0
     var opened = false
@@ -56,10 +62,18 @@ internal class TestDevice(val id: Int) : HouseholdDevice {
         onCapture?.invoke()
         return byteArrayOf(7, 8, 9)
     }
-    override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {
+    fun stagePost() {
+        val key = saved.remove("resume") as String
+        check(resumeSpeaker(key) == id)
+        saved[PendingHouseholdTurn.PREF] = PendingHouseholdTurn(key, UUID.randomUUID().toString(),
+            thread, vm, false).encode()
+    }
+    override fun markPrivate(spec: JSONObject) { saved["participated"] = true }
+    override suspend fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean, prepare: Boolean) {
         if (spec.optBoolean("manual") && (count >= 2 || spec.optString("resume").isNotEmpty())) {
-            resume = spec.getString("session") + "/" + count + "/" + next
-            this.participated = participated
+            beforeSave?.invoke(count, prepare)
+            HouseholdCheckpoint(spec.getString("session") + "/" + count + "/" + next, thread, vm, participated)
+                .write(householdPreferences(saved), prepare)
         }
     }
     override fun finished(spec: JSONObject, record: ConversationRecord) { settled = record.privateSession }
@@ -71,6 +85,7 @@ internal class TestHome(scope: CoroutineScope) {
     val packets = mutableListOf<Pair<Int, String>>()
     val ends = mutableListOf<HouseholdCoordinator>()
     var beforeDelivery: ((Packet) -> Unit)? = null
+    var drop: (Packet) -> Boolean = { false }
     init {
         for (i in 0..1) ends += HouseholdCoordinator(i, scope, devices[i], { packet ->
             val out = ByteArrayOutputStream()
@@ -79,6 +94,7 @@ internal class TestHome(scope: CoroutineScope) {
             if (packet.bytes != null) packets.add(i to packet.type)
             scope.launch {
                 val receiver = ends[1-i]
+                if (drop(packet)) return@launch
                 beforeDelivery?.invoke(packet)
                 receiver.receive(Packet.read(DataInputStream(wire.inputStream())))
                 if (packet.type == "generate") receiver.receive(Packet.read(DataInputStream(wire.inputStream())))
@@ -86,9 +102,9 @@ internal class TestHome(scope: CoroutineScope) {
         }, gapMillis = 0)
     }
 
-    fun start(turns: Int, visitor: Int = -1, via: Int = 0, first: Int = 0) {
+    fun start(turns: Int, visitor: Int = -1, via: Int = 0, first: Int = 0, resume: String = "") {
         ends[via].start(JSONObject().put("turns", turns).put("first", first).put("visitor", visitor).put("manual", visitor < 0)
-            .put("names", JSONArray(listOf("A", "B"))))
+            .put("resume", resume).put("names", JSONArray(listOf("A", "B"))))
     }
 
     suspend fun waitUntil(done: () -> Boolean) = withTimeout(4000) { while (!done()) yield() }
@@ -96,6 +112,23 @@ internal class TestHome(scope: CoroutineScope) {
 }
 
 class HouseholdCoordinatorTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun guestPowerLossDuringHostGenerationDoesNotAdvanceTheHost() = runTest {
+        val home = TestHome(backgroundScope)
+        val reply = CompletableDeferred<String>()
+        home.devices[0].responder = { n, _, _ -> if (n == 2) reply.await() else "turn-$n" }
+        home.start(0)
+        runCurrent()
+        val key = home.ends[0].spec.getString("session") + "/2/0"
+        assertEquals(listOf(key, key), home.devices.map { it.resume })
+        home.ends[1].stop(notify = false, failed = true)
+        reply.complete("返信")
+        runCurrent() // The host has not noticed the missing peer yet.
+        home.ends[0].stop(notify = false, failed = true)
+        assertEquals(listOf(key, key), home.devices.map { it.resume })
+        assertEquals(listOf(0, 2), home.devices[0].turns)
+    }
+
     @Test fun endingOrDisconnectingDuringPlaybackPreservesBothCheckpoints() = runBlocking {
         for (first in 0..1) for (disconnect in listOf(false, true)) {
             val home = TestHome(this)
@@ -103,7 +136,7 @@ class HouseholdCoordinatorTest {
             speaker.responder = { turn, _, _ ->
                 if (turn == 2) {
                     check(speaker.resume != null)
-                    speaker.resume = null // The speaker invalidates the old checkpoint before POST.
+                    speaker.stagePost()
                     speaker.gate = CompletableDeferred()
                 }
                 "turn-$turn"

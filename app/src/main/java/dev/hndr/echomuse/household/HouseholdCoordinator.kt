@@ -24,7 +24,8 @@ internal interface HouseholdDevice {
     suspend fun play(index: Int, bytes: ByteArray?, captionMillis: Long)
     suspend fun clip(index: Int): ByteArray
     suspend fun capture(seconds: Int): ByteArray?
-    fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean)
+    suspend fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean, prepare: Boolean = false)
+    fun markPrivate(spec: JSONObject)
     fun finished(spec: JSONObject, record: ConversationRecord)
     fun error(text: String)
 }
@@ -207,7 +208,7 @@ internal class HouseholdCoordinator(
                 joined = by
                 record.privateSession = true
                 if (turn >= 0 && phase in listOf("再生中", "ひとやすみ", "話せます"))
-                    device.checkpoint(spec, 1 - speaker, turn + 1, true)
+                    device.markPrivate(spec)
                 if (me != by) armed = false
                 device.mic(by == me && armed)
             }
@@ -306,7 +307,13 @@ internal class HouseholdCoordinator(
             previous = answer.json.getString("text")
             transcript = answer.json.optString("transcript")
             hold.first { !it }
-            both(Packet("line").set("turn", n).set("text", previous).set("transcript", transcript))
+            // Keep the host on the previous shared line until the guest has
+            // durably accepted this one. A lost ACK is resolved via its profile.
+            device.checkpoint(spec, 1 - who, n + 1, record.privateSession, prepare = true)
+            hold.first { !it } // A pause can arrive during the host's disk write.
+            val line = Packet("line").set("turn", n).set("text", previous).set("transcript", transcript)
+            call(1, line)
+            call(0, line)
             val player = if (who == visitor) 1 - who else who
             val count = answer.json.optInt("clips").coerceIn(0, 8)
             for (i in 0 until count.coerceAtLeast(1)) {
@@ -397,16 +404,16 @@ internal class HouseholdCoordinator(
                 }
             }
             "line" -> {
-                check(j.getInt("turn") == turn)
+                check(j.getInt("turn") == turn && phase == "考えています")
+                val text = j.getString("text")
+                val privateAtWrite = record.privateSession
+                device.checkpoint(spec, 1 - speaker, turn + 1, privateAtWrite)
+                if (!privateAtWrite && record.privateSession) device.markPrivate(spec)
                 val transcript = j.optString("transcript")
                 if (transcript.isNotBlank()) lines.addLast(Caption(-1, transcript))
-                val text = j.getString("text")
                 lines.addLast(Caption(speaker, text))
                 while (lines.size > 12) lines.removeFirst()
                 record.add(speaker, spec.getJSONArray("names").getString(speaker), text)
-                // The receipt and reply are confirmed. Save on both devices before
-                // playback can be interrupted, including during remote clip transfer.
-                device.checkpoint(spec, 1 - speaker, turn + 1, record.privateSession)
                 phase = "再生中"
             }
             "clip" -> {

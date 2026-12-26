@@ -87,7 +87,9 @@ internal class HouseholdController(
     val otherName get() = peer.optString("name", if (linked) prefs.getString("name", "相手") ?: "相手" else "相手")
     val left get() = settings.optString("place", "左") == "左"
     val separate get() = settings.optString("place") == "別室"
-    private val resumeKey get() = householdResumeKey(prefs.all, me)
+    // SharedPreferences updates memory before commit() finishes. Never publish
+    // a key while the receiver is still writing it or rolling back a failed write.
+    private val resumeKey get() = synchronized(prefs) { householdResumeKey(prefs.all, me) }
     val canResume get() = online && resumeKey.let { it == peer.optString("resume") && resumeSpeaker(it) != null }
     val life get() = PresenceController(settings.optInt("wake", 8), settings.optInt("sleep", 23))
     val muted get() = settings.optLong("quiet") > System.currentTimeMillis()
@@ -267,6 +269,7 @@ internal class HouseholdController(
                     return
                 }
                 if (prefs.getString("name", null) != otherName) prefs.edit().putString("name", otherName).apply()
+                if (host && prefs.contains(HouseholdCheckpoint.OFFER)) refresh()
                 if (!host) {
                     val opposite = when (peer.optString("place")) { "左" -> "右"; "右" -> "左"; else -> "別室" }
                     if (settings.optString("place") != opposite) modify { put("place", opposite) }
@@ -317,6 +320,11 @@ internal class HouseholdController(
 
     private fun refresh() {
         if (connection == null) return
+        // A profile may arrive before the old talk has finished stopping, or
+        // before the local VM reconnects. The idle tick retries in either case.
+        if (host && !busy && prefs.contains(HouseholdCheckpoint.OFFER) &&
+            HouseholdCheckpoint.reconcile(prefs, peer.optString("resume"), EchoMuseRuntime.householdLink(owner)?.vmId))
+            changed()
         val info = JSONObject().put("name", myName).put("room", settings.optString("room", "お部屋"))
             .put("place", settings.optString("place", if (host) "左" else "右"))
             .put("ready", ready()).put("auto", ready() && quietAllowed()).put("vm", vmTag())
@@ -499,7 +507,8 @@ private class DemoHouseholdDevice(
     override suspend fun play(index: Int, bytes: ByteArray?, captionMillis: Long) { delay(captionMillis) }
     override suspend fun clip(index: Int) = ByteArray(0)
     override suspend fun capture(seconds: Int): ByteArray? { delay(seconds * 1000L); return null }
-    override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {}
+    override suspend fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean, prepare: Boolean) {}
+    override fun markPrivate(spec: JSONObject) {}
     override fun finished(spec: JSONObject, record: ConversationRecord) = completed(spec, record)
     override fun error(text: String) {}
 }
