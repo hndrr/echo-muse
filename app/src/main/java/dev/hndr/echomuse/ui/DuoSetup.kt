@@ -15,8 +15,15 @@ import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.PairingAccount
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+
+internal suspend fun loadDuoThreads(directory: File, owners: List<String>, closing: Job?): DuoThreads? {
+    closing?.join()
+    return withContext(Dispatchers.IO) { DuoThreads.previous(directory, owners) }
+}
 
 /** A one-shot choice. Does not modify the standby account or single-chat settings. */
 @android.annotation.SuppressLint("ViewConstructor")
@@ -30,6 +37,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     private var previous: DuoThreads? = null
     private val portraits = List(2) { AccountAvatar(context, 134) }
     private val labels = List(2) { context.label("", 23, true) }
+    private val startButton = button("対談を始める") { start() }
     private val fresh = button("新しく始める") { select(false) }
     private val resume = button("前回の続き") { select(true) }
     private val subject = button("") { topics() }
@@ -62,7 +70,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
             setTextColor(SettingsColors.muted)
         }, 434, 286, 496, 52)
         place(hint, 34, 365, 556, 86)
-        place(button("対談を始める") { start() }.apply {
+        place(startButton.apply {
             setTextColor(ink)
             background = roundedBg(mint, 34f)
         }, 626, 374, 292, 68)
@@ -98,16 +106,19 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         pair = listOf(a, b)
         ids = owners
         previous = null
+        startButton.isEnabled = false
+        startButton.alpha = .42f
         pair.forEachIndexed { i, account ->
             portraits[i].show(account, scope)
             labels[i].text = account.label().let { if (it == account.identity.bleName) "Muse" else it }
         }
         select(false)
         scope.launch {
-            EchoMuseRuntime.closingDuo?.join()
-            val saved = withContext(Dispatchers.IO) { DuoThreads.previous(context.filesDir, owners) }
+            val saved = loadDuoThreads(context.filesDir, owners, EchoMuseRuntime.closingDuo)
             if (ids === owners && pair.isNotEmpty()) {
                 previous = saved
+                startButton.isEnabled = true
+                startButton.alpha = 1f
                 select(continuing)
             }
         }
@@ -161,6 +172,16 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     private fun start() {
         if (!validFor(EchoMuseRuntime.state.value.pairedOwnerKey)) return close()
         val threads = if (continuing) previous ?: return else DuoThreads(ids)
+        val earlier = threads.earlier
+        if (earlier == null) return startWith(threads)
+        dialog = AlertDialog.Builder(context).setTitle("最新の対談の送信結果が未確認です")
+            .setItems(arrayOf("最新の対談の送信結果を確認する", "その前の対談を続ける")) { _, index ->
+                startWith(if (index == 0) threads else earlier)
+            }.show()
+    }
+
+    private fun startWith(threads: DuoThreads) {
+        if (!validFor(EchoMuseRuntime.state.value.pairedOwnerKey) || threads.owners != ids) return close()
         val duo = DuoChatSession(pair, threads, context.filesDir, topic.takeUnless { continuing })
         if (EchoMuseRuntime.startDuo(duo)) close()
         else hint.setText(R.string.duo_connection_error)

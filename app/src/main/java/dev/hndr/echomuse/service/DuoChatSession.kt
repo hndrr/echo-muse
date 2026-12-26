@@ -69,7 +69,8 @@ internal class DuoChatSession(
         }
         val last = threads.last
         if (last != null) {
-            val reply = DuoParticipant(link, threads.owners[author]).confirmed(author, last)
+            val reply = DuoParticipant(link, threads.owners[author])
+                .confirmed(author, last, textConfirmed = threads.textConfirmed)
                 ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
             previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
         } else if (started) {
@@ -113,7 +114,10 @@ internal class DuoChatSession(
             previous = null
             started = true
         }, acknowledged = { threads.accepted(directory, it) })
-            .also { previous = it }
+            .also {
+                if (it.files.isEmpty()) threads.confirmText(directory)
+                previous = it
+            }
     }
 }
 
@@ -132,18 +136,16 @@ internal class DuoParticipant(private val link: LinkSession, private val owner: 
         }
         link.webChat(input, side, current, onReply = { reply ->
             if (wav != null) reply.userTranscript?.let { raw ->
-                // Some Muse versions prepend the attachment caption to display_text.
-                transcript = visibleReply(raw.removePrefix(message).trim())
-                    .takeIf { hasSpeech(it) && !it.contains("ふたりトークです。") }
+                transcript = duoTranscript(raw, message)
             }
         })
         check(current())
         val ack = checkNotNull(receipt)
         val answer = withTimeoutOrNull(5_000) {
-            var found = confirmed(index, ack)
+            var found = confirmed(index, ack, input.completedText)
             while (found == null && current()) {
                 delay(500)
-                found = confirmed(index, ack)
+                found = confirmed(index, ack, input.completedText)
             }
             found
         } ?: throw DuoProblem("返信の本文を確認できませんでした。相手には転送していません。")
@@ -153,10 +155,16 @@ internal class DuoParticipant(private val link: LinkSession, private val owner: 
 
     // SDK history binds the device, thread, user receipt and execution. A live preview or a
     // parentless message from another client must never become a cross-account post.
-    suspend fun confirmed(index: Int, receipt: ChatReceipt): DuoReply? {
+    suspend fun confirmed(
+        index: Int, receipt: ChatReceipt, completedText: String? = null, textConfirmed: Boolean = false,
+    ): DuoReply? {
         val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets() ?: return null
         val text = visibleReply(body).takeIf { it.isNotBlank() } ?: return null
-        return DuoReply(index, text, irodoriFiles(body).take(8).toList())
+        val files = irodoriFiles(body).take(8).toList()
+        // The SDK's history finalText only certifies individual rows. Progress text
+        // needs a matching live completion or a previously confirmed receipt.
+        if (files.isEmpty() && !textConfirmed && text != completedText) return null
+        return DuoReply(index, text, files)
     }
 }
 

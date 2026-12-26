@@ -14,6 +14,21 @@ import java.util.UUID
 internal fun duoMarker(id: String) = "（読み上げ不要の送信識別子 $id）"
 internal data class DuoUserRow(val receipt: ChatReceipt, val transcript: String?)
 
+// Both the live event and history may include the attachment caption or only a
+// fragment of it. Never relay a prompt or correlation marker as participant speech.
+internal fun duoTranscript(display: String, prompt: String? = null): String? {
+    val raw = display.substringBefore("[file:").trim()
+    val text = when {
+        prompt != null && raw.startsWith(prompt) -> raw.removePrefix(prompt)
+        raw.startsWith("ふたりトークです。") ->
+            raw.substringAfter("（読み上げ不要の送信識別子 ", "").substringAfter("）", "")
+        else -> raw
+    }
+    return visibleReply(text).takeIf {
+        hasSpeech(it) && !it.contains("ふたりトークです。") && !it.contains("送信識別子")
+    }
+}
+
 internal fun findDuoUser(
     history: JSONObject, device: String, thread: String, pending: String?, receipt: ChatReceipt?,
 ): DuoUserRow? {
@@ -37,14 +52,7 @@ internal fun findDuoUser(
             if (!display.contains(marker) && !(row.opt("message") as? String).orEmpty().endsWith(marker)) continue
         } else if (id != receipt?.messageId && id != receipt?.replyToMessageId) continue
         if (found != null) return null
-        val raw = display.substringBefore("[file:").trim()
-        val text = if (raw.startsWith("ふたりトークです。")) {
-            raw.substringAfter("（読み上げ不要の送信識別子 ", "").substringAfter("）", "").trim()
-        } else raw
-        val transcript = visibleReply(text).takeIf {
-            row.opt("display_text_ready") != false && hasSpeech(it) &&
-                !it.contains("ふたりトークです。") && !it.contains("送信識別子")
-        }
+        val transcript = if (row.opt("display_text_ready") != false) duoTranscript(display) else null
         found = DuoUserRow(receipt ?: ChatReceipt(id, thread, isThread = true), transcript)
     }
     return found

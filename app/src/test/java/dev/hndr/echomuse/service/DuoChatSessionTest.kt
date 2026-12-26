@@ -1,12 +1,17 @@
 package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.household.TestHome
+import dev.hndr.echomuse.ui.loadDuoThreads
+import dev.hndr.echomuse.ui.nextDuoRecording
 import jp.nuits.muse.protocol.ChatReceipt
 import jp.nuits.muse.protocol.LinkSession
 import jp.nuits.muse.protocol.SavedPairing
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -169,7 +174,7 @@ class DuoChatSessionTest {
         coroutineScope {
             val turn = async { duo.turn(pair, null) { true } }
             withTimeout(5000) { while (server.finishChat == null) delay(10) }
-            delay(4_000)
+            delay(16_000) // Longer than the ordinary web-chat idle fallback.
             assertTrue(turn.isActive)
             done.set(true)
             checkNotNull(server.finishChat)(row("返信0-1 [voice](sandbox://irodori/a.wav)"))
@@ -178,6 +183,148 @@ class DuoChatSessionTest {
             assertEquals(listOf("a.wav"), reply.files)
             assertFalse(server.requests.any { it.startsWith("/fs/") })
         }
+    }
+
+    @Test fun aLostReceiptDoesNotMakeAnIntermediateHistoryRowTheAnswer() = links { pair ->
+        duo.turn(pair, null) { true }
+        val marker = java.util.UUID.randomUUID().toString()
+        duo.threads.sending(files.root, marker)
+        val resumed = restored()
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (status, response) = checkNotNull(original(body))
+            val rows = response.replace("\"display_text\":\"\"", "\"display_text\":\"${duoMarker(marker)}\"")
+            status to rows.replace("返信1-0", "調べるね。")
+                .replace(" [voice](sandbox://irodori/a.wav)", "")
+        }
+        assertTrue(runCatching { resumed.prepare(pair) }.exceptionOrNull() is DuoProblem)
+        assertNull(resumed.unpresented)
+        assertEquals("u-b-0", restored().threads.last?.messageId)
+        assertTrue(posts(1).isEmpty())
+        val retry = restored()
+        server.answer = { body ->
+            if (server.requests.last().startsWith("/chat/subscribe ")) 200 to "\n" else original(body)
+        }
+        retry.prepare(pair)
+        assertEquals("返信1-0", retry.unpresented?.text)
+        assertEquals(listOf("a.wav"), retry.unpresented?.files)
+        assertTrue(posts(1).isEmpty())
+    }
+
+    @Test fun strippedPromptNeverForwardsAnInternalMarkerAsSpeech() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to json.replace("私も行こう", duoMarker("internal"))
+        }
+        val reply = duo.turn(pair, byteArrayOf(1)) { true }
+        assertNull(reply.transcript)
+        duo.turn(pair, null) { true }
+        assertFalse(posts(1).single().getString("message").contains("internal"))
+    }
+
+    @Test fun revocationDuringCheckpointReplacementRestoresTheLastReceipt() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        duo.markPresented()
+        val last = restored().threads.last
+        val failure = runCatching {
+            duo.turn(pair, byteArrayOf(1), mayUpload = { restored().threads.pending == null }) { true }
+        }
+        assertTrue(failure.exceptionOrNull() is RecordingDiscarded)
+        assertEquals(1, posts(0).size)
+        for (session in listOf(duo, restored())) {
+            assertNull(session.threads.pending)
+            assertEquals(last, session.threads.last)
+            assertTrue(session.threads.presented)
+        }
+        duo.turn(pair, null) { true }
+        assertTrue(posts(0).last().getString("message").contains("返信1-1"))
+    }
+
+    @Test fun terminalCaptionCanBeRestoredWithoutStoringTextOrAuthorizingTheNextReceipt() = links { pair ->
+        duo.turn(pair, null) { true }
+        val server = servers[1]
+        val original = server.answer
+        val id = duo.threads.ids[1]
+        server.answer = { body ->
+            val (status, response) = checkNotNull(original(body))
+            val result = when {
+                response.contains("先行字幕") -> response.replace("先行字幕", "返信1-1") + "\n" +
+                    """{"type":"event","event":"task.status","payload":{"session_id":"$id","reply_to_message_id":"u-b-1","status":"completed"}}"""
+                else -> response.replace(" [voice](sandbox://irodori/a.wav)", "")
+            }
+            status to result
+        }
+        val reply = duo.turn(pair, null) { true }
+        assertEquals("返信1-1", reply.text)
+        assertTrue(reply.files.isEmpty())
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals(reply, retry.unpresented)
+        assertFalse(files.root.listFiles()!!.single { it.name.startsWith("duo-") }.readText().contains(reply.text))
+        retry.threads.sending(files.root)
+        retry.threads.accepted(files.root, ChatReceipt("u-a-1", retry.threads.ids[0], isThread = true))
+        assertFalse(restored().threads.textConfirmed)
+    }
+
+    @Test fun setupWaitsForTheClosingConversationToSaveItsLastReceipt() = runBlocking {
+        val closing = CompletableDeferred<Unit>()
+        val threads = duo.threads
+        threads.bind(listOf("vm-0", "vm-1"))
+        val opening = async(start = CoroutineStart.UNDISPATCHED) {
+            loadDuoThreads(files.root, threads.owners, closing)
+        }
+        assertFalse(opening.isCompleted)
+        threads.ids.forEach { threads.accepted(files.root, ChatReceipt("saved", it, isThread = true)) }
+        closing.complete(Unit)
+        assertEquals(threads.last, opening.await()?.last)
+    }
+
+    @Test fun uncertainSecondPostKeepsTheEarlierPairUntilAcceptance() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val first = duo.threads
+        val fresh = DuoThreads(first.owners)
+        fresh.bind(first.vms)
+        fresh.accepted(files.root, ChatReceipt("new-a", fresh.ids[0], isThread = true))
+        assertEquals(first.ids, restored().threads.ids)
+        fresh.sending(files.root)
+        val pending = restored().threads
+        assertEquals(fresh.pending, pending.pending)
+        val earlier = checkNotNull(pending.earlier)
+        assertEquals(first.ids, earlier.ids)
+        assertEquals(first.last, earlier.last)
+        val oldSession = DuoChatSession(duo.accounts, earlier, files.root, null)
+        oldSession.prepare(pair)
+        assertEquals("返信1-1", oldSession.unpresented?.text)
+        assertEquals(1, posts(1).size)
+        assertEquals(first.ids.reversed(), DuoThreads.previous(files.root, first.owners.reversed())?.earlier?.ids)
+        pending.accepted(files.root, ChatReceipt("new-b", fresh.ids[1], isThread = true))
+        assertEquals(fresh.ids, restored().threads.ids)
+        assertNull(restored().threads.earlier)
+        pending.sending(files.root)
+        assertNull(restored().threads.earlier) // Never fall back to an earlier turn on the same threads.
+    }
+
+    @Test fun anOptedInListenerGetsAFreshRecordingOnlyAfterResume() = runBlocking {
+        val session = WebChatSession(duo.threads.owners[0], duo = duo)
+        session.participate(true)
+        val paused = MutableStateFlow(true)
+        var listens = 0
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            session.nextDuoRecording(paused, { true }) { listens++; byteArrayOf(7) }
+        }
+        assertEquals(0, listens)
+        session.discardRecording()
+        paused.value = false
+        val note = checkNotNull(next.await())
+        assertEquals(session.recordingEpoch, note.epoch)
+        assertArrayEquals(byteArrayOf(7), note.wav)
+        assertNull(session.nextDuoRecording(paused, { false }) { listens++; byteArrayOf(8) })
+        session.participate(false)
+        assertNull(session.nextDuoRecording(paused, { true }) { listens++; byteArrayOf(9) })
+        assertEquals(1, listens)
     }
 
     @Test fun resumeFollowsThePairEvenWhenTheSelectedAccountChanges() = links { pair ->
