@@ -4,10 +4,8 @@ import dev.hndr.echomuse.audio.irodoriFiles
 import dev.hndr.echomuse.audio.visibleReply
 import jp.nuits.muse.protocol.ChatReceipt
 import jp.nuits.muse.protocol.LinkSession
-import jp.nuits.muse.protocol.MuseTurn
 import jp.nuits.muse.protocol.chatHistory
 import jp.nuits.muse.protocol.openSideChat
-import jp.nuits.muse.protocol.subscribeChat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,8 +13,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -154,11 +150,11 @@ internal class DuoParticipant(
         val side = WebChatSession(owner, sideSessionId = thread, existingSide = existing)
         var receipt: ChatReceipt? = null
         var transcript: String? = null
-        var completedHash: String? = null
-        val input = ChatInput.Relay(message, wav, beforeSend, completed = { ack, text ->
-            val hash = ack.captionHash(text)
-            completedHash = hash
-            rememberCompletion(ack, hash)
+        var completion: RelayCompletion? = null
+        val input = ChatInput.Relay(message, wav, beforeSend, completed = { ack, evidence ->
+            completion = evidence
+            // Preserve a live caption even if history is temporarily unavailable.
+            evidence.liveText?.let { rememberCompletion(ack, ack.captionHash(it)) }
         }) {
             receipt = it
             acknowledged(it)
@@ -170,7 +166,7 @@ internal class DuoParticipant(
         })
         check(current())
         val ack = checkNotNull(receipt)
-        val answer = confirmed(index, ack, completedHash, current = current)
+        val answer = confirmed(index, ack, completion = completion, current = current)
             ?: throw DuoProblem("返信の本文を確認できませんでした。相手には転送していません。")
         check(current())
         return answer.copy(transcript = transcript)
@@ -179,48 +175,43 @@ internal class DuoParticipant(
     // SDK history binds the device, thread, user receipt and execution. A live preview or a
     // parentless message from another client must never become a cross-account post.
     suspend fun confirmed(
-        index: Int, receipt: ChatReceipt, completedHash: String?, textConfirmed: Boolean = false,
-        current: () -> Boolean = { true },
+        index: Int, receipt: ChatReceipt, completedHash: String? = null, textConfirmed: Boolean = false,
+        completion: RelayCompletion? = null, current: () -> Boolean = { true },
     ): DuoReply? = withTimeoutOrNull(5_000) {
-        var proof = completedHash
+        var evidence = completion
         var replayed = false
+        var previous: String? = null
         while (current()) {
-            val history = link.chatHistory(receipt)
-            val body = history?.finalText?.withoutChatWidgets()
+            val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets()
             val text = body?.let(::visibleReply)?.takeIf { it.isNotBlank() }
             if (body != null && text != null) {
                 val files = irodoriFiles(body).take(8).toList()
-                if (files.isNotEmpty() || textConfirmed || proof == receipt.captionHash(text))
+                if (files.isNotEmpty() || textConfirmed || completion?.liveText == text ||
+                    completedHash != null && completedHash == receipt.captionHash(text))
                     return@withTimeoutOrNull DuoReply(index, text, files)
-                if (proof == null && !replayed) {
+                // With only a status, require two matching reads begun after completion.
+                // An opening snapshot or a pre-replay row never counts toward this pair.
+                if (evidence != null && (evidence.liveText ?: previous) == text) {
+                    rememberCompletion(receipt, receipt.captionHash(text))
+                    return@withTimeoutOrNull DuoReply(index, text, files)
+                }
+                // Older saves may contain a hash of a progress row. Only a matching
+                // replay can repair it. Keep the original proof while history catches up.
+                if (evidence == null && !replayed) {
                     replayed = true
-                    proof = replayCompletion(receipt, history)
-                    continue // Re-read the receipt-bound history after the subscription.
+                    evidence = try {
+                        link.replayCompletion(receipt)
+                    } catch (_: IOException) {
+                        throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
+                    }
+                    previous = null
+                    continue
                 }
             }
+            previous = text
             delay(500)
         }
         null
-    }
-
-    // A crash or a fast first turn can cost us the live task status. Listen once for
-    // this receipt only. Neither EOF nor silence confirms a row.
-    private suspend fun replayCompletion(receipt: ChatReceipt, history: MuseTurn): String? {
-        val replies = WebChatReplies(receipt)
-        replies.catchUp(receipt, history)
-        try {
-            withTimeoutOrNull(3_000) {
-                flow { link.subscribeChat(receipt.sessionId) { emit(it) } }
-                    .firstOrNull { event ->
-                        replies.feed(event)
-                        replies.complete
-                    }
-            }
-        } catch (_: IOException) {
-            throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
-        }
-        val text = replies.completedText ?: return null
-        return receipt.captionHash(text).also { rememberCompletion(receipt, it) }
     }
 }
 
