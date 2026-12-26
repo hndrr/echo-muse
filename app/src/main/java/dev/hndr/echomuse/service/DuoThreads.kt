@@ -7,7 +7,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-/** Only routing metadata leaves memory. Participant order is local to the current screen. */
+/** Only routing and confirmation metadata leave memory. Participant order is local to the screen. */
 internal class DuoThreads(
     val owners: List<String>,
     val ids: List<String> = List(2) { UUID.randomUUID().toString() },
@@ -21,6 +21,9 @@ internal class DuoThreads(
 ) {
     var earlier: DuoThreads? = null
         private set
+    var completedHash: String? = null
+        private set
+    // Older versions only recorded a flag after both sources matched.
     var textConfirmed = false
         private set
 
@@ -64,16 +67,17 @@ internal class DuoThreads(
         last = receipt
         pending = null
         earlier = null
+        completedHash = null
         textConfirmed = false
         presented = false
         speaker = 1 - speaker
         save(directory)
     }
 
-    // A history snapshot omits task.status. Remember a text-only completion for this receipt.
-    fun confirmText(directory: File) {
-        check(last != null)
-        textConfirmed = true
+    // Record the live evidence before waiting for history, without storing the caption.
+    fun confirmText(directory: File, receipt: ChatReceipt, hash: String) {
+        check(last == receipt)
+        completedHash = hash
         save(directory)
     }
 
@@ -97,15 +101,20 @@ internal class DuoThreads(
             .put("pending", pending).put("voice", voice).put("presented", presented)
             .put("message", last?.messageId).put("alias", last?.replyToMessageId)
             .put("textConfirmed", last != null && textConfirmed)
+            .put("completedHash", completedHash.takeIf { last != null })
         val target = file(directory, owners)
-        val old = if (validate != null && target.exists()) target.readText() else null
-        if (!established[speaker] && old != null) {
-            // The second POST of a new pair of threads may never reach Muse. Keep one
-            // independent, confirmed pair available without retrying an uncertain send.
-            val saved = runCatching { JSONObject(old) }.getOrNull()
-            json.put("earlier", saved?.optJSONObject("earlier") ?: saved?.takeIf { it.has("message") })
+        val old = if (target.exists()) target.readText() else null
+        val saved = old?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val prior = saved?.optJSONObject("earlier")
+        val contents = when {
+            // Keep the last established pair even if its latest receipt was lost.
+            !established[speaker] -> json.put("earlier", prior ?: saved)
+            // Replaying, reconciling or continuing that pair only updates its own slot.
+            prior != null && runCatching { decode(prior, owners).ids }.getOrNull() == ids ->
+                saved.put("earlier", json)
+            else -> json
         }
-        replace(target, json.toString())
+        replace(target, contents.toString())
         try {
             validate?.invoke() // Recheck after all disk I/O, immediately before handing off the note.
         } catch (e: Exception) {
@@ -137,7 +146,8 @@ internal class DuoThreads(
             if (current.pending != null && !current.established[current.speaker]) {
                 current.earlier = json.optJSONObject("earlier")?.let { saved ->
                     runCatching { decode(saved, owners) }.getOrNull()?.takeIf { prior ->
-                        prior.last != null && prior.ids.none { it in current.ids }
+                        prior.established.all { it } && (prior.last != null || prior.pending != null) &&
+                            prior.ids.none { it in current.ids }
                     }
                 }
             }
@@ -160,7 +170,8 @@ internal class DuoThreads(
             require(established[1 - next] && (established[next] || pending != null))
             return DuoThreads(owners, ids, vms.toMutableList(), established.toMutableList(), next, receipt,
                 pending, json.optBoolean("voice"), json.optBoolean("presented")).also {
-                it.textConfirmed = receipt != null && json.optBoolean("textConfirmed")
+                it.completedHash = (json.opt("completedHash") as? String)?.takeIf { receipt != null }
+                it.textConfirmed = receipt != null && it.completedHash == null && json.optBoolean("textConfirmed")
             }
         }
     }

@@ -4,8 +4,10 @@ import dev.hndr.echomuse.audio.irodoriFiles
 import dev.hndr.echomuse.audio.visibleReply
 import jp.nuits.muse.protocol.ChatReceipt
 import jp.nuits.muse.protocol.LinkSession
+import jp.nuits.muse.protocol.MuseTurn
 import jp.nuits.muse.protocol.chatHistory
 import jp.nuits.muse.protocol.openSideChat
+import jp.nuits.muse.protocol.subscribeChat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,10 +15,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 
 internal class DuoProblem(val explanation: String) : IOException(explanation)
@@ -48,18 +54,27 @@ internal class DuoChatSession(
 
     fun markPresented() = threads.markPresented(directory)
 
+    private fun participant(link: LinkSession, index: Int) = DuoParticipant(link, threads.owners[index]) { ack, hash ->
+        threads.confirmText(directory, ack, hash)
+    }
+
     fun paired() = accounts.indices.all { accounts[it].store.pairingMatchesOwner(threads.owners[it]) }
 
     // Called once per connection, including manual recovery. Never recreate a missing saved chat.
     suspend fun prepare(links: List<LinkSession>) {
         threads.bind(links.map { it.vmId })
-        for (i in links.indices) {
+        suspend fun requireThread(i: Int) {
             if (threads.established[i] && !links[i].openSideChat(threads.ids[i]).exists)
                 throw DuoProblem("前回のチャットが見つかりません。新しく始めてください。")
         }
-        if (previous != null) return
+        if (previous != null) {
+            for (i in links.indices) requireThread(i)
+            return
+        }
         val pending = threads.pending
         val author = if (pending != null) next else 1 - next
+        val wasEstablished = threads.established[author]
+        requireThread(1 - author)
         val link = links[author]
         val row = if (pending != null || threads.voice)
             link.duoUser(threads.ids[author], pending, threads.last) else null
@@ -69,9 +84,12 @@ internal class DuoChatSession(
         }
         val last = threads.last
         if (last != null) {
-            val reply = DuoParticipant(link, threads.owners[author])
-                .confirmed(author, last, textConfirmed = threads.textConfirmed)
+            // openSideChat opens and discards a subscription. Let recovery consume any
+            // replayed completion first, then check existence before relaying anything.
+            val reply = participant(link, author)
+                .confirmed(author, last, threads.completedHash, threads.textConfirmed)
                 ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
+            if (wasEstablished) requireThread(author)
             previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
         } else if (started) {
             throw DuoProblem("前回の送信結果を確認できません。新しく始めてください。")
@@ -105,7 +123,7 @@ internal class DuoChatSession(
         val index = next
         val requestId = UUID.randomUUID().toString()
         val message = prompt(wav != null) + "\n" + duoMarker(requestId)
-        val participant = DuoParticipant(links[index], threads.owners[index])
+        val participant = participant(links[index], index)
         return participant.reply(index, threads.ids[index], threads.established[index], message, wav, current, beforeSend = {
             threads.sending(directory, requestId, wav != null) {
                 check(current())
@@ -114,15 +132,21 @@ internal class DuoChatSession(
             previous = null
             started = true
         }, acknowledged = { threads.accepted(directory, it) })
-            .also {
-                if (it.files.isEmpty()) threads.confirmText(directory)
-                previous = it
-            }
+            .also { previous = it }
     }
 }
 
 /** Only this endpoint knows the owning VM, receipt and audio filenames. */
-internal class DuoParticipant(private val link: LinkSession, private val owner: String) {
+internal class DuoParticipant(
+    private val link: LinkSession,
+    private val owner: String,
+    private val rememberCompletion: (ChatReceipt, String) -> Unit = { _, _ -> },
+) {
+    private fun ChatReceipt.captionHash(text: String): String {
+        val bytes = "$sessionId\u0000$messageId\u0000$text".toByteArray()
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+    }
+
     suspend fun reply(
         index: Int, thread: String, existing: Boolean, message: String, wav: ByteArray?,
         current: () -> Boolean, beforeSend: () -> Unit = {}, acknowledged: (ChatReceipt) -> Unit = {},
@@ -130,7 +154,12 @@ internal class DuoParticipant(private val link: LinkSession, private val owner: 
         val side = WebChatSession(owner, sideSessionId = thread, existingSide = existing)
         var receipt: ChatReceipt? = null
         var transcript: String? = null
-        val input = ChatInput.Relay(message, wav, beforeSend) {
+        var completedHash: String? = null
+        val input = ChatInput.Relay(message, wav, beforeSend, completed = { ack, text ->
+            val hash = ack.captionHash(text)
+            completedHash = hash
+            rememberCompletion(ack, hash)
+        }) {
             receipt = it
             acknowledged(it)
         }
@@ -141,14 +170,8 @@ internal class DuoParticipant(private val link: LinkSession, private val owner: 
         })
         check(current())
         val ack = checkNotNull(receipt)
-        val answer = withTimeoutOrNull(5_000) {
-            var found = confirmed(index, ack, input.completedText)
-            while (found == null && current()) {
-                delay(500)
-                found = confirmed(index, ack, input.completedText)
-            }
-            found
-        } ?: throw DuoProblem("返信の本文を確認できませんでした。相手には転送していません。")
+        val answer = confirmed(index, ack, completedHash, current = current)
+            ?: throw DuoProblem("返信の本文を確認できませんでした。相手には転送していません。")
         check(current())
         return answer.copy(transcript = transcript)
     }
@@ -156,15 +179,48 @@ internal class DuoParticipant(private val link: LinkSession, private val owner: 
     // SDK history binds the device, thread, user receipt and execution. A live preview or a
     // parentless message from another client must never become a cross-account post.
     suspend fun confirmed(
-        index: Int, receipt: ChatReceipt, completedText: String? = null, textConfirmed: Boolean = false,
-    ): DuoReply? {
-        val body = link.chatHistory(receipt)?.finalText?.withoutChatWidgets() ?: return null
-        val text = visibleReply(body).takeIf { it.isNotBlank() } ?: return null
-        val files = irodoriFiles(body).take(8).toList()
-        // The SDK's history finalText only certifies individual rows. Progress text
-        // needs a matching live completion or a previously confirmed receipt.
-        if (files.isEmpty() && !textConfirmed && text != completedText) return null
-        return DuoReply(index, text, files)
+        index: Int, receipt: ChatReceipt, completedHash: String?, textConfirmed: Boolean = false,
+        current: () -> Boolean = { true },
+    ): DuoReply? = withTimeoutOrNull(5_000) {
+        var proof = completedHash
+        var replayed = false
+        while (current()) {
+            val history = link.chatHistory(receipt)
+            val body = history?.finalText?.withoutChatWidgets()
+            val text = body?.let(::visibleReply)?.takeIf { it.isNotBlank() }
+            if (body != null && text != null) {
+                val files = irodoriFiles(body).take(8).toList()
+                if (files.isNotEmpty() || textConfirmed || proof == receipt.captionHash(text))
+                    return@withTimeoutOrNull DuoReply(index, text, files)
+                if (proof == null && !replayed) {
+                    replayed = true
+                    proof = replayCompletion(receipt, history)
+                    continue // Re-read the receipt-bound history after the subscription.
+                }
+            }
+            delay(500)
+        }
+        null
+    }
+
+    // A crash or a fast first turn can cost us the live task status. Listen once for
+    // this receipt only. Neither EOF nor silence confirms a row.
+    private suspend fun replayCompletion(receipt: ChatReceipt, history: MuseTurn): String? {
+        val replies = WebChatReplies(receipt)
+        replies.catchUp(receipt, history)
+        try {
+            withTimeoutOrNull(3_000) {
+                flow { link.subscribeChat(receipt.sessionId) { emit(it) } }
+                    .firstOrNull { event ->
+                        replies.feed(event)
+                        replies.complete
+                    }
+            }
+        } catch (_: IOException) {
+            throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
+        }
+        val text = replies.completedText ?: return null
+        return receipt.captionHash(text).also { rememberCompletion(receipt, it) }
     }
 }
 

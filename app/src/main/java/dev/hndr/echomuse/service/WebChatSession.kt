@@ -32,10 +32,9 @@ internal sealed interface ChatInput {
         val prompt: String,
         val wav: ByteArray?,
         val beforeSend: () -> Unit,
+        val completed: (ChatReceipt, String) -> Unit,
         val acknowledged: (ChatReceipt) -> Unit,
-    ) : ChatInput {
-        var completedText: String? = null
-    }
+    ) : ChatInput
     enum class Invitation(val message: String) : ChatInput {
         START("会話の始まりに、そっちから一言話しかけて。"),
         IDLE("少し間が空いたので、何か話題を振って。"),
