@@ -298,6 +298,7 @@ internal class WebChatPanel(
         pauseInput()
         error = ""
         val user = when (input) {
+            is ChatInput.Relay -> error("Duo chat has its own panel")
             is ChatInput.Voice -> append("user", "音声メモ")
             is ChatInput.Invitation -> null
         }

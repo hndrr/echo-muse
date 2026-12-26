@@ -311,4 +311,40 @@ class AccountSwitchTest {
         assertTrue(runtime.otherAccounts().isEmpty())
         assertSame(a, accounts.selected)
     }
+
+    @Test fun guestConversationKeepsTheStandbyAccountAndStopsOnExit() = runBlocking {
+        val chosen = accounts.selected
+        val target = accounts.others().single()
+        val saved = listOf(chosen, target).map { it.store.loadPairing()!!.pairingId }
+        val duo = DuoChatSession(listOf(chosen, target), DuoThreads(saved), files.root, null)
+        answer.countDown()
+        val control = muse.session("primary") { true }
+        try {
+            withDuoGuest(control) {
+                runtime.handleControlRegistered(saved[0], "primary", "token", "127.0.0.1", "", control, "A")
+                assertFalse(state.hasMicPermission)
+                assertTrue(runtime.startDuo(duo))
+                val chat = state.webChat!!
+                assertSame(duo, chat.duo)
+                assertNull(chat.listen())
+                assertFalse(runtime.switchAccount(target))
+                assertFalse(runtime.startWebChat())
+                assertFalse(runtime.startDuo(duo))
+                runtime.runDuo(chat) { links, current ->
+                    assertTrue(current())
+                    assertSame(control, links.first())
+                    assertFalse(links.last().isRegistered)
+                    assertEquals(FakeMuse.VM, links.last().vmId)
+                    assertSame(chosen, accounts.selected)
+                }
+                runtime.leaveWebChatScreen()
+                assertTrue(duo.lifetime.isCancelled)
+                assertNull(state.webChat)
+                assertSame(chosen, accounts.selected)
+                assertTrue(muse.requests.isEmpty())
+            }
+        } finally {
+            runtime.leaveWebChatScreen()
+        }
+    }
 }

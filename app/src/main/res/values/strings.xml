@@ -8,4 +8,6 @@
     <string name="note_test_result">発話を検出しました（%1$d ms）。録音は送信せず破棄しました。</string>
     <string name="settings_back_to">%1$sに戻る</string>
     <string name="opening_topic_button">話題を選ぶ、現在は%1$s</string>
+    <string name="duo_topic">%1$s　▾</string>
+    <string name="duo_connection_error">Muse に接続できません。接続を確認してください。</string>
 </resources>

@@ -1,0 +1,292 @@
+package dev.hndr.echomuse.ui
+
+import android.content.Context
+import android.graphics.Color
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.FrameLayout
+import dev.hndr.echomuse.audio.MicResampler
+import dev.hndr.echomuse.audio.MuseVoiceNote
+import dev.hndr.echomuse.audio.SpeechDetector
+import dev.hndr.echomuse.audio.playVmVoice
+import dev.hndr.echomuse.audio.vmVoiceChunks
+import dev.hndr.echomuse.service.DuoProblem
+import dev.hndr.echomuse.service.DuoReply
+import dev.hndr.echomuse.service.RecordingDiscarded
+import dev.hndr.echomuse.service.EchoMuseRuntime
+import dev.hndr.echomuse.service.EchoMuseUiState
+import dev.hndr.echomuse.service.WebChatSession
+import jp.nuits.muse.protocol.LinkSession
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class DuoRecording(val wav: ByteArray, val epoch: Long)
+
+// A discarded upload and a played reply both lead to the same opt-in listening window.
+internal suspend fun WebChatSession.nextDuoRecording(
+    paused: StateFlow<Boolean>, canJoin: () -> Boolean, listen: suspend () -> ByteArray?,
+): DuoRecording? {
+    paused.first { !it }
+    if (!participating || !canJoin()) return null
+    val epoch = recordingEpoch
+    return listen()?.let { DuoRecording(it, epoch) }
+}
+
+/** All controls run on Main. Only playback and the optional microphone window are interruptible.
+ * Pausing an in-flight post waits for its receipt instead of creating a second send on resume. */
+@android.annotation.SuppressLint("ViewConstructor")
+internal class DuoChatPanel(context: Context, val session: WebChatSession) : FrameLayout(context) {
+    private val duo = checkNotNull(session.duo)
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + duo.lifetime)
+    private val messages = JSONArray()
+    private val paused = MutableStateFlow(false)
+    private var browser: ChatBrowser? = null
+    private var ready = false
+    private var runner: Job? = null
+    private var sound: Job? = null
+    private var capture: Job? = null
+    private var phase = "thinking"
+    private var error = ""
+    private var speaker = duo.next
+    private val joined get() = session.participating
+    private var recording = false
+    private var canJoin = false
+    private var interrupted = false
+
+    fun start() {
+        setBackgroundColor(0xFF11172E.toInt())
+        val page = runCatching { ChatBrowser(context, ::control, ::failed) }.getOrNull() ?: return failed()
+        browser = page
+        addView(page.view, MATCH_PARENT, MATCH_PARENT)
+        duo.accounts.forEachIndexed { i, account ->
+            val avatar = AccountAvatar(context, 124)
+            avatar.makeRound(Color.TRANSPARENT, 0)
+            avatar.show(account, scope)
+            place(avatar, 222 + 392 * i, 38, 124, 124)
+        }
+        scope.launch {
+            delay(15_000)
+            if (!ready) failed()
+        }
+    }
+
+    private fun failed() {
+        if (EchoMuseRuntime.state.value.webChat !== session) return
+        EchoMuseRuntime.endWebChat(session)
+        android.widget.Toast.makeText(context, "対談画面を開けませんでした。", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun destroy() {
+        session.stop()
+        browser?.let { removeView(it.view); it.destroy() }
+        browser = null
+    }
+
+    fun update(st: EchoMuseUiState) {
+        val allowed = st.hasMicPermission && !st.hardwareMicMuted
+        if (allowed != canJoin) {
+            canJoin = allowed
+            if (!allowed) leave()
+            render()
+        }
+        if (!session.preview && (!st.linkConnected || st.suspendedVmId != null) && runner?.isActive == true) {
+            runner?.cancel()
+            problem("Muse の接続が切れました。復帰後に再開してください。")
+        }
+    }
+
+    private fun leave() {
+        session.participate(false)
+        recording = false
+        capture?.cancel()
+        if (session.preview && phase == "listening") phase = "speaking"
+    }
+
+    private fun problem(message: String) {
+        leave()
+        error = message
+        phase = "error"
+        paused.value = true
+        render()
+    }
+
+    private fun control(event: JSONObject) {
+        if (!scope.isActive || EchoMuseRuntime.state.value.webChat !== session) return
+        when (event.optString("type")) {
+            "uiReady" -> if (!ready) {
+                ready = true
+                if (session.preview) {
+                    append(1, "週末、ちょっと遠くへ行くならどこがいい？")
+                    append(0, "海が見える温泉かな。波の音を聞きながら、のんびりしたいな。")
+                    phase = "speaking"
+                } else startConversation()
+            }
+            "exit" -> return EchoMuseRuntime.endWebChat(session)
+            "join" -> if (canJoin && phase != "error") session.participate(true)
+            "leave" -> leave()
+            "interrupt" -> if (phase == "speaking" && !paused.value && joined) {
+                interrupted = true
+                sound?.cancel()
+                if (session.preview) phase = "listening"
+            }
+            "pause" -> {
+                paused.value = true
+                sound?.cancel()
+                capture?.cancel()
+                session.discardRecording()
+            }
+            "resume" -> if (phase == "error") startConversation() else paused.value = false
+        }
+        render()
+    }
+
+    private fun render() {
+        if (!ready || !scope.isActive) return
+        browser?.state(JSONObject().put("type", "state").put("phase", phase).put("error", error)
+            .put("messages", messages).put("recording", recording)
+            .put("duo", JSONObject().put("names", JSONArray(duo.names)).put("speaker", speaker)
+                .put("joined", joined).put("canJoin", canJoin).put("paused", paused.value)))
+    }
+
+    private fun append(who: Int, text: String): JSONObject {
+        val row = JSONObject().put("speaker", who).put("text", text)
+        messages.put(row)
+        while (messages.length() > 12) messages.remove(0)
+        return row
+    }
+
+    private fun startConversation() {
+        val previous = runner
+        if (previous?.isActive == true) return
+        error = ""
+        paused.value = false
+        phase = "thinking"
+        speaker = duo.next
+        runner = scope.launch {
+            previous?.join()
+            try {
+                EchoMuseRuntime.runDuo(session) { links, current ->
+                    var pendingNote: DuoRecording? = null
+                    if (duo.missingTranscript) {
+                        android.widget.Toast.makeText(context, "前回の文字起こしを復元できず、相手には返信だけを渡します。", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    while (isActive) {
+                        paused.first { !it }
+                        val recovered = duo.unpresented
+                        speaker = recovered?.speaker ?: duo.next
+                        val note = pendingNote
+                        phase = "thinking"
+                        render()
+                        val reply = recovered ?: try {
+                            withContext(Dispatchers.IO) {
+                                duo.turn(links, note?.wav, mayUpload = {
+                                    note?.epoch == session.recordingEpoch && joined && !paused.value &&
+                                        EchoMuseRuntime.state.value.let { it.hasMicPermission && !it.hardwareMicMuted }
+                                }, current = current)
+                            }
+                        } catch (_: RecordingDiscarded) {
+                            null // No POST, so leave the same speaker selected.
+                        }
+                        check(current())
+                        if (reply != null) {
+                            paused.first { !it }
+                            if (duo.threads.voice) append(-1, reply.transcript ?: "音声メモ")
+                            present(reply, links[speaker], current)
+                        }
+                        pendingNote = session.nextDuoRecording(paused, { canJoin }) {
+                            listen(if (interrupted) 7 else 3)
+                        }
+                    }
+                }
+            } catch (e: LinkageError) {
+                ensureActive()
+                problem("音声機能を利用できません。「聞くだけ」で再開できます。")
+            } catch (e: Exception) {
+                ensureActive()
+                if (!duo.paired()) EchoMuseRuntime.endWebChat(session)
+                else problem(when (e) {
+                    is DuoProblem -> e.explanation
+                    is MuseVoiceNote.TooLong -> "録音が長すぎたため、送りませんでした。"
+                    else -> "接続または返信を確認できません。送信済みの可能性があります。"
+                })
+            }
+        }
+    }
+
+    private suspend fun present(reply: DuoReply, link: LinkSession, current: () -> Boolean) = coroutineScope {
+        append(reply.speaker, reply.text)
+        interrupted = false
+        val target = launch {
+            var spoken = false
+            if (reply.files.isNotEmpty()) {
+                phase = "speaking"
+                render()
+                try {
+                    for (file in reply.files) {
+                        ensureActive()
+                        check(current())
+                        playVmVoice(link.vmVoiceChunks(file))
+                    }
+                    spoken = true
+                } catch (e: Exception) {
+                    ensureActive()
+                    check(current())
+                }
+            }
+            if (!spoken) {
+                phase = "reading"
+                render()
+                delay((reply.text.length * 140L).coerceIn(2500, 12_000))
+            }
+        }
+        sound = target
+        withContext(Dispatchers.IO) { duo.markPresented() }
+        target.join()
+        sound = null
+        // Let buffered speaker output die away before creating a new capture.
+        delay(300)
+    }
+
+    private suspend fun listen(seconds: Int): ByteArray? = coroutineScope {
+        val source = session.listen() ?: return@coroutineScope null
+        phase = "listening"
+        render()
+        var wav: ByteArray? = null
+        try {
+            val job = launch(Dispatchers.Default) {
+                val note = MuseVoiceNote()
+                val resampler = MicResampler()
+                var frames = 0
+                SpeechDetector().use { detector ->
+                    for (raw in source) {
+                        ensureActive()
+                        val frame = resampler.convert(raw)
+                        val speech = detector.speech(frame)
+                        val wasRecording = note.recording
+                        val result = note.push(frame, speech)
+                        if (!wasRecording && note.recording) withContext(Dispatchers.Main.immediate) {
+                            recording = true
+                            render()
+                        }
+                        if (result != null) {
+                            wav = result
+                            return@launch
+                        }
+                        if (++frames >= seconds * 25 && !speech && !note.recording) return@launch
+                    }
+                    throw DuoProblem("マイクの聞き取りが停止しました。")
+                }
+            }
+            capture = job
+            if (withTimeoutOrNull((seconds + 20) * 1000L) { job.join() } == null) job.cancelAndJoin()
+            wav.takeIf { !job.isCancelled && joined && canJoin && !paused.value }
+        } finally {
+            recording = false
+            capture = null
+            session.pause()
+        }
+    }
+}

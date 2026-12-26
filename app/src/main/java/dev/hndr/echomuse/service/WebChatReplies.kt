@@ -18,16 +18,23 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
+
+private val widget = Regex("""\[\[hatch_widget:.*?(?:]]|$)""", RegexOption.DOT_MATCHES_ALL)
+internal fun String.withoutChatWidgets() = replace(widget, "")
 
 // Keep attachment paths and PCM out of WebView. Audio is consumed once, in reply order.
 internal data class WebChatReply(
@@ -122,12 +129,16 @@ internal class FirstVoice(
     }
 }
 
+// A matching terminal event may arrive without the assistant row. In that case
+// only new, receipt-bound history reads can supply the caption.
+internal data class RelayCompletion(val liveText: String?)
+
 // Only creation of a new thread can put our user row before the subscription.
 // On existing chats, wait for our user row before accepting unparented replies.
 internal class WebChatReplies(
     private val receipt: ChatReceipt,
     private val audio: FirstVoice? = null,
-    fresh: Boolean = false,
+    private val fresh: Boolean = false,
     private val voiceNote: Boolean = false,
 ) {
     private val ids = setOfNotNull(receipt.messageId, receipt.replyToMessageId)
@@ -198,8 +209,11 @@ internal class WebChatReplies(
 
     // The SDK binds history to our user receipt, device, session and execution ID.
     // Use the same deduplication sets for the snapshot, live events and VM notices.
-    fun catchUp(history: MuseTurn): WebChatReply? =
-        if (receipt.isThread && history.finalText != null) collectReplies(history) else null
+    fun catchUp(ack: ChatReceipt, history: MuseTurn): WebChatReply? {
+        if (!receipt.isThread || ack != receipt || history.sessionId != receipt.sessionId) return null
+        if (history.finalText == null) return null
+        return collectReplies(history)
+    }
 
     private fun collectReplies(source: MuseTurn): WebChatReply? {
         // A finalized caption may be followed by the WAV in a replacement row with the same ID.
@@ -209,16 +223,19 @@ internal class WebChatReplies(
             if (!row.bound) continue
             if (!row.done) {
                 if (audio != null && files.isEmpty() && row.text.contains("sandbox:")) {
-                    irodoriFiles(row.text.replace(widget, "")).firstOrNull()?.let(audio::prepare)
+                    irodoriFiles(row.text.withoutChatWidgets()).firstOrNull()?.let(audio::prepare)
                 }
                 continue
             }
-            val body = row.text.replace(widget, "")
+            val body = row.text.withoutChatWidgets()
             val caption = visibleReply(body)
             if (caption.isNotBlank() && seen.add(row.messageId.bare())) captions += caption
-            if (audio != null && files.size < MAX_CLIPS) {
+            if (files.size < MAX_CLIPS) {
                 for (file in irodoriFiles(body)) {
+                    // A relay can settle after a final link even though it defers all
+                    // file access until the owning VM confirms the reply in history.
                     linked = true
+                    if (audio == null) break
                     if (files.add(file)) voices.add(audio.confirm(file))
                     if (files.size >= MAX_CLIPS) break
                 }
@@ -228,30 +245,88 @@ internal class WebChatReplies(
         return WebChatReply(captions.joinToString("\n"), voices)
     }
 
-    val complete get() = (if (audio == null) seen.isNotEmpty() else linked) && turn.complete()
+    // A history snapshot can contain progress. Never attach its text to a later status.
+    val completion: RelayCompletion? get() {
+        if (audio != null || linked || turn.terminalStatus != "completed" || !turn.complete()) return null
+        if (turn.replies.isEmpty()) return RelayCompletion(null)
+        val text = turn.finalText?.let { visibleReply(it.withoutChatWidgets()) } ?: return null
+        return text.takeIf { it.isNotBlank() }?.let(::RelayCompletion)
+    }
+    // Unrelated traffic must not restart the grace period for an out-of-order row.
+    val complete get() = if (linked) turn.complete() else
+        completion?.let { it.liveText != null || turn.settled() } == true
+    val canRecheckFirstReply get() = fresh && audio == null && !linked &&
+        turn.replies.isEmpty() && !turn.busy && turn.terminalStatus == null
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
     // A notification is not a final link, and a progress message can precede
     // the real answer by many seconds. Never settle while MuseTurn is busy.
     val awaitingText get() = (!linked && turn.terminalStatus == null) ||
         turn.replies.any { it.bound && !it.done }
-    val canSettle get() = turn.complete()
+    // Give an out-of-order live row the ordinary quiet interval before checking history.
+    val canSettle get() = if (audio == null && !linked) completion != null else turn.complete()
     val hasFinalCaption get() = seen.isNotEmpty()
 
     private companion object {
         const val MAX_CLIPS = 8
         val messageTypes = setOf("message.assistant", "delta.message_start", "delta.text_append", "delta.message_done")
-        val widget = Regex("""\[\[hatch_widget:.*?(?:]]|$)""", RegexOption.DOT_MATCHES_ALL)
     }
 }
 
 private sealed interface Update {
     data class Open(val receipt: ChatReceipt, val fresh: Boolean) : Update
     data class Chat(val event: JSONObject) : Update
-    data class History(val turn: MuseTurn) : Update
+    data class History(val receipt: ChatReceipt, val turn: MuseTurn) : Update
+    data class Replay(val completion: RelayCompletion) : Update
     data class Notice(val file: String) : Update
     data class Caption(val file: String?, val text: String) : Update
     data class Readable(val file: String) : Update
+}
+
+// Use a separate event sequence and user window. An unavailable replay is not
+// evidence either way. A failed task in the stream still propagates from feed().
+internal suspend fun LinkSession.replayCompletion(receipt: ChatReceipt): RelayCompletion? {
+    val replies = WebChatReplies(receipt)
+    withTimeoutOrNull(3_000) {
+        flow { subscribeChat(receipt.sessionId) { emit(it) } }
+            .catch { if (it !is IOException) throw it }
+            .firstOrNull { event ->
+                replies.feed(event)
+                replies.complete
+            }
+    }
+    return replies.completion
+}
+
+private suspend fun LinkSession.historySnapshot(receipt: ChatReceipt) = try {
+    withTimeoutOrNull(2_000) { chatHistory(receipt) }
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null // Keep the live subscription if history is unavailable.
+}
+
+// A fresh thread may have finished before subscribe, or may still be working.
+// Probe once without giving up the original stream or its receive deadline.
+private suspend fun LinkSession.recheckFirstReply(
+    receipt: ChatReceipt, current: () -> Boolean, events: Channel<Update>,
+) {
+    delay(3_000)
+    if (!current()) return
+    val completion = replayCompletion(receipt)
+    if (completion != null) {
+        try {
+            events.send(Update.Replay(completion))
+        } catch (_: ClosedSendChannelException) {
+            // The live stream ended and the caller is already confirming history.
+        }
+        return
+    }
+    // A replacement audio link can also arrive only in history.
+    while (current()) {
+        historySnapshot(receipt)?.let { events.trySend(Update.History(receipt, it)) }
+        delay(10_000)
+    }
 }
 
 /** Start playback on the first completed reply while the subscription settles. */
@@ -272,6 +347,7 @@ internal suspend fun LinkSession.webChat(
         var receipt: ChatReceipt? = null
         var watcher: Job? = null
         var captionRead: Job? = null
+        var recheck: Job? = null
         val subscription = launch {
             val side = chat.sideSessionId
             // Only a 404 on the first check permits posting before subscribing.
@@ -280,9 +356,20 @@ internal suspend fun LinkSession.webChat(
             suspend fun post(): ChatReceipt {
                 check(current())
                 val ack = when (input) {
+                    is ChatInput.Relay -> {
+                        checkNotNull(side)
+                        input.beforeSend()
+                        if (input.wav == null) sendChat(input.prompt, side, voice = false)
+                        else sendVoice(input.wav, side, message = input.prompt, voice = false)
+                    }
                     is ChatInput.Voice -> sendVoice(input.wav, sessionId = side, voice = false)
                     ChatInput.Invitation.START -> sendChat(checkNotNull(chat.openingMessage), sessionId = side, voice = false)
                     ChatInput.Invitation.IDLE -> sendChat(ChatInput.Invitation.IDLE.message, sessionId = side, voice = false)
+                }
+                // A valid relay receipt belongs to this pair even if the screen closed during the POST.
+                if (input is ChatInput.Relay) {
+                    check(ack.isThread && ack.sessionId == side)
+                    input.acknowledged(ack)
                 }
                 check(current())
                 chat.acceptReceipt(ack, input)
@@ -293,14 +380,8 @@ internal suspend fun LinkSession.webChat(
             subscribeChat(sessionId = side, onOpen = {
                 if (created == null) post() else launch {
                     // A very fast first reply may have arrived while subscribing.
-                    val history = try {
-                        withTimeoutOrNull(2_000) { chatHistory(created) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null // Keep the live subscription if history is unavailable.
-                    }
-                    if (history != null && current()) events.send(Update.History(history))
+                    val history = historySnapshot(created)
+                    if (history != null && current()) events.send(Update.History(created, history))
                 }
             }) { events.send(Update.Chat(it)) }
         }
@@ -309,14 +390,28 @@ internal suspend fun LinkSession.webChat(
             val opened = events.receive() as Update.Open
             receipt = opened.receipt
             check(current())
-            val replies = WebChatReplies(receipt, audio, opened.fresh, voiceNote = input is ChatInput.Voice)
-            chat.awaitVoice(receipt) { file -> current() && events.trySend(Update.Notice(file)).isSuccess }
-            watcher = launch {
-                watchVmVoice(chat, receipt, current) { file, text ->
-                    events.trySend(Update.Caption(file, text)).isSuccess
+            // Relays play only the final files from the bound history, never a preview.
+            val relay = input is ChatInput.Relay
+            val replies = WebChatReplies(receipt, audio.takeUnless { relay }, opened.fresh,
+                voiceNote = input is ChatInput.Voice || (input as? ChatInput.Relay)?.wav != null)
+            if (!relay) {
+                chat.awaitVoice(receipt) { file -> current() && events.trySend(Update.Notice(file)).isSuccess }
+                watcher = launch {
+                    watchVmVoice(chat, receipt, current) { file, text ->
+                        events.trySend(Update.Caption(file, text)).isSuccess
+                    }
                 }
             }
+            var replayed: RelayCompletion? = null
             while (true) {
+                // Arm recovery before receive: a failed or empty onOpen snapshot may
+                // be followed by no events at all. Never probe an established chat.
+                if (!replies.canRecheckFirstReply) {
+                    recheck?.cancel()
+                    recheck = null
+                } else if (recheck == null) {
+                    recheck = launch { recheckFirstReply(receipt, current, events) }
+                }
                 val next = when {
                     !replies.awaitingText -> withTimeoutOrNull(3_000L) { events.receiveCatching() }
                     // Some servers never send a task status. Allow a longer idle
@@ -332,7 +427,12 @@ internal suspend fun LinkSession.webChat(
                 val result = when (val update = next.getOrNull() ?: break) {
                     is Update.Open -> error("Duplicate receipt")
                     is Update.Chat -> replies.feed(update.event)
-                    is Update.History -> replies.catchUp(update.turn)
+                    is Update.History -> replies.catchUp(update.receipt, update.turn)
+                    is Update.Replay -> {
+                        if (!replies.canRecheckFirstReply) continue
+                        replayed = update.completion
+                        break
+                    }
                     is Update.Notice -> {
                         watcher?.cancel()
                         if (!replies.hasAudio) {
@@ -363,14 +463,20 @@ internal suspend fun LinkSession.webChat(
                 }
                 if (replies.complete) break
             }
-            if (!replies.hasCaption && !replies.hasAudio) throw IOException("Empty chat reply")
+            val completion = replayed ?: replies.completion
+            if (input is ChatInput.Relay && completion != null) input.completed(receipt, completion)
+            // EOF can also race a failed opening read. A fresh relay still has a
+            // receipt to verify in confirmed(), and cannot forward an empty response.
+            if (!replies.hasCaption && !replies.hasAudio && completion == null && !(relay && opened.fresh))
+                throw IOException("Empty chat reply")
         } finally {
             receipt?.let(chat::clearVoice)
+            recheck?.cancel()
             captionRead?.cancel()
             watcher?.cancel()
             audio.discardUnused()
             subscription.cancel()
         }
     }
-    if (finished == null && !delivered) throw IOException("Chat reply timed out")
+    if (finished == null && (!delivered || input is ChatInput.Relay)) throw IOException("Chat reply timed out")
 }

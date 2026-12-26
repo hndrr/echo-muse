@@ -44,15 +44,15 @@ internal class FakeMuse : Closeable {
         server.start(InetAddress.getByName("127.0.0.1"), 0)
     }
 
-    fun session(isCurrentOwner: () -> Boolean) = LinkSession(
+    fun session(vm: String = VM, isCurrentOwner: () -> Boolean) = LinkSession(
         noiseHost = "127.0.0.1",
-        vmId = VM,
+        vmId = vm,
         vmAuthToken = "token",
         device = EchoMuseRuntime.buildDeviceDescription("gadget-112233"),
         registerDevice = false,
         ownerGuard = isCurrentOwner,
         httpClient = client,
-        noiseUrlOverride = "ws://127.0.0.1:${server.port}/v1/noise?vm_id=$VM",
+        noiseUrlOverride = "ws://127.0.0.1:${server.port}/v1/noise?vm_id=$vm",
     )
 
     override fun close() {

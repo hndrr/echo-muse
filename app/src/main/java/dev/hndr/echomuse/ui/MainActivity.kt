@@ -272,6 +272,9 @@ class MainActivity : Activity() {
     private lateinit var callContainer: FrameLayout
     private lateinit var webContainer: FrameLayout
     private var webPanel: WebChatPanel? = null
+    private var duoPanel: DuoChatPanel? = null
+    private lateinit var duoSetup: DuoSetup
+    private lateinit var duoButton: TextView
     private val chatSettings by lazy {
         WebChatSettings(this, ::showCommandResult) { renderSettings(EchoMuseRuntime.state.value) }
     }
@@ -433,7 +436,7 @@ class MainActivity : Activity() {
                 if (resumed && bluetoothAudio.isShown) bluetoothAudio.refresh()
                 if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
                 val standby = resumed && standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
-                    !accountOverlay.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
+                    !accountOverlay.isShown && !duoSetup.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
                 updates?.tick(standby)
                 walk.tick(standby, EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
@@ -557,6 +560,7 @@ class MainActivity : Activity() {
             return
         }
         if (weatherPanel.back(uiScope)) return
+        if (duoSetup.isShown) return duoSetup.close()
         if (accountOverlay.isShown) {
             closeAccounts()
             return
@@ -619,6 +623,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         updates?.interrupt()
+        duoSetup.close()
         closeWebPanel()
         releaseClip()
         EchoMuseRuntime.attachVideoSurface(null)
@@ -719,6 +724,8 @@ class MainActivity : Activity() {
         rootFrame.addView(calendarPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        duoSetup = DuoSetup(this, uiScope)
+        rootFrame.addView(duoSetup, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         alarmPanel = AlarmPanel(this)
@@ -884,8 +891,21 @@ class MainActivity : Activity() {
         talk = label("", 25, true).apply {
             setTextColor(ink)
         }
-        panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, standbyCircle, standbyAccounts, clock, talk, listOf(gear, standbyNightBtn, alarmButton, brand, chatLabel))
+        val actions = FrameLayout(context)
+        actions.place(talk, 0, 0, 438, 74)
+        duoButton = label("ふたりトーク", 21, true).apply {
+            background = roundedBg(0xDD27355C.toInt(), 37f, 0x88C7D5FF.toInt(), 2)
+            setOnClickListener {
+                if (otherAccounts.isEmpty()) return@setOnClickListener
+                standbyPrimaryCard.cancelSwipe()
+                EchoMuseRuntime.cancelSwitch()
+                walk.stop()
+                duoSetup.open(EchoMuseRuntime.selectedAccount(), otherAccounts)
+            }
+        }
+        actions.place(duoButton, 252, 0, 186, 74)
+        panel.place(actions, 40, 372, 438, 74)
+        walk = StandbyMotion(panel, lake, shade, portrait, standbyCircle, standbyAccounts, clock, actions, listOf(gear, standbyNightBtn, alarmButton, brand, chatLabel))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1534,8 +1554,10 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
-        if (webPanel != null && webPanel?.session !== st.webChat) closeWebPanel()
+        if ((webPanel?.session ?: duoPanel?.session)?.let { it !== st.webChat } == true) closeWebPanel()
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
+        if (duoSetup.isShown && (stage != ScreenStage.STANDBY || showSuspended ||
+                !duoSetup.validFor(st.pairedOwnerKey))) duoSetup.close()
         if (stage != ScreenStage.STANDBY || showSuspended) {
             if (weatherPanel.visibility == View.VISIBLE) weatherPanel.close()
             if (calendarPanel.visibility == View.VISIBLE) calendarPanel.close()
@@ -1649,9 +1671,15 @@ class MainActivity : Activity() {
             ErrorSeverity.NETWORK_WARNING -> if (st.wakePauseId != null) "通話終了を確認" else "再接続"
             else -> if (blocked) "本体上部のボタンでマイクをON" else "タップして話す"
         }
-        if (talk.text != action) {
-            talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 0 else 109
+        val split = chatSettings.available && otherAccounts.isNotEmpty() && st.errorSeverity == ErrorSeverity.NONE
+        val caption = if (blocked && split) "マイクOFF" else action
+        if (talk.text != caption || talk.tag != split) {
+            talk.tag = split
+            duoButton.visibility = if (split) View.VISIBLE else View.GONE
+            talk.layoutParams = talk.layoutParams.apply { width = if (split) 240 else 438 }
+            talk.requestLayout()
+            talk.text = caption
+            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 0 else if (split) 8 else 109
             talk.setPadding(inset, 0, inset, 0)
             talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
             talk.setTextColor(if (blocked) Color.WHITE else ink)
@@ -1717,6 +1745,8 @@ class MainActivity : Activity() {
     }
 
     private fun closeWebPanel() {
+        duoPanel?.let { it.destroy(); webContainer.removeView(it) }
+        duoPanel = null
         val panel = webPanel ?: return
         webPanel = null
         if (clipTarget === panel.video) releaseClip()
@@ -1726,6 +1756,20 @@ class MainActivity : Activity() {
 
     private fun renderWebChat(st: EchoMuseUiState) {
         val session = st.webChat ?: return
+        if (session.duo != null) {
+            releaseClip()
+            if (session.owner != st.pairedOwnerKey || !session.duo.paired()) {
+                EchoMuseRuntime.endWebChat(session)
+                return
+            }
+            val panel = duoPanel ?: DuoChatPanel(this, session).also {
+                duoPanel = it
+                webContainer.addView(it, MATCH_PARENT, MATCH_PARENT)
+                it.start()
+            }
+            panel.update(st)
+            return
+        }
         val lostInput = !st.hasMicPermission || st.hardwareMicMuted || st.suspendedVmId != null
         val lostMuse = session.owner != st.pairedOwnerKey || (!session.testOnly && !st.linkConnected)
         if (!session.preview && (lostInput || lostMuse)) {

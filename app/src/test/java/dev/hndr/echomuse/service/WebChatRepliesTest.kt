@@ -2,6 +2,7 @@ package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.audio.VmVoiceNotFound
 import jp.nuits.muse.protocol.ChatReceipt
+import jp.nuits.muse.protocol.MuseTurn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
@@ -128,6 +129,84 @@ class WebChatRepliesTest {
         val row = feed("delta.message_done", "a", link, "mine")!!
         assertArrayEquals(byteArrayOf(1), row.voices.single().single())
         assertEquals(2, reads)
+    }
+
+    @Test fun onlyAFreshIdleRelayMayProbeBeforeItsFirstCaption() = runBlocking {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        assertFalse(WebChatReplies(ack).canRecheckFirstReply)
+        val audio = FirstVoice(this) { flowOf(byteArrayOf(1)) }
+        assertFalse(WebChatReplies(ack, audio, fresh = true).canRecheckFirstReply)
+        replies = WebChatReplies(ack, fresh = true)
+        assertTrue(replies.canRecheckFirstReply)
+        replies.feed(JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"running"}}"""))
+        assertFalse(replies.canRecheckFirstReply)
+        replies = WebChatReplies(ack, fresh = true)
+        feed("message.assistant", "a", "調べるね。", "mine", "side")
+        assertFalse(replies.canRecheckFirstReply)
+    }
+
+    @Test fun historyCannotSupplyTheBodyOfAStatusOnlyCompletionInEitherOrder() {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        fun status(parent: String) = JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"$parent","status":"completed"}}""")
+        val snapshot = MuseTurn(ack).apply {
+            feed(JSONObject("""{"type":"event","event":"message.assistant",
+                "payload":{"session_id":"side","message_id":"a","reply_to_message_id":"mine","display_text":"答え"}}"""))
+        }
+        for (statusFirst in listOf(false, true)) {
+            replies = WebChatReplies(ack, fresh = true)
+            if (statusFirst) replies.feed(status("mine"))
+            assertNull(replies.catchUp(ack.copy(messageId = "different"), snapshot))
+            assertFalse(replies.complete)
+            assertNull(replies.completion?.liveText)
+            assertEquals("答え", replies.catchUp(ack, snapshot)?.text)
+            if (!statusFirst) {
+                replies.feed(status("different"))
+                assertFalse(replies.complete)
+                assertNull(replies.completion?.liveText)
+                assertFalse(replies.canSettle)
+                replies.feed(status("mine"))
+            }
+            assertFalse(replies.complete)
+            assertTrue(replies.canSettle)
+            assertEquals(RelayCompletion(null), replies.completion)
+        }
+    }
+
+    @Test fun liveReplacementSupersedesAnEarlierHistoryCaption() {
+        val ack = ChatReceipt("mine", "side", isThread = true)
+        val snapshot = MuseTurn(ack).apply {
+            feed(JSONObject("""{"type":"event","event":"message.assistant",
+                "payload":{"session_id":"side","message_id":"a","reply_to_message_id":"mine","display_text":"途中"}}"""))
+        }
+        val status = JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"completed"}}""")
+        for (statusFirst in listOf(false, true)) {
+            replies = WebChatReplies(ack, fresh = true)
+            replies.catchUp(ack, snapshot)
+            if (statusFirst) replies.feed(status)
+            assertFalse(replies.complete)
+            feed("message.assistant", "a", "答え", "mine", "side")
+            if (!statusFirst) {
+                assertNull(replies.completion)
+                replies.feed(status)
+            }
+            assertEquals("答え", replies.completion?.liveText)
+            assertTrue(replies.complete)
+        }
+    }
+
+    @Test fun relayDefersFileReadsWithoutSettlingOnProgressText() = runBlocking {
+        feed("message.assistant", "a", "確認するね。", "mine")
+        kotlinx.coroutines.delay(3200)
+        assertFalse(replies.canSettle)
+        assertTrue(replies.awaitingText)
+        assertFalse(replies.complete)
+        replies.feed(JSONObject("""{"type":"event","event":"task.status","payload":{"reply_to_message_id":"mine","status":"completed"}}"""))
+        assertTrue(replies.complete)
+        assertTrue(replies.canSettle)
+        assertFalse(replies.hasAudio)
     }
 
     @Test fun progressDoesNotShortenTheWaitForTheAnswer() = runBlocking {
