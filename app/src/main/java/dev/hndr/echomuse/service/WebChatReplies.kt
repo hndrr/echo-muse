@@ -130,7 +130,7 @@ internal class FirstVoice(
 }
 
 // A matching terminal event may arrive without the assistant row. In that case
-// only new, receipt-bound history reads can supply the caption.
+// a relay still needs a replayed body or a bound audio link to confirm the caption.
 internal data class RelayCompletion(val liveText: String?)
 
 // Only creation of a new thread can put our user row before the subscription.

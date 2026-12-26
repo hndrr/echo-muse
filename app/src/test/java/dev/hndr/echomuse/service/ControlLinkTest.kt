@@ -1,5 +1,11 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.household.HouseholdCheckpoint
+import dev.hndr.echomuse.household.householdPreferences
+import dev.hndr.echomuse.household.HouseholdMuse
+import dev.hndr.echomuse.household.HouseholdNote
+import dev.hndr.echomuse.household.PendingHouseholdTurn
+import dev.hndr.echomuse.household.householdResumeKey
 import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.protocol.LinkOutcome
@@ -16,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -426,6 +433,214 @@ class ControlLinkTest {
         assertArrayEquals(wav, java.util.Base64.getDecoder().decode(file.getString("data_base64")))
         runtime.endWebChat(chat)
         close(link)
+    }
+
+    @Test fun discardedHouseholdRecordingKeepsResumeUntilTheNextPost() = householdPost(resuming = true)
+
+    @Test fun thirdTurnFailureInvalidatesTheFreshHouseholdCheckpoint() = householdPost(resuming = false)
+
+    @Test fun aFreshHouseholdPostLeavesAnotherSessionsCheckpointAlone() =
+        householdPost(resuming = false, checkpoint = false)
+
+    @Test fun closedChatDuringResumeRemovalRestoresTheUnsentCheckpoint() =
+        householdPost(resuming = true, interruption = Interruption.CLOSE)
+
+    @Test fun closedChatDuringFreshCheckpointRemovalRestoresTheUnsentCheckpoint() =
+        householdPost(resuming = false, interruption = Interruption.CLOSE)
+
+    @Test fun householdUnlinkDuringRevocationCannotResurrectTheCheckpoint() =
+        householdPost(resuming = true, interruption = Interruption.UNLINK)
+
+    @Test fun lostPairingDuringResumeRemovalCannotResurrectTheCheckpoint() =
+        householdPost(resuming = false, interruption = Interruption.UNPAIR)
+
+    @Test fun newerHouseholdCheckpointSurvivesAnOlderRevokedUpload() =
+        householdPost(resuming = true, interruption = Interruption.NEWER)
+
+    private enum class Interruption { CLOSE, UNLINK, UNPAIR, NEWER }
+
+    @Test fun stoppedHouseholdGenerationCanResumeFromTheReceiptWithoutReposting() =
+        recoverHouseholdTurn(speaker = 0, acknowledged = true)
+
+    @Test fun householdRecoveryRequiresTheExactMarkerIfTheReceiptWasLost() =
+        recoverHouseholdTurn(speaker = 1, acknowledged = false)
+
+    @Test fun resolvingALostLineAckDoesNotRepostOrRepeatTheRecoveredReply() =
+        recoverHouseholdTurn(speaker = 0, acknowledged = true, loseLineAck = true)
+
+    private fun recoverHouseholdTurn(
+        speaker: Int, acknowledged: Boolean, loseLineAck: Boolean = false,
+    ) = runBlocking {
+        val accounts = PairingAccounts(files.root)
+        accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
+        store = accounts.selected.store
+        savePairing("A")
+        runtime.attachAccountsForTest(accounts)
+        val key = "${java.util.UUID.randomUUID()}/4/$speaker"
+        val saved = java.util.concurrent.ConcurrentHashMap<String, Any>(mapOf(
+            "resume" to key, "vm" to FakeMuse.VM, "thread" to side, "pin" to "pin-A", "alias" to "alias-A"))
+        val prefs = householdPreferences(saved)
+        val link = open()
+        register(link)
+        fun device() = HouseholdMuse(owner, prefs, speaker, {}, {}, { _, _ -> }, { true })
+        fun options() = JSONObject().put("resume", key).put("first", speaker).put("manual", true)
+            .put("session", java.util.UUID.randomUUID().toString()).put("names", JSONArray(listOf("A", "B")))
+        fun posts() = muse.requests.filter { it.startsWith("/chat/stream ") }
+        val original = device()
+        val retry = device()
+        try {
+            muse.holdChatOpen = true
+            muse.answer = {
+                when (muse.requests.last().substringBefore(' ')) {
+                    "/chat/subscribe" -> 200 to "\n"
+                    "/chat/stream" -> if (!acknowledged) null else
+                        200 to """{"session_id":"$side","message_id":"u","is_thread":true}"""
+                    else -> 404 to ""
+                }
+            }
+            assertTrue(original.open(options()))
+            val inflight = async { original.generate(0, "", "", null) }
+            waitUntil {
+                posts().isNotEmpty() && (!acknowledged ||
+                    PendingHouseholdTurn.load(saved, speaker)?.receipt?.messageId == "u")
+            }
+            inflight.cancelAndJoin()
+            original.close()
+            assertNull(saved["resume"])
+            assertEquals(key, householdResumeKey(saved, speaker))
+            assertEquals("", householdResumeKey(saved, 1 - speaker))
+            val marker = JSONObject(posts().single().substringAfter(' ')).getString("message").substringAfterLast('\n')
+            assertEquals(duoMarker(checkNotNull(PendingHouseholdTurn.load(saved, speaker)).request), marker)
+            assertFalse(saved.toString().contains("ふたりトークです。"))
+            muse.holdChatOpen = false
+            var displayed = "unrelated"
+            muse.answer = {
+                check(muse.requests.last().startsWith("/chat/history?"))
+                fun row(role: String, id: String, text: String) = """
+                    {"payload":{"role":"$role","session_id":"$side","is_thread":true,"message_id":"$id",
+                    "chat_context":{"device_id":"gadget-112233"},"metadata":{"root_message_execution_id":"root"},
+                    "display_text":"$text","display_text_ready":true,"status":"completed"}}
+                """.trimIndent()
+                200 to """{"chat_events":[${row("user", "u", displayed)},
+                    ${row("assistant", "a", "確認できた返信 [voice](sandbox://irodori/a.wav)")}]}"""
+            }
+            if (!acknowledged) {
+                assertTrue(retry.open(options()))
+                val failure = runCatching { retry.generate(0, "", "", null) }.exceptionOrNull() as DuoProblem
+                assertEquals("前回の送信を確認できません。時間をおいて再開するか、新しい対談を始めてください。", failure.explanation)
+                retry.close()
+                assertEquals(key, householdResumeKey(saved, speaker))
+                displayed = marker
+            }
+            val spec = options()
+            assertTrue(retry.open(spec))
+            val answer = retry.generate(0, "", "", null)
+            assertEquals("確認できた返信", answer.json.getString("text"))
+            assertEquals(1, answer.json.getInt("clips"))
+            assertEquals(1, posts().size)
+            if (loseLineAck) {
+                val delivered = spec.getString("session") + "/1/1"
+                retry.checkpoint(spec, 1, 1, false, prepare = true)
+                retry.close()
+                val restart = householdPreferences(saved)
+                assertFalse(HouseholdCheckpoint.reconcile(restart, key, FakeMuse.VM))
+                assertEquals("u", PendingHouseholdTurn.load(saved, speaker)?.receipt?.messageId)
+                assertTrue(HouseholdCheckpoint.reconcile(restart, delivered, FakeMuse.VM))
+                assertFalse(HouseholdCheckpoint.reconcile(restart, delivered, FakeMuse.VM))
+                assertTrue(retry.open(options().put("resume", delivered).put("first", 1)))
+                assertEquals(1, posts().size)
+            } else retry.checkpoint(spec, 1 - speaker, 1, false)
+            assertNull(saved[PendingHouseholdTurn.PREF])
+            assertEquals(spec.getString("session") + "/1/" + (1 - speaker), saved["resume"])
+        } finally {
+            original.close()
+            retry.close()
+            close(link)
+            runtime.attachAccountsForTest(null)
+        }
+    }
+
+    private fun householdPost(
+        resuming: Boolean, checkpoint: Boolean = true, interruption: Interruption? = null,
+    ) = runBlocking {
+        val accounts = PairingAccounts(files.root)
+        accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
+        store = accounts.selected.store
+        savePairing("A")
+        runtime.attachAccountsForTest(accounts)
+        val saved = java.util.concurrent.ConcurrentHashMap<String, Any>(
+            mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side,
+                "pin" to "pin-A", "alias" to "alias-A"))
+        var onRemove: (() -> Unit)? = null
+        val prefs = householdPreferences(saved) { onRemove?.invoke() }
+        val link = open()
+        register(link)
+        val device = HouseholdMuse(owner, prefs, 1, {}, {}, { _, _ -> }, { true })
+        try {
+            val spec = JSONObject().put("resume", if (resuming) "previous/2/1" else "")
+                .put("session", "current").put("manual", true).put("names", JSONArray(listOf("A", "B")))
+            assertTrue(device.open(spec))
+            if (!resuming && checkpoint) device.checkpoint(spec, next = 0, count = 2, participated = true)
+            val expected = if (!resuming && checkpoint) "current/2/0" else "previous/2/1"
+            assertEquals(expected, saved["resume"])
+            val clearedAtPost = CompletableDeferred<Boolean>()
+            muse.answer = {
+                when (muse.requests.last().substringBefore(' ')) {
+                    "/chat/subscribe" -> 200 to "\n"
+                    // Even a rejected POST must invalidate the old checkpoint.
+                    "/chat/stream" -> {
+                        clearedAtPost.complete(!saved.containsKey("resume"))
+                        400 to ""
+                    }
+                    else -> 404 to ""
+                }
+            }
+            if (interruption != null) {
+                var valid = true
+                onRemove = {
+                    when (interruption) {
+                        Interruption.CLOSE -> runtime.endWebChat(checkNotNull(device.session))
+                        Interruption.UNLINK -> { saved.clear(); valid = false }
+                        Interruption.UNPAIR -> store.unpair()
+                        Interruption.NEWER -> { saved["resume"] = "new/4/0"; valid = false }
+                    }
+                }
+                val note = HouseholdNote(byteArrayOf(1), false) { valid }
+                val failure = runCatching { device.generate(2, "hello", "", note) }.exceptionOrNull()
+                assertTrue(if (valid) failure is IllegalStateException else failure is RecordingDiscarded)
+                assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+                when (interruption) {
+                    Interruption.CLOSE -> assertEquals(expected, saved["resume"])
+                    Interruption.UNLINK -> assertTrue(saved.isEmpty())
+                    Interruption.UNPAIR -> assertNull(saved["resume"])
+                    Interruption.NEWER -> assertEquals("new/4/0", saved["resume"])
+                }
+                return@runBlocking
+            }
+            val revoked = HouseholdNote(byteArrayOf(1), false) { false }
+            val discarded = runCatching { device.generate(2, "hello", "", revoked) }
+            assertTrue(discarded.exceptionOrNull() is RecordingDiscarded)
+            assertEquals(expected, saved["resume"])
+            assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+
+            if (checkpoint) {
+                // Simulate revocation during the synchronous preference write.
+                val duringWrite = HouseholdNote(byteArrayOf(2), false) { saved.containsKey("resume") }
+                val cancelled = runCatching { device.generate(2, "hello", "", duringWrite) }
+                assertTrue(cancelled.exceptionOrNull() is RecordingDiscarded)
+                assertEquals(expected, saved["resume"])
+                assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+            }
+            val rejected = runCatching { device.generate(2, "hello", "", null) }
+            assertTrue(rejected.isFailure)
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+            assertEquals(checkpoint, withTimeout(5_000) { clearedAtPost.await() })
+            assertEquals(expected.takeUnless { checkpoint }, saved["resume"])
+        } finally {
+            device.close()
+            close(link)
+            runtime.attachAccountsForTest(null)
+        }
     }
 
     @Test fun firstSideUtteranceCreatesOneChatAndNextTurnSubscribesBeforeSending() = runBlocking {
@@ -1000,15 +1215,14 @@ class ControlLinkTest {
         runtime.applyUiPreview("speaking")
         endCall("call-1")
 
-        assertTrue(store.unpairIfOwner(owner))
-        runtime.handleAuthUnpaired("remote_unpair", "解除されました")
+        runtime.handleRemoteUnpair(store, owner)
         assertFalse(state.isPaired)
         assertFalse(state.linkConnected)
         assertEquals(CallPhase.IDLE, state.callPhase)
         assertEquals(ScreenStage.SETUP, state.effectiveStage)
         assertEquals(2, state.effectiveSetupStep)
         assertEquals(ErrorSeverity.AUTH_REQUIRED, state.errorSeverity)
-        assertEquals("解除されました", state.errorMessage)
+        assertEquals("Muse側からペアリングが解除されました", state.errorMessage)
         assertEquals("", state.pinnedNotice)
         assertEquals(0, waiting())
         close(link)

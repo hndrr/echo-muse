@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Surface
+import dev.hndr.echomuse.household.clearHousehold
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -538,7 +539,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     wakeSensitivity = sensitivity,
                     videoCallEnabled = prefs.getBoolean("video", false),
                 ) }
-                loadedAccounts = PairingAccounts(ctx.filesDir)
+                loadedAccounts = PairingAccounts(ctx.filesDir) { owner -> clearHousehold(ctx, owner) }
                 storeDir = accounts.selected.directory
                 store = accounts.selected.store
                 observeAlarms(ctx)
@@ -1021,6 +1022,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val st = addition?.store ?: store ?: return
         stopBlePairing()
         val attempt = pairingAttempt.incrementAndGet()
+        val previousOwner = st.loadPairing()?.pairingId
 
         val server = AndroidBlePairingServer(
             context = ctx,
@@ -1029,6 +1031,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 _state.update { if (pairingAttempt.get() == attempt) it.copy(pairingStatusText = msg) else it }
             },
             onProvisionCommitted = {
+                // Force-pairing can replace the SDK store directly. Opening
+                // or cancelling the setup screen never discards a registration.
+                if (previousOwner != null) accounts.clearIfRemoved(st, previousOwner)
                 if (addition == null && pairingAttempt.get() == attempt && st === store) {
                     accounts.selected.clearName()
                     handleProvisionCommitted()
@@ -1239,7 +1244,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         avatarSyncJob = null
         avatarSyncOwnerKey = ""
         val st = store
-        st?.unpair()
+        val owner = st?.loadPairing()?.pairingId
+        if (owner == null) st?.unpair()
+        else if (st.unpairIfOwner(owner)) loadedAccounts?.clearIfRemoved(st, owner)
         val baseDir = storeDir ?: appContext?.let { File(it.filesDir, "musegadget") }
         if (st != null) {
             synchronized(pendingEndCallsLock) { prunePendingEndCallsLocked() }
@@ -1373,6 +1380,30 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         )
     }
 
+    internal fun householdReady(owner: String): Boolean = canChangeAccount && state.value.pairedOwnerKey == owner &&
+        closingCallJob?.isCompleted != false && state.value.wakePauseId == null && hasLiveControlSession(owner)
+
+    internal val householdPreview get() = BuildConfig.DEBUG && previewing
+
+    internal fun householdLink(owner: String): LinkSession? = activeControlLink.get()?.takeIf {
+        it.ownerKey == owner && it.session.isReadyAndOpen && store?.matchesPairing(owner) == true
+    }?.session
+
+    @Synchronized
+    internal fun startHousehold(owner: String): WebChatSession? {
+        val st = state.value
+        if (!canChangeAccount || st.effectiveStage != ScreenStage.STANDBY || st.suspendedVmId != null ||
+            st.pairedOwnerKey != owner || st.wakePauseId != null || !st.linkConnected ||
+            closingCallJob?.isCompleted == false || (!householdPreview && householdLink(owner) == null)) return null
+        cancelSwitch()
+        closeSoundPlayer()
+        detectorResetRequested.set(true)
+        val mode = if (householdPreview) ChatMode.PREVIEW else ChatMode.CHAT
+        val chat = WebChatSession(owner, mode, household = true)
+        _state.update { it.copy(webChat = chat, wakeListeningActive = false) }
+        return chat
+    }
+
     // Keep the previous writer alive as a barrier until its last receipt has settled.
     @Volatile internal var closingDuo: Job? = null
         private set
@@ -1453,7 +1484,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         chat.stop()
         if (state.value.webChat !== chat) return
         detectorResetRequested.set(true)
-        val fallback = switchToCall && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
+        val fallback = switchToCall && !chat.household && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
         val guard = if (fallback) 0L else SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
         _state.update { it.copy(webChat = null, postHangupGuardUntilElapsedMs = guard) }
         if (fallback) startVoiceCall()
@@ -2671,11 +2702,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 if (!st.matchesPairing(ownerKey)) continue
 
                 when (outcome) {
-                    LinkOutcome.UNPAIRED -> {
-                        if (st.unpairIfOwner(ownerKey)) {
-                            handleAuthUnpaired("remote_unpair", "Muse側からペアリングが解除されました")
-                        }
-                    }
+                    LinkOutcome.UNPAIRED -> handleRemoteUnpair(st, ownerKey)
                     LinkOutcome.UNREACHABLE -> {
                         st.wake(pairing, vmId)
                         delay(5000L)
@@ -2734,6 +2761,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     @Synchronized
+    internal fun handleRemoteUnpair(st: GadgetStateStore, owner: String) {
+        if (store !== st || !st.unpairIfOwner(owner)) return
+        loadedAccounts?.clearIfRemoved(st, owner)
+        handleAuthUnpaired("remote_unpair", "Muse側からペアリングが解除されました")
+    }
+
+    @Synchronized
     internal fun handleAuthUnpaired(hangupReason: String, message: String) {
         val st = store
         val stillPaired = st?.loadPairing() != null
@@ -2779,9 +2813,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    // The SDK can remove a pairing itself on a rejected refresh. This also
+    // happens on guest links and late account checks after a switch is cancelled.
+    internal suspend fun <T> refreshingPairing(
+        st: GadgetStateStore, pairing: SavedPairing, refresh: suspend () -> T,
+    ): T {
+        val owners = loadedAccounts
+        val owner = pairing.pairingId
+        val wasPaired = st.pairingMatchesOwner(owner)
+        try {
+            return refresh()
+        } finally {
+            if (wasPaired) owners?.clearIfRemoved(st, owner)
+        }
+    }
+
     private suspend fun rotateDeviceTokenWithStatus(pairing: SavedPairing): Pair<Boolean, Int?> {
         val st = store ?: return false to null
-        val result = st.refresh(pairing)
+        val result = refreshingPairing(st, pairing) { st.refresh(pairing) }
         if (store !== st) return result
         if (result.first || result.second == 401) clearPrewarmedVoiceLink(clearVmCache = true)
         if (result.second == 401 && st.loadPairing() == null) {
@@ -2816,6 +2865,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     private fun chatsFor(owner: String, session: LinkSession?): ChatTargets {
         val state = _state.value
+        if (state.webChat?.household == true) throw CommandFailure("busy", "同居モードの会話中です")
         if (owner.isEmpty() || state.pairedOwnerKey != owner || store?.matchesPairing(owner) != true) {
             throw CommandFailure("unpaired", "登録が変わりました")
         }
@@ -2962,6 +3012,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         suspend fun invokeGuarded(cmdName: String, params: JSONObject): JSONObject {
             if (activeControlLink.get()?.session !== session || store?.matchesPairing(ownerKey) != true) {
                 throw CommandFailure("unpaired", "unpaired")
+            }
+            if (state.value.webChat?.household == true) {
+                throw CommandFailure("busy", "Device commands are unavailable during a household conversation")
             }
             if (cmdName.startsWith("alarm.")) {
                 synchronized(this@EchoMuseRuntime) {

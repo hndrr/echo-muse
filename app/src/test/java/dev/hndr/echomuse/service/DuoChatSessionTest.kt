@@ -1,5 +1,7 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.household.PendingHouseholdTurn
+import dev.hndr.echomuse.household.TestHome
 import dev.hndr.echomuse.ui.loadDuoThreads
 import dev.hndr.echomuse.ui.nextDuoRecording
 import jp.nuits.muse.protocol.ChatReceipt
@@ -94,6 +96,25 @@ class DuoChatSessionTest {
     private fun posts(index: Int) = servers[index].requests.filter { it.startsWith("/chat/stream ") }
         .map { JSONObject(it.substringAfter(' ')) }
 
+    @Test fun twoDevicesDriveSeparateLinksAndNeverExchangeVmFiles() = links { pair ->
+        coroutineScope {
+            val home = TestHome(this)
+            for (i in 0..1) {
+                val participant = DuoParticipant(pair[i], duo.threads.owners[i])
+                home.devices[i].responder = { turn, previous, wav ->
+                    participant.reply(i, duo.threads.ids[i], turn >= 2, previous.ifEmpty { "温泉" }, wav, { true }).text
+                }
+            }
+            home.start(102)
+            while (home.ends.any { it.active }) delay(1)
+            assertEquals(listOf(51, 51), home.devices.map { it.turns.size })
+            assertTrue(home.packets.isEmpty())
+            assertTrue(home.devices.all { it.failures.isEmpty() })
+            assertEquals("返信0-1", posts(1).first().getString("message"))
+            assertEquals("返信1-50", posts(0).last().getString("message"))
+        }
+    }
+
     @Test fun alternatesWithoutLeakingAttachmentsOrReplayingRecordings() = links { pair ->
         repeat(102) { n ->
             val reply = duo.turn(pair, if (n == 1) byteArrayOf(1, 2, 3) else null) { true }
@@ -138,15 +159,208 @@ class DuoChatSessionTest {
     private fun completed(index: Int, receipt: String = "${roots[index]}-1") =
         """{"type":"event","event":"task.status","payload":{"session_id":"${duo.threads.ids[index]}","reply_to_message_id":"$receipt","status":"completed"}}""" + "\n"
 
+    private fun completedCaption(index: Int) =
+        """{"type":"event","event":"message.assistant","payload":{"session_id":"${duo.threads.ids[index]}","message_id":"a-1","reply_to_message_id":"${roots[index]}-1","display_text":"返信$index-1"}}""" +
+            "\n" + completed(index)
+
     private fun String.withoutVoice() = replace(" [voice](sandbox://irodori/a.wav)", "")
 
-    @Test fun firstTextOnlyHistoryReplyUsesTheLiveCompletionWithoutALiveCaption() = links { pair ->
+    @Test fun truncatedPreviousFileLetsAFreshTalkPostExactlyOnceToEachSide() = links { pair ->
+        val prior = DuoThreads(duo.threads.owners)
+        prior.bind(duo.threads.vms)
+        prior.accepted(files.root, ChatReceipt("old", prior.ids[0], isThread = true))
+        prior.sending(files.root)
+        val target = files.root.listFiles()!!.single { it.name.startsWith("duo-") }
+        val broken = target.readText().dropLast(1)
+        target.writeText(broken)
+        repeat(2) { duo.turn(pair, null) { true } }
+        assertEquals(duo.threads.ids, restored().threads.ids)
+        assertEquals(1, restored().threads.choices.size)
+        assertEquals(broken, files.root.listFiles()!!.single { it.name.endsWith(".bak") }.readText())
+        assertEquals(listOf(1, 1), pair.indices.map { posts(it).size })
+    }
+
+    @Test fun householdCaptionWithoutFinalTextOffersANewTalkWithoutReposting() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) completed(1) else json.withoutVoice()
+        }
+        val ack = checkNotNull(duo.threads.last)
+        val pending = PendingHouseholdTurn("${java.util.UUID.randomUUID()}/3/1",
+            java.util.UUID.randomUUID().toString(), duo.threads.ids[1], pair[1].vmId, false, ack)
+        val failure = runCatching {
+            pending.recover(pair[1], DuoParticipant(pair[1], duo.threads.owners[1]), 1) { true }
+        }.exceptionOrNull() as DuoProblem
+        assertEquals("返信を確認できません。時間をおいて再開するか、新しい対談を始めてください。", failure.explanation)
+        assertEquals(listOf(1, 1), pair.indices.map { posts(it).size })
+    }
+
+    @Test fun statusWithoutBodyNeverCertifiesAnUnchangingProgressCaption() = links { pair ->
+        duo.turn(pair, null) { true }
+        val server = servers[1]
+        val original = server.answer
+        var reads = 0
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> completed(1)
+                json.contains("chat_events") -> {
+                    reads++
+                    json.withoutVoice().replace("返信1-1", "確認中です")
+                }
+                else -> json
+            }
+        }
+        assertTrue(runCatching { duo.turn(pair, null) { true } }.exceptionOrNull() is DuoProblem)
+        assertTrue(reads >= 2)
+        assertNull(restored().threads.completedHash)
+        assertNull(duo.unpresented)
+        assertTrue(runCatching { duo.turn(pair, null) { true } }.isFailure)
+        val failure = runCatching { restored().prepare(pair) }.exceptionOrNull() as DuoProblem
+        assertTrue(failure.explanation.contains("新しく始める"))
+        assertNull(restored().threads.completedHash)
+        assertEquals(1, posts(0).size)
+        assertEquals(1, posts(1).size)
+    }
+
+    @Test fun legacyCaptionProofCannotAuthorizeAStaleProgressRow() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val file = files.root.listFiles()!!.single { it.name.startsWith("duo-") }
+        val legacy = JSONObject(file.readText())
+        val receipt = checkNotNull(duo.threads.last)
+        val raw = "${receipt.sessionId}\u0000${receipt.messageId}\u0000途中".toByteArray()
+        val hash = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) completed(1) else json.withoutVoice().replace("返信1-1", "途中")
+        }
+        for (oldHash in listOf(hash, null)) {
+            file.writeText(legacy.put("completedHash", oldHash).put("textConfirmed", true).toString())
+            val retry = restored()
+            assertTrue(runCatching { retry.prepare(pair) }.exceptionOrNull() is DuoProblem)
+            assertNull(retry.unpresented)
+        }
+        assertEquals(1, posts(0).size)
+        assertEquals(1, posts(1).size)
+    }
+
+    @Test fun legacyTwoSlotFileMigratesWithoutDroppingAnyUnfinishedTalkOrSavingAnAbortedSend() {
+        val older = duo.threads
+        older.bind(listOf("vm-0", "vm-1"))
+        older.ids.forEach { older.accepted(files.root, ChatReceipt("old", it, isThread = true)) }
+        val file = files.root.listFiles()!!.single { it.name.startsWith("duo-") }
+        val original = JSONObject(file.readText())
+        fun fresh() = DuoThreads(older.owners).apply {
+            bind(older.vms)
+            accepted(files.root, ChatReceipt("first", ids[0], isThread = true))
+        }
+        val second = fresh()
+        second.sending(files.root)
+        val legacy = JSONObject(file.readText()).apply {
+            remove("others")
+            put("earlier", original)
+        }.toString()
+        file.writeText(legacy)
+        assertEquals(listOf(second.ids, older.ids), restored().threads.choices.map { it.ids })
+        val third = fresh()
+        var checks = 0
+        assertThrows(RecordingDiscarded::class.java) {
+            third.sending(files.root, withVoice = true) { if (++checks == 2) throw RecordingDiscarded() }
+        }
+        assertEquals(legacy, file.readText())
+        third.sending(files.root)
+        third.accepted(files.root, ChatReceipt("third", third.ids[1], isThread = true))
+        third.markPresented(files.root)
+        val choices = restored().threads.choices
+        assertEquals(listOf(third.ids, second.ids, older.ids), choices.map { it.ids })
+        assertEquals(second.pending, choices[1].pending)
+        assertEquals(older.last, choices[2].last)
+        assertFalse(choices[2].presented)
+    }
+
+    @Test fun findingTheLatestReceiptWithoutItsReplyKeepsTheEarlierConversation() = links { pair ->
+        val earlier = DuoThreads(duo.threads.owners)
+        earlier.bind(duo.threads.vms)
+        earlier.ids.forEach { earlier.accepted(files.root, ChatReceipt("old", it, isThread = true)) }
+        earlier.markPresented(files.root)
+        duo.turn(pair, null) { true }
+        val marker = java.util.UUID.randomUUID().toString()
+        duo.threads.sending(files.root, marker)
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to json.replace("\"display_text\":\"\"", "\"display_text\":\"${duoMarker(marker)}\"")
+                .withoutVoice().replace("返信1-0", "途中")
+        }
+        assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
+        val saved = restored().threads
+        assertEquals("u-b-0", saved.last?.messageId)
+        assertEquals(earlier.ids, saved.earlier?.ids)
+        assertEquals(true, saved.earlier?.presented)
+        assertTrue(posts(1).isEmpty())
+    }
+
+    @Test fun anotherFreshTalkNeverErasesAPreviousLookup() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        duo.markPresented()
+        val original = duo.threads
+        val attempts = List(3) {
+            DuoThreads(original.owners).also { fresh ->
+                fresh.bind(original.vms)
+                fresh.accepted(files.root, ChatReceipt("new-$it", fresh.ids[0], isThread = true))
+                fresh.sending(files.root)
+            }
+        }
+        val saved = files.root.listFiles()!!.single { it.name.startsWith("duo-") }.readText()
+        for (attempt in attempts) assertTrue(saved.contains(checkNotNull(attempt.pending)))
+        assertTrue(saved.contains(original.ids.first()))
+        val reversed = checkNotNull(DuoThreads.previous(files.root, original.owners.reversed())).choices
+        assertEquals((attempts.reversed() + original).map { it.ids.reversed() }, reversed.map { it.ids })
+        val middle = reversed[1]
+        middle.accepted(files.root, ChatReceipt("recovered", middle.ids[middle.speaker], isThread = true))
+        middle.markPresented(files.root)
+        val after = restored().threads.choices
+        assertEquals(attempts.reversed().map { it.ids }, after.map { it.ids })
+        assertEquals(listOf(attempts[2].pending, null, attempts[0].pending), after.map { it.pending })
+        assertEquals("recovered", after[1].last?.messageId)
+        assertTrue(after[1].presented)
+    }
+
+    @Test fun anOverlongParticipantRecordingIsDiscardedBeforeTheNextPost() = links { pair ->
+        val session = WebChatSession(duo.threads.owners[0], duo = duo)
+        session.participate(true)
+        val failure = runCatching {
+            val recording = session.nextDuoRecording(MutableStateFlow(false), { true }) {
+                val note = dev.hndr.echomuse.audio.MuseVoiceNote()
+                val frame = ShortArray(640) { 32 }
+                repeat(450) { note.push(frame, true)?.let { return@nextDuoRecording it } }
+                null
+            }
+            duo.turn(pair, recording?.wav) { true }
+        }
+        assertTrue(failure.exceptionOrNull() is dev.hndr.echomuse.audio.MuseVoiceNote.TooLong)
+        assertTrue(posts(0).isEmpty() && posts(1).isEmpty())
+        assertNull(duo.threads.pending)
+    }
+
+    @Test fun firstStatusWithoutABodyCanRecoverItsExactCaptionFromReplay() = links { pair ->
         val server = servers[0]
         val original = server.answer
         server.holdChatOpen = true
+        var opens = 0
         server.answer = { body ->
             val (code, json) = checkNotNull(original(body))
-            code to if (json.contains("先行字幕")) completed(0) else json.withoutVoice()
+            code to when {
+                !json.contains("先行字幕") -> json.withoutVoice()
+                ++opens == 1 -> completed(0)
+                else -> completedCaption(0)
+            }
         }
         val reply = withTimeout(8_000) { duo.turn(pair, null) { true } }
         assertEquals(DuoReply(0, "返信0-1", emptyList()), reply)
@@ -163,7 +377,7 @@ class DuoChatSessionTest {
             code to when {
                 !json.contains("先行字幕") -> json.withoutVoice()
                 ++opens == 1 -> "\n"
-                else -> completed(0)
+                else -> completedCaption(0)
             }
         }
         val reply = withTimeout(10_000) { duo.turn(pair, null) { true } }
@@ -205,7 +419,7 @@ class DuoChatSessionTest {
         server.answer = { body ->
             val (code, json) = checkNotNull(original(body))
             code to when {
-                json.contains("先行字幕") -> if (++subscriptions == 1) "\n" else completed(0)
+                json.contains("先行字幕") -> if (++subscriptions == 1) "\n" else completedCaption(0)
                 json.contains("chat_events") && ++reads == 1 -> """{"chat_events":[]}"""
                 else -> json.withoutVoice()
             }
@@ -213,7 +427,7 @@ class DuoChatSessionTest {
         assertEquals(DuoReply(0, "返信0-1", emptyList()), withTimeout(10_000) { duo.turn(pair, null) { true } })
         assertEquals(1, posts(0).size)
         assertEquals(2, subscriptions)
-        assertTrue(reads >= 3)
+        assertTrue(reads >= 2)
     }
 
     @Test fun slowHistoryHasItsOwnDeadlineAfterReplayingAStatusOnResume() = links { pair ->
@@ -225,11 +439,14 @@ class DuoChatSessionTest {
         server.answer = { body ->
             val (code, json) = checkNotNull(original(body))
             code to when {
-                json.contains("先行字幕") -> completed(1)
+                json.contains("先行字幕") -> {
+                    // The replay and three slow history reads cannot fit one 5s deadline.
+                    if (reads == 1) Thread.sleep(2400)
+                    completedCaption(1)
+                }
                 json.contains("chat_events") -> {
-                    // Only the fake VM's socket thread sleeps. Replay stays open for its full deadline.
-                    Thread.sleep(650)
-                    if (++reads == 1) json.withoutVoice().replace("返信1-1", "途中") else json.withoutVoice()
+                    Thread.sleep(800)
+                    if (++reads <= 2) json.withoutVoice().replace("返信1-1", "途中") else json.withoutVoice()
                 }
                 else -> json
             }
@@ -301,6 +518,7 @@ class DuoChatSessionTest {
     }
 
     @Test fun statusAloneCannotPersistTheOpeningSnapshotEvenIfHistoryLags() = links { pair ->
+        var opens = 0
         duo.turn(pair, null) { true }
         val server = servers[1]
         val original = server.answer
@@ -310,7 +528,7 @@ class DuoChatSessionTest {
         server.answer = { body ->
             val (code, json) = checkNotNull(original(body))
             code to when {
-                json.contains("先行字幕") -> "\n"
+                json.contains("先行字幕") -> if (++opens == 1) "\n" else completedCaption(1)
                 json.contains("chat_events") && ++reads <= 2 -> {
                     snapshot.complete(Unit)
                     json.withoutVoice().replace("返信1-1", "調べるね。")
@@ -338,7 +556,7 @@ class DuoChatSessionTest {
         val server = servers[1]
         val original = server.answer
         var reads = 0
-        var status = completed(1)
+        var status = completedCaption(1)
         server.answer = { body ->
             val (code, json) = checkNotNull(original(body))
             code to when {
@@ -370,7 +588,7 @@ class DuoChatSessionTest {
         }
         assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
         assertEquals("stale", restored().threads.completedHash)
-        status = completed(1)
+        status = completedCaption(1)
         val retry = restored()
         retry.prepare(pair)
         assertEquals("返信1-1", retry.unpresented?.text)
@@ -513,7 +731,7 @@ class DuoChatSessionTest {
         retry.threads.sending(files.root)
         retry.threads.accepted(files.root, ChatReceipt("u-a-1", retry.threads.ids[0], isThread = true))
         assertNull(restored().threads.completedHash)
-        assertFalse(restored().threads.textConfirmed)
+        assertFalse(restored().threads.presented)
     }
 
     @Test fun completionSurvivesMissingHistoryAndOnlyMatchesTheSameBodyOnResume() = links { pair ->
@@ -559,7 +777,7 @@ class DuoChatSessionTest {
             code to if (json.contains("先行字幕")) status else json.withoutVoice()
         }
         assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
-        status = completed(1)
+        status = completedCaption(1)
         val retry = restored()
         retry.prepare(pair)
         assertEquals("返信1-1", retry.unpresented?.text)
@@ -584,7 +802,7 @@ class DuoChatSessionTest {
         assertEquals(threads.last, opening.await()?.last)
     }
 
-    @Test fun uncertainSecondPostKeepsTheEarlierPairUntilAcceptance() = links { pair ->
+    @Test fun uncertainSecondPostKeepsTheEarlierPairUntilPresentation() = links { pair ->
         repeat(2) { duo.turn(pair, null) { true } }
         val first = duo.threads
         val fresh = DuoThreads(first.owners)
@@ -600,10 +818,13 @@ class DuoChatSessionTest {
         val oldSession = DuoChatSession(duo.accounts, earlier, files.root, null)
         oldSession.prepare(pair)
         assertEquals("返信1-1", oldSession.unpresented?.text)
+        oldSession.markPresented()
         assertEquals(1, posts(1).size)
         assertEquals(first.ids.reversed(), DuoThreads.previous(files.root, first.owners.reversed())?.earlier?.ids)
         pending.accepted(files.root, ChatReceipt("new-b", fresh.ids[1], isThread = true))
         assertEquals(fresh.ids, restored().threads.ids)
+        assertEquals(first.ids, restored().threads.earlier?.ids)
+        pending.markPresented(files.root)
         assertNull(restored().threads.earlier)
         pending.sending(files.root)
         assertNull(restored().threads.earlier) // Never fall back to an earlier turn on the same threads.

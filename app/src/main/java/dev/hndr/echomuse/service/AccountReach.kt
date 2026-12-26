@@ -107,7 +107,8 @@ internal class AccountCheck(
         var pairing = store.loadPairing() ?: return null
         var (vms, status) = fetchVms(pairing)
         if (status == 401) {
-            if (!refresh(store, pairing)) return null
+            val refreshed = EchoMuseRuntime.refreshingPairing(store, pairing) { refresh(store, pairing) }
+            if (!refreshed) return null
             pairing = store.loadPairing() ?: return null
             vms = fetchVms(pairing).first
         }

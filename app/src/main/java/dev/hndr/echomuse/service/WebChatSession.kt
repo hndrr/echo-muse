@@ -52,6 +52,7 @@ class WebChatSession internal constructor(
     openedAt: LocalTime = LocalTime.now(),
     internal val duo: DuoChatSession? = null,
     existingSide: Boolean = false,
+    internal val household: Boolean = false,
 ) {
     // Reconnecting is not a new conversation. One nudge per acknowledged user turn.
     @Volatile private var first = true
@@ -64,7 +65,7 @@ class WebChatSession internal constructor(
 
     @Synchronized
     internal fun acceptInput(input: ChatInput) {
-        check(!stopped && mode == ChatMode.CHAT && duo == null)
+        check(!stopped && mode == ChatMode.CHAT && duo == null && !household)
         when (input) {
             is ChatInput.Relay -> error("Only a dedicated duo thread accepts relays")
             is ChatInput.Voice -> Unit
@@ -111,7 +112,7 @@ class WebChatSession internal constructor(
 
     @Synchronized
     internal fun participate(enabled: Boolean) {
-        if (duo == null || stopped) return
+        if ((duo == null && !household) || stopped) return
         participating = enabled
         if (!enabled) discardRecording()
     }
@@ -145,7 +146,7 @@ class WebChatSession internal constructor(
 
     @Synchronized
     internal fun listen(): Channel<ByteArray>? {
-        if (stopped || preview || (duo != null && !participating)) return null
+        if (stopped || preview || ((duo != null || household) && !participating)) return null
         pause()
         return Channel<ByteArray>(25).also { capture = it }
     }
