@@ -432,23 +432,35 @@ class ControlLinkTest {
         close(link)
     }
 
-    @Test fun discardedHouseholdRecordingKeepsResumeUntilTheNextPost() = runBlocking {
+    @Test fun discardedHouseholdRecordingKeepsResumeUntilTheNextPost() = householdPost(resuming = true)
+
+    @Test fun thirdTurnFailureInvalidatesTheFreshHouseholdCheckpoint() = householdPost(resuming = false)
+
+    @Test fun aFreshHouseholdPostLeavesAnotherSessionsCheckpointAlone() =
+        householdPost(resuming = false, checkpoint = false)
+
+    private fun householdPost(resuming: Boolean, checkpoint: Boolean = true) = runBlocking {
         val accounts = PairingAccounts(files.root)
         accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
         store = accounts.selected.store
         savePairing("A")
         runtime.attachAccountsForTest(accounts)
-        val saved = java.util.concurrent.ConcurrentHashMap(
+        val saved = java.util.concurrent.ConcurrentHashMap<String, Any>(
             mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side))
         val type = SharedPreferences::class.java
-        var removed: String? = null
+        val changes = mutableMapOf<String, Any?>()
         val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
             arrayOf(type, SharedPreferences.Editor::class.java)) { proxy, method, args ->
             when (method.name) {
                 "getAll" -> saved
                 "edit" -> proxy
-                "remove" -> { removed = args[0] as String; proxy }
-                "commit" -> { saved.remove(checkNotNull(removed)); true }
+                "putString", "putBoolean" -> { changes[args[0] as String] = args[1]; proxy }
+                "remove" -> { changes[args[0] as String] = null; proxy }
+                "apply", "commit" -> {
+                    changes.forEach { (key, value) -> if (value == null) saved.remove(key) else saved[key] = value }
+                    changes.clear()
+                    true
+                }
                 else -> error("Unexpected preference call: ${method.name}")
             }
         } as SharedPreferences
@@ -456,8 +468,12 @@ class ControlLinkTest {
         register(link)
         val device = HouseholdMuse(owner, prefs, 1, {}, {}, { _, _ -> }, { true })
         try {
-            val spec = JSONObject().put("resume", "previous/2/1").put("names", JSONArray(listOf("A", "B")))
+            val spec = JSONObject().put("resume", if (resuming) "previous/2/1" else "")
+                .put("session", "current").put("manual", true).put("names", JSONArray(listOf("A", "B")))
             assertTrue(device.open(spec))
+            if (!resuming && checkpoint) device.checkpoint(spec, next = 0, count = 2, participated = true)
+            val expected = if (!resuming && checkpoint) "current/2/0" else "previous/2/1"
+            assertEquals(expected, saved["resume"])
             val clearedAtPost = CompletableDeferred<Boolean>()
             muse.answer = {
                 when (muse.requests.last().substringBefore(' ')) {
@@ -471,15 +487,24 @@ class ControlLinkTest {
                 }
             }
             val revoked = HouseholdNote(byteArrayOf(1), false) { false }
-            val discarded = runCatching { device.generate(1, "hello", "", revoked) }
+            val discarded = runCatching { device.generate(2, "hello", "", revoked) }
             assertTrue(discarded.exceptionOrNull() is RecordingDiscarded)
-            assertEquals("previous/2/1", saved["resume"])
+            assertEquals(expected, saved["resume"])
             assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
 
-            val rejected = runCatching { device.generate(1, "hello", "", null) }
+            if (checkpoint) {
+                // Simulate revocation during the synchronous preference write.
+                val duringWrite = HouseholdNote(byteArrayOf(2), false) { saved.containsKey("resume") }
+                val cancelled = runCatching { device.generate(2, "hello", "", duringWrite) }
+                assertTrue(cancelled.exceptionOrNull() is RecordingDiscarded)
+                assertEquals(expected, saved["resume"])
+                assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+            }
+            val rejected = runCatching { device.generate(2, "hello", "", null) }
             assertTrue(rejected.isFailure)
             assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
-            assertTrue(withTimeout(5_000) { clearedAtPost.await() })
+            assertEquals(checkpoint, withTimeout(5_000) { clearedAtPost.await() })
+            assertEquals(expected.takeUnless { checkpoint }, saved["resume"])
         } finally {
             device.close()
             close(link)

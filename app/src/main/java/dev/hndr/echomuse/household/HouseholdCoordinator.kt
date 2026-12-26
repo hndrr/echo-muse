@@ -48,6 +48,7 @@ internal class HouseholdCoordinator(
     private var localNote: ByteArray? = null
     private var armed = false
     @Volatile private var captureVersion = 0L
+    private var pendingPauses = 0
     private var interrupted = false
     private var skipTurn = -1
     private var turn = -1
@@ -104,6 +105,7 @@ internal class HouseholdCoordinator(
         generated = -1
         turn = -1
         hold.value = false
+        pendingPauses = 0
         secondsLeft = 600
         interrupted = false
         skipTurn = -1
@@ -180,7 +182,14 @@ internal class HouseholdCoordinator(
             }
             "end" -> return stop()
         }
-        if (!host && (action == "pause" || action == "leave" && joined == me)) captureVersion++
+        if (!host && action == "pause") {
+            // A generate already on the wire may arrive before our pause is echoed.
+            pendingPauses++
+            captureVersion++
+            localNote = null
+            if (phase == "話せます") media?.cancel()
+        }
+        if (!host && action == "leave" && joined == me) captureVersion++
         if (host) applyControl(action, 0)
         else send(Packet("request").set("action", action).set("session", id))
     }
@@ -206,6 +215,7 @@ internal class HouseholdCoordinator(
                 device.mic(false)
             }
             "pause" -> {
+                if (!host && by == me && pendingPauses > 0) pendingPauses--
                 hold.value = true
                 media?.cancel()
                 localNote = null
@@ -364,9 +374,13 @@ internal class HouseholdCoordinator(
             }
             "generate" -> {
                 check(speaker == me && generated < turn && j.getInt("turn") == turn)
+                val local = j.optBoolean("local")
+                if ((local || p.bytes != null) && (pendingPauses > 0 || paused)) {
+                    localNote = null
+                    return ack.set("recordingDiscardedBeforeSend", true)
+                }
                 val lastGenerated = generated
                 generated = turn
-                val local = j.optBoolean("local")
                 val bytes = if (local) localNote.takeIf { armed && joined == me } else p.bytes.takeIf { joined == 1 - me }
                 localNote = null
                 val version = captureVersion
@@ -407,7 +421,7 @@ internal class HouseholdCoordinator(
                 device.checkpoint(spec, 1 - speaker, turn + 1, record.privateSession)
             }
             "listen" -> {
-                if (joined != me || !armed || paused || phase != "ひとやすみ") return ack
+                if (joined != me || !armed || pendingPauses > 0 || paused || phase != "ひとやすみ") return ack
                 val version = captureVersion
                 phase = "話せます"
                 device.render()

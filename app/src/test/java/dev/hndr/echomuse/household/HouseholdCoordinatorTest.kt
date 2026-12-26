@@ -56,6 +56,7 @@ internal class TestHome(scope: CoroutineScope) {
     val devices = listOf(TestDevice(0), TestDevice(1))
     val packets = mutableListOf<Pair<Int, String>>()
     val ends = mutableListOf<HouseholdCoordinator>()
+    var beforeDelivery: ((Packet) -> Unit)? = null
     init {
         for (i in 0..1) ends += HouseholdCoordinator(i, scope, devices[i], { packet ->
             val out = ByteArrayOutputStream()
@@ -64,6 +65,7 @@ internal class TestHome(scope: CoroutineScope) {
             if (packet.bytes != null) packets.add(i to packet.type)
             scope.launch {
                 val receiver = ends[1-i]
+                beforeDelivery?.invoke(packet)
                 receiver.receive(Packet.read(DataInputStream(wire.inputStream())))
                 if (packet.type == "generate") receiver.receive(Packet.read(DataInputStream(wire.inputStream())))
             }
@@ -198,6 +200,43 @@ class HouseholdCoordinatorTest {
         assertEquals(listOf(1), h.devices[1].turns)
         assertTrue(h.packets.isEmpty())
         assertEquals(false, h.devices[0].settled)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun guestPausesWhileGenerateIsInTransitForLocalAndForwardedAudio() = runTest {
+        for (recorder in 0..1) {
+            val home = TestHome(backgroundScope)
+            val playback = CompletableDeferred<Unit>()
+            home.devices[0].gate = playback
+            home.start(2)
+            runCurrent()
+            home.ends[recorder].control("join")
+            runCurrent()
+            val guest = home.ends[1]
+            var requests = 0
+            home.beforeDelivery = { packet ->
+                if (packet.type == "generate" && ++requests == 1) {
+                    assertEquals(recorder == 1, packet.json.optBoolean("local"))
+                    assertEquals(recorder == 0, packet.bytes != null)
+                    guest.control("pause") // The host has sent generate but cannot have echoed pause yet.
+                    guest.control("pause")
+                }
+            }
+            playback.complete(Unit)
+            runCurrent()
+            assertEquals(1, requests)
+            assertTrue(home.devices[1].turns.isEmpty())
+            advanceTimeBy(150_001)
+            runCurrent()
+            assertTrue(home.ends.all { it.active && it.paused })
+            guest.control("resume")
+            runCurrent()
+            assertEquals(2, requests)
+            assertEquals(listOf(1), home.devices[1].turns)
+            assertTrue(home.devices[1].notes.isEmpty())
+            assertTrue(home.devices.all { it.failures.isEmpty() })
+            assertTrue(home.ends.none { it.active })
+        }
     }
 
     @Test fun guestPauseBeforeTheEchoDoesNotSendATextOnlyTurnUntilResume() = runTest {

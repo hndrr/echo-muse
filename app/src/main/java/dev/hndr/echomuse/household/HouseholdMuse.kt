@@ -107,13 +107,29 @@ internal class HouseholdMuse(
         val existing = established
         val verify = existing && !checked
         val resume = spec.optString("resume")
+        val sessionId = spec.optString("session")
         val answer = withContext(Dispatchers.IO) {
             if (verify) check(own.openSideChat(localThread).exists)
             DuoParticipant(own, owner).reply(side, localThread, existing, text, note?.bytes,
                 current = { current(chat, own) }, beforeSend = {
-                    check(current(chat, own))
-                    note?.requireUpload { canHear() && chat.participating && epoch == chat.recordingEpoch }
-                    if (resume.isNotEmpty()) check(prefs.edit().remove("resume").commit())
+                    val saved = prefs.all["resume"] as? String
+                    fun validate() {
+                        check(current(chat, own))
+                        note?.requireUpload { canHear() && chat.participating && epoch == chat.recordingEpoch }
+                    }
+                    validate()
+                    // A fresh conversation owns its checkpoint from the second commit onwards.
+                    // Do not erase another conversation's key before this one is resumable.
+                    if (saved != null && (resume.isNotEmpty() && saved == resume ||
+                            sessionId.isNotEmpty() && saved.startsWith("$sessionId/"))) {
+                        check(prefs.edit().remove("resume").commit())
+                        try {
+                            validate() // A pause or mute may have arrived during the disk write.
+                        } catch (e: RecordingDiscarded) {
+                            check(prefs.edit().putString("resume", saved).commit())
+                            throw e
+                        }
+                    }
                 })
         }
         check(current(chat, own))
