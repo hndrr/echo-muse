@@ -2,6 +2,7 @@ package dev.hndr.echomuse.household
 
 import dev.hndr.echomuse.service.RecordingDiscarded
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -69,8 +70,8 @@ internal class TestHome(scope: CoroutineScope) {
         }, gapMillis = 0)
     }
 
-    fun start(turns: Int, visitor: Int = -1, via: Int = 0) {
-        ends[via].start(JSONObject().put("turns", turns).put("first", 0).put("visitor", visitor)
+    fun start(turns: Int, visitor: Int = -1, via: Int = 0, first: Int = 0) {
+        ends[via].start(JSONObject().put("turns", turns).put("first", first).put("visitor", visitor)
             .put("names", JSONArray(listOf("A", "B"))))
     }
 
@@ -197,6 +198,58 @@ class HouseholdCoordinatorTest {
         assertEquals(listOf(1), h.devices[1].turns)
         assertTrue(h.packets.isEmpty())
         assertEquals(false, h.devices[0].settled)
+    }
+
+    @Test fun guestPauseBeforeTheEchoDoesNotSendATextOnlyTurnUntilResume() = runTest {
+        pauseDuringUpload(speaker = 1, beforeEcho = true)
+    }
+
+    @Test fun pausedGenerationOutlivesTheRemoteTimeoutOnEitherSpeaker() = runTest {
+        for (speaker in 0..1) pauseDuringUpload(speaker, beforeEcho = false)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.pauseDuringUpload(speaker: Int, beforeEcho: Boolean) {
+        val home = TestHome(backgroundScope)
+        val playback = CompletableDeferred<Unit>()
+        home.devices[1 - speaker].gate = playback
+        val next = home.devices[speaker]
+        val subscribed = CompletableDeferred<Unit>()
+        var preparing = false
+        next.beforeUpload = { note ->
+            preparing = true
+            subscribed.await() // Simulate the SDK opening the side chat and subscribing.
+            assertEquals(!beforeEcho, home.ends[speaker].paused)
+            note.requireUpload { next.mic }
+        }
+        home.start(2, first = 1 - speaker)
+        runCurrent()
+        val guest = home.ends[1]
+        guest.control("join")
+        runCurrent()
+        playback.complete(Unit)
+        runCurrent()
+        assertTrue(preparing)
+
+        guest.control("pause")
+        assertFalse(guest.paused)
+        // Queue beforeSend ahead of the pause echo, or let both peers pause first.
+        if (!beforeEcho) runCurrent()
+        subscribed.complete(Unit)
+        runCurrent()
+        assertTrue(next.turns.isEmpty())
+        advanceTimeBy(150_001)
+        runCurrent()
+        assertTrue(home.ends.all { it.active && it.paused })
+        assertTrue(next.turns.isEmpty())
+
+        guest.control("resume")
+        runCurrent()
+        assertTrue(home.ends.none { it.active })
+        assertTrue(home.devices.all { it.failures.isEmpty() })
+        assertEquals(listOf(1), next.turns)
+        assertTrue(next.notes.isEmpty())
+        assertEquals(1, home.devices[1].listenCount)
     }
 
     @Test fun visitOnlyPlaysOnDestinationAndReturnsOnTimeout() = runBlocking {

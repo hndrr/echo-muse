@@ -1,5 +1,8 @@
 package dev.hndr.echomuse.service
 
+import android.content.SharedPreferences
+import dev.hndr.echomuse.household.HouseholdMuse
+import dev.hndr.echomuse.household.HouseholdNote
 import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.protocol.LinkOutcome
@@ -16,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -426,6 +430,61 @@ class ControlLinkTest {
         assertArrayEquals(wav, java.util.Base64.getDecoder().decode(file.getString("data_base64")))
         runtime.endWebChat(chat)
         close(link)
+    }
+
+    @Test fun discardedHouseholdRecordingKeepsResumeUntilTheNextPost() = runBlocking {
+        val accounts = PairingAccounts(files.root)
+        accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
+        store = accounts.selected.store
+        savePairing("A")
+        runtime.attachAccountsForTest(accounts)
+        val saved = java.util.concurrent.ConcurrentHashMap(
+            mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side))
+        val type = SharedPreferences::class.java
+        var removed: String? = null
+        val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
+            arrayOf(type, SharedPreferences.Editor::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "getAll" -> saved
+                "edit" -> proxy
+                "remove" -> { removed = args[0] as String; proxy }
+                "commit" -> { saved.remove(checkNotNull(removed)); true }
+                else -> error("Unexpected preference call: ${method.name}")
+            }
+        } as SharedPreferences
+        val link = open()
+        register(link)
+        val device = HouseholdMuse(owner, prefs, 1, {}, {}, { _, _ -> }, { true })
+        try {
+            val spec = JSONObject().put("resume", "previous/2/1").put("names", JSONArray(listOf("A", "B")))
+            assertTrue(device.open(spec))
+            val clearedAtPost = CompletableDeferred<Boolean>()
+            muse.answer = {
+                when (muse.requests.last().substringBefore(' ')) {
+                    "/chat/subscribe" -> 200 to "\n"
+                    // Even a rejected POST must invalidate the old checkpoint.
+                    "/chat/stream" -> {
+                        clearedAtPost.complete(!saved.containsKey("resume"))
+                        400 to ""
+                    }
+                    else -> 404 to ""
+                }
+            }
+            val revoked = HouseholdNote(byteArrayOf(1), false) { false }
+            val discarded = runCatching { device.generate(1, "hello", "", revoked) }
+            assertTrue(discarded.exceptionOrNull() is RecordingDiscarded)
+            assertEquals("previous/2/1", saved["resume"])
+            assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+
+            val rejected = runCatching { device.generate(1, "hello", "", null) }
+            assertTrue(rejected.isFailure)
+            assertEquals(1, muse.requests.count { it.startsWith("/chat/stream ") })
+            assertTrue(withTimeout(5_000) { clearedAtPost.await() })
+        } finally {
+            device.close()
+            close(link)
+            runtime.attachAccountsForTest(null)
+        }
     }
 
     @Test fun firstSideUtteranceCreatesOneChatAndNextTurnSubscribesBeforeSending() = runBlocking {

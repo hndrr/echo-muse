@@ -111,9 +111,9 @@ internal class HouseholdMuse(
             if (verify) check(own.openSideChat(localThread).exists)
             DuoParticipant(own, owner).reply(side, localThread, existing, text, note?.bytes,
                 current = { current(chat, own) }, beforeSend = {
-                    if (resume.isNotEmpty()) check(prefs.edit().remove("resume").commit())
                     check(current(chat, own))
                     note?.requireUpload { canHear() && chat.participating && epoch == chat.recordingEpoch }
+                    if (resume.isNotEmpty()) check(prefs.edit().remove("resume").commit())
                 })
         }
         check(current(chat, own))

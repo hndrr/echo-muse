@@ -32,7 +32,7 @@ internal data class Caption(val speaker: Int, val text: String)
 
 /** Both ends run on the main dispatcher. Only the inviter advances the conversation.
  * Every remote operation has a single response and a sequence number. A lost response
- * terminates the session. In particular, a generation request is never retried. */
+ * terminates the session. Only an explicit pre-send discard permits another attempt. */
 internal class HouseholdCoordinator(
     val me: Int, private val scope: CoroutineScope, private val device: HouseholdDevice,
     private val send: (Packet) -> Unit,
@@ -284,9 +284,14 @@ internal class HouseholdCoordinator(
             both(Packet("turn").set("turn", n).set("speaker", who))
             hold.first { !it }
             val validNote = noteFrom >= 0 && noteFrom == joined && version == captureVersion
-            val answer = call(who, Packet("generate").set("turn", n).set("previous", previous)
-                .set("transcript", transcript).set("local", validNote && noteFrom == who)
-                .binary(note.takeIf { validNote }))
+            fun request() = Packet("generate").set("turn", n).set("previous", previous).set("transcript", transcript)
+            var answer = call(who, request().set("local", validNote && noteFrom == who).binary(note.takeIf { validNote }))
+            if (answer.json.optBoolean("recordingDiscardedBeforeSend")) {
+                check(validNote)
+                // A guest's pause request precedes its ack. Wait here, outside the remote timeout.
+                hold.first { !it }
+                answer = call(who, request())
+            }
             previous = answer.json.getString("text")
             transcript = answer.json.optString("transcript")
             hold.first { !it }
@@ -359,6 +364,7 @@ internal class HouseholdCoordinator(
             }
             "generate" -> {
                 check(speaker == me && generated < turn && j.getInt("turn") == turn)
+                val lastGenerated = generated
                 generated = turn
                 val local = j.optBoolean("local")
                 val bytes = if (local) localNote.takeIf { armed && joined == me } else p.bytes.takeIf { joined == 1 - me }
@@ -370,10 +376,9 @@ internal class HouseholdCoordinator(
                 return try {
                     device.generate(turn, previous, transcript, note)
                 } catch (e: RecordingDiscarded) {
-                    // The SDK has not posted anything. Keep the speaker and drop only the recording.
                     if (note == null) throw e
-                    hold.first { !it }
-                    device.generate(turn, previous, transcript, null)
+                    generated = lastGenerated
+                    ack.set("recordingDiscardedBeforeSend", true)
                 }
             }
             "line" -> {
