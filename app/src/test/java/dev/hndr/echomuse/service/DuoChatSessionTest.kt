@@ -172,6 +172,77 @@ class DuoChatSessionTest {
         assertTrue(posts(1).isEmpty())
     }
 
+    @Test fun failedFirstHistoryReadDoesNotLoseAFinishedReplyOnAQuietStream() = failedFirstRead(open = true)
+
+    @Test fun eofAfterAFailedFirstReadStillChecksTheReceipt() = failedFirstRead(open = false)
+
+    private fun failedFirstRead(open: Boolean) = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        var reads = 0
+        server.holdChatOpen = open
+        server.answer = { body ->
+            val reply = checkNotNull(original(body))
+            when {
+                reply.second.contains("先行字幕") -> 200 to "\n"
+                reply.second.contains("chat_events") && ++reads == 1 -> 503 to ""
+                else -> reply
+            }
+        }
+        val reply = withTimeout(10_000) { duo.turn(pair, null) { true } }
+        assertEquals(DuoReply(0, "返信0-1", listOf("a.wav")), reply)
+        assertTrue(reads >= 2)
+        assertEquals(1, posts(0).size)
+        assertTrue(posts(1).isEmpty())
+    }
+
+    @Test fun emptyOpeningHistoryCanStillRecoverAReplayedStatusWithoutPosting() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        var subscriptions = 0
+        var reads = 0
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> if (++subscriptions == 1) "\n" else completed(0)
+                json.contains("chat_events") && ++reads == 1 -> """{"chat_events":[]}"""
+                else -> json.withoutVoice()
+            }
+        }
+        assertEquals(DuoReply(0, "返信0-1", emptyList()), withTimeout(10_000) { duo.turn(pair, null) { true } })
+        assertEquals(1, posts(0).size)
+        assertEquals(2, subscriptions)
+        assertTrue(reads >= 3)
+    }
+
+    @Test fun slowHistoryHasItsOwnDeadlineAfterReplayingAStatusOnResume() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val server = servers[1]
+        val original = server.answer
+        var reads = 0
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> completed(1)
+                json.contains("chat_events") -> {
+                    // Only the fake VM's socket thread sleeps. Replay stays open for its full deadline.
+                    Thread.sleep(650)
+                    if (++reads == 1) json.withoutVoice().replace("返信1-1", "途中") else json.withoutVoice()
+                }
+                else -> json
+            }
+        }
+        val retry = restored()
+        withTimeout(10_000) { retry.prepare(pair) }
+        assertEquals(DuoReply(1, "返信1-1", emptyList()), retry.unpresented)
+        assertNotNull(restored().threads.completedHash)
+        assertTrue(reads >= 3)
+        assertEquals(1, posts(0).size)
+        assertEquals(1, posts(1).size)
+    }
+
     @Test fun historyProgressKeepsTheOriginalSubscriptionOpenForASlowFirstAnswer() = links { pair ->
         val server = servers[0]
         val original = server.answer

@@ -138,7 +138,7 @@ internal data class RelayCompletion(val liveText: String?)
 internal class WebChatReplies(
     private val receipt: ChatReceipt,
     private val audio: FirstVoice? = null,
-    fresh: Boolean = false,
+    private val fresh: Boolean = false,
     private val voiceNote: Boolean = false,
 ) {
     private val ids = setOfNotNull(receipt.messageId, receipt.replyToMessageId)
@@ -255,7 +255,7 @@ internal class WebChatReplies(
     // Unrelated traffic must not restart the grace period for an out-of-order row.
     val complete get() = if (linked) turn.complete() else
         completion?.let { it.liveText != null || turn.settled() } == true
-    val historyOnly get() = audio == null && !linked && hasFinalCaption &&
+    val canRecheckFirstReply get() = fresh && audio == null && !linked &&
         turn.replies.isEmpty() && !turn.busy && turn.terminalStatus == null
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
@@ -404,6 +404,14 @@ internal suspend fun LinkSession.webChat(
             }
             var replayed: RelayCompletion? = null
             while (true) {
+                // Arm recovery before receive: a failed or empty onOpen snapshot may
+                // be followed by no events at all. Never probe an established chat.
+                if (!replies.canRecheckFirstReply) {
+                    recheck?.cancel()
+                    recheck = null
+                } else if (recheck == null) {
+                    recheck = launch { recheckFirstReply(receipt, current, events) }
+                }
                 val next = when {
                     !replies.awaitingText -> withTimeoutOrNull(3_000L) { events.receiveCatching() }
                     // Some servers never send a task status. Allow a longer idle
@@ -421,7 +429,7 @@ internal suspend fun LinkSession.webChat(
                     is Update.Chat -> replies.feed(update.event)
                     is Update.History -> replies.catchUp(update.receipt, update.turn)
                     is Update.Replay -> {
-                        if (!replies.historyOnly) continue
+                        if (!replies.canRecheckFirstReply) continue
                         replayed = update.completion
                         break
                     }
@@ -442,12 +450,6 @@ internal suspend fun LinkSession.webChat(
                     is Update.Caption -> replies.earlyCaption(update.file, update.text)
                     is Update.Readable -> replies.earlyVoice(update.file)
                 }
-                if (!replies.historyOnly) {
-                    recheck?.cancel()
-                    recheck = null
-                } else if (recheck == null) {
-                    recheck = launch { recheckFirstReply(receipt, current, events) }
-                }
                 if (replies.hasCaption) captionRead?.cancel()
                 if (replies.hasAudio) {
                     chat.clearVoice(receipt)
@@ -463,7 +465,10 @@ internal suspend fun LinkSession.webChat(
             }
             val completion = replayed ?: replies.completion
             if (input is ChatInput.Relay && completion != null) input.completed(receipt, completion)
-            if (!replies.hasCaption && !replies.hasAudio && completion == null) throw IOException("Empty chat reply")
+            // EOF can also race a failed opening read. A fresh relay still has a
+            // receipt to verify in confirmed(), and cannot forward an empty response.
+            if (!replies.hasCaption && !replies.hasAudio && completion == null && !(relay && opened.fresh))
+                throw IOException("Empty chat reply")
         } finally {
             receipt?.let(chat::clearVoice)
             recheck?.cancel()
