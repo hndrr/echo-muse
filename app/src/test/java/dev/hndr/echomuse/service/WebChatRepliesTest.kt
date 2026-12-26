@@ -130,6 +130,17 @@ class WebChatRepliesTest {
         assertEquals(2, reads)
     }
 
+    @Test fun relayDefersFileReadsWithoutSettlingOnProgressText() = runBlocking {
+        feed("message.assistant", "a", "確認するね。", "mine")
+        kotlinx.coroutines.delay(3200)
+        assertTrue(replies.canSettle)
+        assertTrue(replies.awaitingText)
+        assertFalse(replies.complete)
+        replies.feed(JSONObject("""{"type":"event","event":"task.status","payload":{"reply_to_message_id":"mine","status":"completed"}}"""))
+        assertTrue(replies.complete)
+        assertFalse(replies.hasAudio)
+    }
+
     @Test fun progressDoesNotShortenTheWaitForTheAnswer() = runBlocking {
         replies = WebChatReplies(ChatReceipt("mine", "main"), FirstVoice(this) { flowOf(it.toByteArray()) })
         assertEquals("調べてみるね。", feed("message.assistant", "a", "調べてみるね。", "mine")?.text)

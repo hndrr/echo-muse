@@ -234,7 +234,9 @@ internal class WebChatReplies(
         return WebChatReply(captions.joinToString("\n"), voices)
     }
 
-    val complete get() = (if (audio == null) seen.isNotEmpty() else linked) && turn.complete()
+    // Deferring file reads for a relay must not turn progress text into a final reply.
+    val complete get() = (linked || (audio == null && hasFinalCaption && turn.terminalStatus == "completed")) &&
+        turn.complete()
     val hasAudio get() = files.isNotEmpty()
     val hasCaption get() = previewShown || seen.isNotEmpty()
     // A notification is not a final link, and a progress message can precede
@@ -288,7 +290,6 @@ internal suspend fun LinkSession.webChat(
                     is ChatInput.Relay -> {
                         checkNotNull(side)
                         input.beforeSend()
-                        check(current())
                         if (input.wav == null) sendChat(input.prompt, side, voice = false)
                         else sendVoice(input.wav, side, message = input.prompt, voice = false)
                     }
@@ -296,9 +297,13 @@ internal suspend fun LinkSession.webChat(
                     ChatInput.Invitation.START -> sendChat(checkNotNull(chat.openingMessage), sessionId = side, voice = false)
                     ChatInput.Invitation.IDLE -> sendChat(ChatInput.Invitation.IDLE.message, sessionId = side, voice = false)
                 }
+                // A valid relay receipt belongs to this pair even if the screen closed during the POST.
+                if (input is ChatInput.Relay) {
+                    check(ack.isThread && ack.sessionId == side)
+                    input.acknowledged(ack)
+                }
                 check(current())
                 chat.acceptReceipt(ack, input)
-                if (input is ChatInput.Relay) input.acknowledged(ack)
                 events.send(Update.Open(ack, fresh))
                 return ack
             }

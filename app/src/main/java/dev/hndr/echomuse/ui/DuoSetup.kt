@@ -14,6 +14,9 @@ import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.PairingAccount
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A one-shot choice. Does not modify the standby account or single-chat settings. */
 @android.annotation.SuppressLint("ViewConstructor")
@@ -94,12 +97,20 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         if (owners.first() != owner || owners.distinct().size != 2) return close()
         pair = listOf(a, b)
         ids = owners
-        previous = DuoThreads.previous(context.filesDir, ids)
+        previous = null
         pair.forEachIndexed { i, account ->
             portraits[i].show(account, scope)
             labels[i].text = account.label().let { if (it == account.identity.bleName) "Muse" else it }
         }
         select(false)
+        scope.launch {
+            EchoMuseRuntime.closingDuo?.join()
+            val saved = withContext(Dispatchers.IO) { DuoThreads.previous(context.filesDir, owners) }
+            if (ids === owners && pair.isNotEmpty()) {
+                previous = saved
+                select(continuing)
+            }
+        }
     }
 
     private fun select(resuming: Boolean) {

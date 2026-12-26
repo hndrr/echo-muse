@@ -15,6 +15,9 @@ internal class DuoThreads(
     val established: MutableList<Boolean> = mutableListOf(false, false),
     var speaker: Int = 0,
     var last: ChatReceipt? = null,
+    var pending: String? = null,
+    var voice: Boolean = false,
+    var presented: Boolean = false,
 ) {
     init {
         require(owners.size == 2 && owners.all { it.isNotBlank() } && owners[0] != owners[1])
@@ -28,31 +31,58 @@ internal class DuoThreads(
         vmIds.forEachIndexed { index, vm -> vms[index] = vm }
     }
 
-    // Clear the relay BEFORE upload. An interrupted request may already have reached Muse.
-    fun sending(directory: File) {
+    // Persist a correlation ID before posting. A missing receipt never authorizes a retry.
+    fun sending(directory: File, id: String = UUID.randomUUID().toString(), withVoice: Boolean = false,
+                validate: () -> Unit = {}) {
+        check(pending == null)
+        val previous = last
+        val wasVoice = voice
+        val wasPresented = presented
+        pending = id
         last = null
-        save(directory)
+        voice = withVoice
+        presented = false
+        try {
+            save(directory, validate)
+        } catch (e: Exception) {
+            pending = null
+            last = previous
+            voice = wasVoice
+            presented = wasPresented
+            throw e
+        }
     }
 
     fun accepted(directory: File, receipt: ChatReceipt) {
         require(receipt.isThread && receipt.sessionId == ids[speaker])
         established[speaker] = true
         last = receipt
+        pending = null
+        presented = false
         speaker = 1 - speaker
         save(directory)
     }
 
-    private fun save(directory: File) {
-        if (!established.all { it }) return
+    fun markPresented(directory: File) {
+        if (presented || last == null) return
+        presented = true
+        save(directory)
+    }
+
+    private fun save(directory: File, validate: () -> Unit = {}) {
+        // Leave the previous conversation intact until the second participant is about to post.
+        if (!established.all { it } && !(pending != null && established[1 - speaker])) return validate()
         val members = JSONObject()
         owners.forEachIndexed { i, owner ->
-            members.put(owner, JSONObject().put("vm", vms[i]).put("thread", ids[i]))
+            members.put(owner, JSONObject().put("vm", vms[i]).put("thread", ids[i]).put("established", established[i]))
         }
         val json = JSONObject().put("members", members).put("next", owners[speaker])
+            .put("pending", pending).put("voice", voice).put("presented", presented)
             .put("message", last?.messageId).put("alias", last?.replyToMessageId)
         val temp = File.createTempFile("duo-", ".tmp", directory)
         try {
             temp.writeText(json.toString())
+            validate()
             Files.move(temp.toPath(), file(directory, owners).toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -77,7 +107,12 @@ internal class DuoThreads(
             val receipt = (json.opt("message") as? String)?.let {
                 ChatReceipt(it, ids[1 - next], json.opt("alias") as? String, true)
             }
-            DuoThreads(owners, ids, vms.toMutableList(), mutableListOf(true, true), next, receipt)
+            val pending = json.opt("pending") as? String
+            if (pending != null) require(receipt == null && UUID.fromString(pending).toString() == pending)
+            val established = owners.map { members.getJSONObject(it).optBoolean("established", true) }
+            require(established[1 - next] && (established[next] || pending != null))
+            DuoThreads(owners, ids, vms.toMutableList(), established.toMutableList(), next, receipt,
+                pending, json.optBoolean("voice"), json.optBoolean("presented"))
         }.getOrNull()
     }
 }

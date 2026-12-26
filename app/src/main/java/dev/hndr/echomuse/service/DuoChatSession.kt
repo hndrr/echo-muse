@@ -17,8 +17,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 internal class DuoProblem(val explanation: String) : IOException(explanation)
+
+// Only raised before a network write. Transport failures must never follow this path.
+internal class RecordingDiscarded : IOException()
 
 internal data class DuoReply(
     val speaker: Int,
@@ -39,6 +43,10 @@ internal class DuoChatSession(
     private var previous: DuoReply? = null
     private var started = threads.established.any { it }
     val next get() = threads.speaker
+    val unpresented get() = previous?.takeUnless { threads.presented }
+    val missingTranscript get() = threads.voice && previous?.transcript == null
+
+    fun markPresented() = threads.markPresented(directory)
 
     fun paired() = accounts.indices.all { accounts[it].store.pairingMatchesOwner(threads.owners[it]) }
 
@@ -49,9 +57,23 @@ internal class DuoChatSession(
             if (threads.established[i] && !links[i].openSideChat(threads.ids[i]).exists)
                 throw DuoProblem("前回のチャットが見つかりません。新しく始めてください。")
         }
+        if (previous != null) return
+        val pending = threads.pending
+        val author = if (pending != null) next else 1 - next
+        val link = links[author]
+        val row = if (pending != null || threads.voice)
+            link.duoUser(threads.ids[author], pending, threads.last) else null
+        if (pending != null) {
+            if (row == null) throw DuoProblem("前回の送信結果を確認できません。時間をおいて再開するか、新しく始めてください。")
+            threads.accepted(directory, row.receipt)
+        }
         val last = threads.last
-        if (previous == null && last != null) {
-            previous = DuoParticipant(links[1 - next], threads.owners[1 - next]).confirmed(1 - next, last)
+        if (last != null) {
+            val reply = DuoParticipant(link, threads.owners[author]).confirmed(author, last)
+                ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
+            previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
+        } else if (started) {
+            throw DuoProblem("前回の送信結果を確認できません。新しく始めてください。")
         }
     }
 
@@ -80,11 +102,14 @@ internal class DuoChatSession(
         current: () -> Boolean,
     ): DuoReply {
         val index = next
-        val message = prompt(wav != null)
+        val requestId = UUID.randomUUID().toString()
+        val message = prompt(wav != null) + "\n" + duoMarker(requestId)
         val participant = DuoParticipant(links[index], threads.owners[index])
         return participant.reply(index, threads.ids[index], threads.established[index], message, wav, current, beforeSend = {
-            if (wav != null && !mayUpload()) throw DuoProblem("録音を破棄しました。")
-            threads.sending(directory)
+            threads.sending(directory, requestId, wav != null) {
+                check(current())
+                if (wav != null && !mayUpload()) throw RecordingDiscarded()
+            }
             previous = null
             started = true
         }, acknowledged = { threads.accepted(directory, it) })
