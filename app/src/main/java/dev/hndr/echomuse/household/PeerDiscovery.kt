@@ -34,7 +34,7 @@ internal fun sameWifiSubnet(local: Inet4Address, prefix: Int, address: InetAddre
 
 /** Advertise only an opaque rendezvous ID. No account or room names on multicast. */
 @Suppress("DEPRECATION") // Android 11 NSD callbacks
-internal class PeerDiscovery(context: Context) {
+internal class PeerDiscovery(context: Context, private val aliasIsCurrent: () -> Boolean) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val type = "_echomuse._tcp."
@@ -123,6 +123,11 @@ internal class PeerDiscovery(context: Context) {
                     .build())
                 generateKeyPair()
             }
+        }
+        // Revocation may have deleted the key while generation was in flight.
+        if (!aliasIsCurrent()) {
+            store.deleteEntry(alias)
+            throw CancellationException()
         }
         val identity = PeerIdentity(store, alias)
         var id = rendezvous ?: UUID.randomUUID().toString().take(12)

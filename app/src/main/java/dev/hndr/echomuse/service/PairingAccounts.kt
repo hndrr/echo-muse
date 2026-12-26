@@ -44,7 +44,10 @@ internal class PairingAccount(val directory: File) {
 
 // The original installation stays in files/musegadget. Each additional account
 // owns an independent SDK store, including its identity and avatar cache.
-internal class PairingAccounts(private val files: File) {
+internal class PairingAccounts(
+    private val files: File,
+    private val clearHousehold: (String) -> Unit = {},
+) {
     private val folder = File(files, "accounts")
     private val selection = File(files, "selected-account")
     private val primary = PairingAccount(File(files, "musegadget"))
@@ -62,6 +65,13 @@ internal class PairingAccounts(private val files: File) {
         }
         val id = runCatching { selection.readText() }.getOrNull()
         selected = accounts.firstOrNull { it.id == id } ?: primary
+    }
+
+    // A new registration gets a different pairing ID, even in the same SDK store.
+    fun clearIfRemoved(store: GadgetStateStore, owner: String) {
+        if (owner.isBlank() || store.pairingMatchesOwner(owner) || store.hasUnreadablePairing()) return
+        clearHousehold(owner)
+        DuoThreads.removeOwner(files, owner)
     }
 
     @Synchronized

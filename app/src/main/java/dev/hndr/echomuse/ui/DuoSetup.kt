@@ -6,6 +6,7 @@ import android.text.InputFilter
 import android.text.TextUtils
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.Toast
 import dev.hndr.echomuse.R
 import dev.hndr.echomuse.service.CallPreferences
 import dev.hndr.echomuse.service.DuoChatSession
@@ -19,10 +20,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal suspend fun loadDuoThreads(directory: File, owners: List<String>, closing: Job?): DuoThreads? {
     closing?.join()
     return withContext(Dispatchers.IO) { DuoThreads.previous(directory, owners) }
+}
+
+private val talkDate = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.JAPAN)
+
+private fun DuoThreads.startLabel(zone: ZoneId = ZoneId.systemDefault()) =
+    startedAt?.let { talkDate.format(Instant.ofEpochMilli(it).atZone(zone)) } ?: "開始日時不明"
+
+internal fun DuoThreads.pickerLabel(zone: ZoneId = ZoneId.systemDefault()): String {
+    // Stable for legacy entries, simultaneous starts and reversed account order.
+    val tag = ids.min().take(6)
+    val status = when {
+        pending != null -> "送信結果を確認"
+        !presented -> "返信を確認"
+        else -> "続きを話す"
+    }
+    return "${startLabel(zone)}  #$tag　$status"
 }
 
 /** A one-shot choice. Does not modify the standby account or single-chat settings. */
@@ -40,7 +61,12 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     private val startButton = button("対談を始める") { start() }
     private val fresh = button("新しく始める") { select(false) }
     private val resume = button("前回の続き") { select(true) }
-    private val subject = button("") { topics() }
+    // Keep the ordinary one-tap resume path after the user has cleaned up.
+    private val singleTalk get() = previous?.takeIf { continuing && it.earlier == null && it.presented }
+    private val subjectLabel = context.label("話題", 20, true)
+    private val subject = button("") {
+        if (!continuing) topics() else singleTalk?.let { confirmDelete(it, it.pickerLabel()) }
+    }
     private val hint = context.label("", 17).apply { setTextColor(SettingsColors.muted) }
 
     init {
@@ -64,7 +90,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         place(context.label("会話", 20, true), 444, 109, 70, 60)
         place(fresh, 530, 109, 193, 60)
         place(resume, 735, 109, 183, 60)
-        place(context.label("話題", 20, true), 444, 198, 70, 60)
+        place(subjectLabel, 444, 198, 70, 60)
         place(subject, 530, 198, 388, 60)
         place(context.label("「聞くだけ」で始まります。途中で参加できます。", 18).apply {
             setTextColor(SettingsColors.muted)
@@ -91,7 +117,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         setPair(current, others.first())
     }
 
-    fun validFor(key: String) = owner == key && pair.indices.all { pair[it].store.pairingMatchesOwner(ids[it]) }
+    fun validFor(key: String) = pair.size == 2 && owner == key && pair.indices.all { pair[it].store.pairingMatchesOwner(ids[it]) }
 
     fun close() {
         dialog?.dismiss()
@@ -126,14 +152,24 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
 
     private fun select(resuming: Boolean) {
         continuing = resuming
+        val single = singleTalk
+        startButton.text = when {
+            single != null -> "対談を続ける"
+            continuing -> "対談を選ぶ"
+            else -> "対談を始める"
+        }
         fresh.selectSetting(!resuming)
         resume.selectSetting(resuming)
         resume.isEnabled = previous != null
         resume.alpha = if (previous == null) .42f else 1f
-        subject.isEnabled = !continuing
-        subject.text = if (continuing) "前の話題を続ける" else
-            context.getString(R.string.duo_topic, topic ?: "Museにおまかせ")
-        subject.alpha = if (continuing) .55f else 1f
+        subjectLabel.text = if (single != null) "記録" else "話題"
+        subject.isEnabled = !continuing || single != null
+        subject.text = when {
+            single != null -> "${single.startLabel()}　削除…"
+            continuing -> "前の話題を続ける"
+            else -> context.getString(R.string.duo_topic, topic ?: "Museにおまかせ")
+        }
+        subject.alpha = if (subject.isEnabled) 1f else .55f
         hint.text = "対談の内容は双方の履歴に残ります。\n参加時の録音は次の話者に、文字起こしは相手にも送ります。"
     }
 
@@ -171,19 +207,46 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
 
     private fun start() {
         if (!validFor(EchoMuseRuntime.state.value.pairedOwnerKey)) return close()
-        val threads = if (continuing) previous ?: return else DuoThreads(ids)
-        val choices = threads.choices
-        if (choices.size == 1) return startWith(threads)
-        val labels = choices.mapIndexed { i, saved ->
-            val which = if (i == 0) "最新の対談" else "${i + 1}件目の対談"
-            when {
-                saved.pending != null -> "${which}の送信結果を確認する"
-                !saved.presented -> "${which}の返信を確認する"
-                else -> "${which}を続ける"
+        if (!continuing) return startWith(DuoThreads(ids))
+        singleTalk?.let { return startWith(it) }
+        chooseTalk()
+    }
+
+    private fun chooseTalk(deleting: Boolean = false) {
+        val choices = previous?.choices ?: return
+        val labels = choices.map { it.pickerLabel() }.toTypedArray()
+        val builder = AlertDialog.Builder(context)
+            .setTitle(if (deleting) "削除する記録を選ぶ" else "再開する対談を選ぶ（新しい順）")
+            .setItems(labels) { _, i ->
+                if (deleting) confirmDelete(choices[i], labels[i]) else startWith(choices[i])
             }
-        }
-        dialog = AlertDialog.Builder(context).setTitle("再開する対談を選ぶ（新しい順）")
-            .setItems(labels.toTypedArray()) { _, index -> startWith(choices[index]) }.show()
+            .setNegativeButton("キャンセル", null)
+        if (!deleting) builder.setNeutralButton("記録を削除…") { _, _ -> chooseTalk(deleting = true) }
+        dialog = builder.show()
+    }
+
+    private fun confirmDelete(talk: DuoThreads, label: String) {
+        val owners = ids
+        dialog = AlertDialog.Builder(context).setTitle("この記録を削除しますか？")
+            .setMessage("$label\nこの端末では再開できなくなります。双方の Muse の履歴は残ります。")
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("削除") { _, _ ->
+                if (ids !== owners || pair.isEmpty() || !validFor(EchoMuseRuntime.state.value.pairedOwnerKey))
+                    return@setPositiveButton
+                startButton.isEnabled = false
+                scope.launch {
+                    val (removed, saved) = withContext(Dispatchers.IO) {
+                        val ok = runCatching { talk.delete(context.filesDir) }.getOrDefault(false)
+                        ok to DuoThreads.previous(context.filesDir, owners)
+                    }
+                    if (ids !== owners || pair.isEmpty()) return@launch
+                    previous = saved
+                    startButton.isEnabled = true
+                    select(continuing && saved != null)
+                    val message = if (removed) "この端末の再開記録を削除しました。" else "記録を削除できませんでした。"
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }.show()
     }
 
     private fun startWith(threads: DuoThreads) {

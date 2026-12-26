@@ -539,7 +539,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     wakeSensitivity = sensitivity,
                     videoCallEnabled = prefs.getBoolean("video", false),
                 ) }
-                loadedAccounts = PairingAccounts(ctx.filesDir)
+                loadedAccounts = PairingAccounts(ctx.filesDir) { owner -> clearHousehold(ctx, owner) }
                 storeDir = accounts.selected.directory
                 store = accounts.selected.store
                 observeAlarms(ctx)
@@ -1022,6 +1022,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val st = addition?.store ?: store ?: return
         stopBlePairing()
         val attempt = pairingAttempt.incrementAndGet()
+        val previousOwner = st.loadPairing()?.pairingId
 
         val server = AndroidBlePairingServer(
             context = ctx,
@@ -1030,6 +1031,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 _state.update { if (pairingAttempt.get() == attempt) it.copy(pairingStatusText = msg) else it }
             },
             onProvisionCommitted = {
+                // Force-pairing can replace the SDK store directly. Opening
+                // or cancelling the setup screen never discards a registration.
+                if (previousOwner != null) accounts.clearIfRemoved(st, previousOwner)
                 if (addition == null && pairingAttempt.get() == attempt && st === store) {
                     accounts.selected.clearName()
                     handleProvisionCommitted()
@@ -1240,8 +1244,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         avatarSyncJob = null
         avatarSyncOwnerKey = ""
         val st = store
-        st?.loadPairing()?.pairingId?.let { owner -> appContext?.let { clearHousehold(it, scope, owner) } }
-        st?.unpair()
+        val owner = st?.loadPairing()?.pairingId
+        if (owner == null) st?.unpair()
+        else if (st.unpairIfOwner(owner)) loadedAccounts?.clearIfRemoved(st, owner)
         val baseDir = storeDir ?: appContext?.let { File(it.filesDir, "musegadget") }
         if (st != null) {
             synchronized(pendingEndCallsLock) { prunePendingEndCallsLocked() }
@@ -2697,11 +2702,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 if (!st.matchesPairing(ownerKey)) continue
 
                 when (outcome) {
-                    LinkOutcome.UNPAIRED -> {
-                        if (st.unpairIfOwner(ownerKey)) {
-                            handleAuthUnpaired("remote_unpair", "Muse側からペアリングが解除されました")
-                        }
-                    }
+                    LinkOutcome.UNPAIRED -> handleRemoteUnpair(st, ownerKey)
                     LinkOutcome.UNREACHABLE -> {
                         st.wake(pairing, vmId)
                         delay(5000L)
@@ -2760,6 +2761,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     @Synchronized
+    internal fun handleRemoteUnpair(st: GadgetStateStore, owner: String) {
+        if (store !== st || !st.unpairIfOwner(owner)) return
+        loadedAccounts?.clearIfRemoved(st, owner)
+        handleAuthUnpaired("remote_unpair", "Muse側からペアリングが解除されました")
+    }
+
+    @Synchronized
     internal fun handleAuthUnpaired(hangupReason: String, message: String) {
         val st = store
         val stillPaired = st?.loadPairing() != null
@@ -2805,9 +2813,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    // The SDK can remove a pairing itself on a rejected refresh. This also
+    // happens on guest links and late account checks after a switch is cancelled.
+    internal suspend fun <T> refreshingPairing(
+        st: GadgetStateStore, pairing: SavedPairing, refresh: suspend () -> T,
+    ): T {
+        val owners = loadedAccounts
+        val owner = pairing.pairingId
+        val wasPaired = st.pairingMatchesOwner(owner)
+        try {
+            return refresh()
+        } finally {
+            if (wasPaired) owners?.clearIfRemoved(st, owner)
+        }
+    }
+
     private suspend fun rotateDeviceTokenWithStatus(pairing: SavedPairing): Pair<Boolean, Int?> {
         val st = store ?: return false to null
-        val result = st.refresh(pairing)
+        val result = refreshingPairing(st, pairing) { st.refresh(pairing) }
         if (store !== st) return result
         if (result.first || result.second == 401) clearPrewarmedVoiceLink(clearVmCache = true)
         if (result.second == 401 && st.loadPairing() == null) {

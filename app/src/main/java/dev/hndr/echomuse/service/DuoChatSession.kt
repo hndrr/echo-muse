@@ -84,7 +84,7 @@ internal class DuoChatSession(
             // replayed completion first, then check existence before relaying anything.
             val reply = participant(link, author)
                 .confirmed(author, last, threads.completedHash)
-                ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
+                ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開するか、「新しく始める」を選んでください。")
             if (wasEstablished) requireThread(author)
             previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
         } else if (started) {
@@ -205,7 +205,7 @@ internal class DuoParticipant(
             try {
                 link.replayCompletion(receipt)
             } catch (_: IOException) {
-                throw DuoProblem("返信の完了を確認できません。時間をおいて再開してください。")
+                throw DuoProblem("返信の完了を確認できません。時間をおいて再開するか、「新しく始める」を選んでください。")
             }
         }
 

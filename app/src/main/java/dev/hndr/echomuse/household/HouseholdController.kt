@@ -16,17 +16,41 @@ import java.time.LocalDateTime
 import java.time.MonthDay
 import java.util.UUID
 
-internal fun clearHousehold(context: Context, scope: CoroutineScope, owner: String) {
+internal fun clearHousehold(context: Context, owner: String, scope: CoroutineScope? = null) {
     if (owner.isBlank()) return
-    val prefs = context.getSharedPreferences("household-$owner", Context.MODE_PRIVATE)
-    val alias = synchronized(prefs) {
-        val key = prefs.getString("alias", null)
-        prefs.edit().clear().apply()
-        key
+    val name = "household-$owner"
+    val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    val cleared = clearHousehold(prefs) { alias ->
+        fun deleteKey() = runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+        }
+        // Account removal must finish before the pairing is forgotten. A
+        // standalone unlink from the foreground screen can free its key on IO.
+        if (scope == null) deleteKey() else scope.launch(Dispatchers.IO) { deleteKey() }
     }
-    if (alias != null) scope.launch(Dispatchers.IO) {
-        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) }
+    if (!cleared) context.deleteSharedPreferences(name)
+}
+
+internal fun clearHousehold(prefs: SharedPreferences, deleteKey: (String) -> Unit): Boolean {
+    val alias: String?
+    val cleared = synchronized(prefs) {
+        alias = prefs.all["alias"] as? String
+        // An asynchronous apply can lose the erase if the service exits on unpair.
+        prefs.edit().clear().commit()
     }
+    if (alias != null) deleteKey(alias)
+    return cleared
+}
+
+// The control link may revoke the account on IO before Main sees the
+// state change. A late sync or handshake must not repopulate cleared data.
+internal fun SharedPreferences.updateHousehold(
+    expectedAlias: String? = null, change: SharedPreferences.Editor.() -> Unit,
+): Boolean = synchronized(this) {
+    val alias = all["alias"] as? String ?: return false
+    if (expectedAlias != null && alias != expectedAlias) return false
+    edit().apply(change).apply()
+    true
 }
 
 /** Foreground-only, bound to the selected pairing, with no remote access to device commands. */
@@ -102,7 +126,10 @@ internal class HouseholdController(
             disconnect()
             owner = key
             draft = null
-            if (owner.isBlank()) return
+            if (owner.isBlank()) {
+                resetSharedData()
+                return
+            }
             prefs = context.getSharedPreferences("household-$owner", Context.MODE_PRIVATE)
             host = prefs.getBoolean("host", true)
             settings = JSONObject(prefs.getString("settings", "{}")!!)
@@ -121,7 +148,7 @@ internal class HouseholdController(
 
     fun modify(edit: JSONObject.() -> Unit) {
         settings.edit()
-        if (!demo) prefs.edit().putString("settings", settings.toString()).apply()
+        if (!demo) prefs.updateHousehold { putString("settings", settings.toString()) }
         refresh()
         changed()
     }
@@ -133,7 +160,7 @@ internal class HouseholdController(
 
     fun allow(on: Boolean) {
         if (demo) { disconnect(); changed(); return }
-        prefs.edit().putBoolean("enabled", on).apply()
+        prefs.updateHousehold { putBoolean("enabled", on) }
         if (on) connect(host) else disconnect()
         changed()
     }
@@ -141,12 +168,16 @@ internal class HouseholdController(
     fun unpair() {
         if (demo) return allow(false)
         disconnect()
-        clearHousehold(context, scope, owner)
+        clearHousehold(context, owner, scope)
+        resetSharedData()
+        changed()
+    }
+
+    private fun resetSharedData() {
         settings = JSONObject()
         book = SharedMemoryStore()
         draft = null
         scheduler = AmbientScheduler()
-        changed()
     }
 
     fun disconnect() {
@@ -189,10 +220,14 @@ internal class HouseholdController(
     fun connect(inviter: Boolean) {
         if (owner.isEmpty() || runner?.isActive == true || preview) return
         host = inviter
-        val alias = prefs.getString("alias", null) ?: "muse-home-" + UUID.randomUUID()
-        if (!prefs.contains("alias")) prefs.edit().putString("alias", alias).apply()
+        val alias = synchronized(prefs) {
+            if (!EchoMuseRuntime.selectedAccount().store.pairingMatchesOwner(owner)) return
+            prefs.getString("alias", null) ?: ("muse-home-" + UUID.randomUUID()).also {
+                prefs.edit().putString("alias", it).apply()
+            }
+        }
         val pairingPrefs = prefs
-        val pair = PeerDiscovery(context)
+        val pair = PeerDiscovery(context) { pairingPrefs.getString("alias", null) == alias }
         discovery = pair
         runner = scope.launch {
             val start = android.os.SystemClock.elapsedRealtime()
@@ -216,9 +251,11 @@ internal class HouseholdController(
                             withContext(Dispatchers.Main.immediate) {
                                 check(discovery === pair && state.pairedOwnerKey == owner)
                                 if (!linked) {
-                                    prefs.edit().putString("alias", alias).putString("id", id).putString("pin", key)
-                                        .putBoolean("host", host).putBoolean("enabled", true).apply()
-                                    prefs.edit().putString("anniversary", MonthDay.now().toString()).apply()
+                                    check(prefs.updateHousehold(alias) {
+                                        putString("id", id).putString("pin", key)
+                                            .putBoolean("host", host).putBoolean("enabled", true)
+                                            .putString("anniversary", MonthDay.now().toString())
+                                    })
                                     modify { put("place", if (host) "左" else "右") }
                                 }
                                 connection = link
@@ -268,7 +305,7 @@ internal class HouseholdController(
                     message("2台で異なる Muse を選んでください。")
                     return
                 }
-                if (prefs.getString("name", null) != otherName) prefs.edit().putString("name", otherName).apply()
+                if (prefs.getString("name", null) != otherName) prefs.updateHousehold { putString("name", otherName) }
                 if (host && prefs.contains(HouseholdCheckpoint.OFFER)) refresh()
                 if (!host) {
                     val opposite = when (peer.optString("place")) { "左" -> "右"; "右" -> "左"; else -> "別室" }
@@ -378,7 +415,7 @@ internal class HouseholdController(
             settings.optBoolean("visits", true) && peer.optBoolean("visits"))
         val saved = scheduler.state.toString()
         if (!demo && saved != lastSaved) {
-            prefs.edit().putString("schedule", saved).apply()
+            prefs.updateHousehold { putString("schedule", saved) }
             lastSaved = saved
         }
         if (event != null) when (event.type) {
@@ -433,7 +470,7 @@ internal class HouseholdController(
     fun decline() { incoming = false; send(Packet("decline")); changed() }
 
     private fun saveBook() {
-        if (!demo) prefs.edit().putString("book", book.data.toString()).apply()
+        if (!demo) prefs.updateHousehold { putString("book", book.data.toString()) }
         changed()
     }
     private fun sync() {
@@ -465,7 +502,7 @@ internal class HouseholdController(
             record.diary().forEachIndexed { i, text ->
                 book.change((1 - record.lastSpeaker + i) % 2, SharedMemoryStore.edit("diary", "add", text))
             }
-            if (!demo) prefs.edit().putString("diaryDate", today).apply()
+            if (!demo) prefs.updateHousehold { putString("diaryDate", today) }
             sync()
         }
     }

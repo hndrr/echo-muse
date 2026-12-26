@@ -19,7 +19,9 @@ internal class DuoThreads(
     var pending: String? = null,
     var voice: Boolean = false,
     var presented: Boolean = false,
+    val startedAt: Long? = System.currentTimeMillis(),
 ) {
+    private var persisted = false
     var earlier: DuoThreads? = null
         private set
     var completedHash: String? = null
@@ -84,7 +86,9 @@ internal class DuoThreads(
         save(directory)
     }
 
-    private fun save(directory: File, validate: (() -> Unit)? = null) {
+    // All instances (including a reversed pair) share the same file. Serialize
+    // the full read/modify/write and any rollback with explicit removal.
+    private fun save(directory: File, validate: (() -> Unit)? = null) = synchronized(Companion) {
         if (!established.all { it } && !(pending != null && established[1 - speaker])) {
             validate?.invoke()
             return
@@ -94,27 +98,50 @@ internal class DuoThreads(
         val old = if (target.exists()) target.readText() else null
         // Always reload the other slots. A receipt, a saved live hash and a
         // successful history lookup all precede actual presentation to the user.
-        val slots = old?.let { runCatching { records(JSONObject(it), owners) }.getOrNull() }
+        val slots = old?.let { records(JSONObject(it), owners) }
             .orEmpty().toMutableList()
         val index = slots.indexOfFirst { it.ids == ids }
         if (index >= 0) slots[index] = this else {
+            // A late receipt or live caption cannot undo deletion or unpairing.
+            check(!persisted)
             check(slots.none { prior -> prior.ids.any { it in ids } })
             slots.add(0, this)
         }
         // Keep every unfinished talk, plus the last one the user actually saw.
         // A new send only replaces the previous turn on its own two threads.
         if (presented) slots.removeAll { it !== this && it.presented }
-        val contents = slots.first().encode()
-        if (slots.size > 1) contents.put("others", JSONArray().apply {
-            for (i in 1 until slots.size) put(slots[i].encode())
-        })
-        replace(target, contents.toString())
+        writeSlots(target, slots)
         try {
             validate?.invoke() // Recheck after all disk I/O, immediately before handing off the note.
         } catch (e: Exception) {
             if (old == null) Files.delete(target.toPath()) else replace(target, old)
             throw e
         }
+        persisted = true
+    }
+
+    /** Remove just the entry shown in the confirmation, even if the list has moved. */
+    fun delete(directory: File): Boolean = synchronized(Companion) {
+        val target = file(directory, owners)
+        if (!target.exists()) return false
+        val slots = records(JSONObject(target.readText()), owners).toMutableList()
+        val removed = slots.removeAll {
+            it.ids == ids && it.pending == pending && it.last == last && it.presented == presented
+        }
+        if (removed) writeSlots(target, slots)
+        removed
+    }
+
+    private fun writeSlots(target: File, slots: List<DuoThreads>) {
+        if (slots.isEmpty()) {
+            Files.delete(target.toPath())
+            return
+        }
+        val contents = slots.first().encode()
+        if (slots.size > 1) contents.put("others", JSONArray().apply {
+            for (i in 1 until slots.size) put(slots[i].encode())
+        })
+        replace(target, contents.toString())
     }
 
     private fun encode(): JSONObject {
@@ -123,6 +150,7 @@ internal class DuoThreads(
             members.put(owner, JSONObject().put("vm", vms[i]).put("thread", ids[i]).put("established", established[i]))
         }
         return JSONObject().put("members", members).put("next", owners[speaker])
+            .put("startedAt", startedAt)
             .put("pending", pending).put("voice", voice).put("presented", presented)
             .put("message", last?.messageId).put("alias", last?.replyToMessageId)
             .put("completedHash", completedHash.takeIf { last != null })
@@ -145,6 +173,21 @@ internal class DuoThreads(
             return File(directory, "duo-${UUID.nameUUIDFromBytes(key)}.json")
         }
 
+        // A pairing can occur on either side of several files. Only match
+        // member keys, never VM names, message IDs or partial owner IDs.
+        @Synchronized
+        fun removeOwner(directory: File, owner: String) {
+            if (owner.isBlank()) return
+            directory.listFiles().orEmpty().forEach { target ->
+                if (target.isFile && target.name.startsWith("duo-") && target.name.endsWith(".json")) {
+                    // A damaged file must not prevent cleanup of the other pairs.
+                    val members = runCatching { JSONObject(target.readText()).getJSONObject("members") }.getOrNull()
+                    if (members?.has(owner) == true) target.delete()
+                }
+            }
+        }
+
+        @Synchronized
         fun previous(directory: File, owners: List<String>): DuoThreads? = runCatching {
             val slots = records(JSONObject(file(directory, owners).readText()), owners)
             for (i in 1 until slots.size) slots[i - 1].earlier = slots[i]
@@ -184,7 +227,9 @@ internal class DuoThreads(
             val established = owners.map { members.getJSONObject(it).optBoolean("established", true) }
             require(established[1 - next] && (established[next] || pending != null))
             return DuoThreads(owners, ids, vms.toMutableList(), established.toMutableList(), next, receipt,
-                pending, json.optBoolean("voice"), receipt != null && json.optBoolean("presented")).also {
+                pending, json.optBoolean("voice"), receipt != null && json.optBoolean("presented"),
+                startedAt = json.optLong("startedAt").takeIf { it > 0 }).also {
+                it.persisted = true
                 it.completedHash = (json.opt("completedHash") as? String)?.takeIf { receipt != null }
             }
         }

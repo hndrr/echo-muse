@@ -185,7 +185,8 @@ class DuoChatSessionTest {
         assertNull(restored().threads.completedHash)
         assertNull(duo.unpresented)
         assertTrue(runCatching { duo.turn(pair, null) { true } }.isFailure)
-        assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
+        val failure = runCatching { restored().prepare(pair) }.exceptionOrNull() as DuoProblem
+        assertTrue(failure.explanation.contains("新しく始める"))
         assertNull(restored().threads.completedHash)
         assertEquals(1, posts(0).size)
         assertEquals(1, posts(1).size)
