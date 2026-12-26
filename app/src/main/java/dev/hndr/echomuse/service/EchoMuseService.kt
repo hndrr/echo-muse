@@ -688,7 +688,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return useAccount(account)
         }
         setReach(account, AccountReach.UNKNOWN)
-        showPendingMessage("${account.label()} につながるか確認しています")
+        showPendingMessage("接続を確認中…")
         pendingSwitch = account
         val owners = accounts
         pendingSwitchJob = scope.launch {
@@ -709,9 +709,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 useAccount(account)
                 return
             }
-            reach == AccountReach.SUSPENDED -> "${account.label()} は休止中です。muse.ai にログインすると復帰します"
-            !isNetworkOnline() -> "Wi-Fiが切断されているため、切り替えられません"
-            else -> "${account.label()} に接続できないため、切り替えませんでした"
+            reach == AccountReach.SUSPENDED -> "休止中です。muse.ai にログイン"
+            !isNetworkOnline() -> "Wi-Fi に接続してください"
+            else -> "接続できません"
         }
         showAccountMessage(message)
     }
@@ -750,7 +750,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             else -> AccountReach.UNKNOWN
         }
         if (!accounts.select(account)) {
-            showAccountMessage("選択を保存できなかったため、切り替えませんでした")
+            showAccountMessage("選択を保存できません")
             return false
         }
         selectionChanges++
@@ -793,7 +793,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (paired) {
             setReach(account, reach)
         } else {
-            val message = "${account.label()} の登録が無効になりました。もう一度追加してください"
+            val message = "登録が無効です。再登録してください"
             _state.update { it.copy(accountReach = it.accountReach - account.id,
                 accountsRevision = it.accountsRevision + 1).withAccountMessage(message) }
         }
@@ -3034,10 +3034,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             session.soundPlayCommand(player),
             Command(
                 name = "echomuse.voice_ready",
-                description = "Signal a completed first irodori WAV for the active Web chat turn.",
+                description = "Signal a completed first irodori MP3 or WAV for the active Web chat turn.",
                 required = mapOf(
                     "reply_to_message_id" to Parameter(JsonType.STRING, "Originating user message ID."),
-                    "file" to Parameter(JsonType.STRING, "WAV basename directly under irodori."),
+                    "file" to Parameter(JsonType.STRING, "MP3 or WAV basename directly under irodori."),
                 ),
             ) { params -> acceptVoiceNotice(session, ownerKey, params) },
             Command(

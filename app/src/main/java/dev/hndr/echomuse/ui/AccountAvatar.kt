@@ -10,6 +10,7 @@ import android.graphics.Outline
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import android.view.MotionEvent
+import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -22,6 +23,8 @@ import jp.nuits.muse.protocol.AvatarAssets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -63,19 +66,60 @@ private fun firstFrame(clip: File): Bitmap? {
 }
 
 // Uses the same proportions as the 420 px character on the call screen.
-internal class AccountAvatar(context: Context, private val size: Int) : FrameLayout(context) {
+internal class AccountAvatar(
+    context: Context, private val size: Int, private val animated: Boolean = false,
+) : FrameLayout(context) {
     private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val sampler = if (animated) TextureView(context).apply {
+        isOpaque = false
+        visibility = GONE
+    } else null
     private val initial = context.label("", size * 2 / 5, true).apply { setTextColor(ink) }
     private var loading: Job? = null
+    private var motion: Job? = null
+    var motionPaused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            updateMotion()
+        }
+    private var visible = false
+    private var startMotion: (() -> Job)? = null
+    private var still: Bitmap? = null
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        updateMotion()
+    }
+
+    override fun onDetachedFromWindow() {
+        visible = false
+        updateMotion()
+        if (animated) loading?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    private fun updateMotion() {
+        if (!motionPaused && visible && startMotion != null) {
+            if (motion == null) motion = startMotion?.invoke()
+        } else if (motion != null) {
+            motion?.cancel()
+            motion = null
+            image.setImageBitmap(still)
+        }
+    }
 
     init {
         setBackgroundColor(Color.WHITE)
         place(image, size * 19 / 420, size * 38 / 420, size * 382 / 420, size * 382 / 420)
+        sampler?.let { place(it, size * 19 / 420, size * 38 / 420, size * 382 / 420, size * 382 / 420) }
         addView(initial, MATCH_PARENT, MATCH_PARENT)
     }
 
     /** Dims the character unless the account can be switched to, and removes its color if it cannot. */
     fun showReach(reach: AccountReach) {
+        motionPaused = reach != AccountReach.READY
         val gone = reach == AccountReach.SUSPENDED || reach == AccountReach.UNREACHABLE
         image.colorFilter = if (gone) ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) else null
         val strength = if (reach == AccountReach.READY) 1f else 0.45f
@@ -94,11 +138,32 @@ internal class AccountAvatar(context: Context, private val size: Int) : FrameLay
 
     fun show(account: PairingAccount, scope: CoroutineScope) {
         loading?.cancel()
+        startMotion = null
+        still = null
+        updateMotion()
         image.setImageBitmap(null)
         initial.text = ""
         loading = scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { loadAvatarImage(account.avatar()) }
+            val (assets, bitmap) = withContext(Dispatchers.IO) {
+                val assets = account.avatar()
+                assets to loadAvatarImage(assets)
+            }
             image.setImageBitmap(bitmap)
+            if (sampler != null && assets.idleClip != null && bitmap != null) {
+                still = bitmap
+                startMotion = {
+                    scope.launch play@{
+                        val loop = idleAvatarLoop(assets, sampler) ?: return@play
+                        var index = 0
+                        while (isActive) {
+                            image.setImageBitmap(loop.frames[index])
+                            index = (index + 1) % loop.frames.size
+                            delay(loop.intervalMs)
+                        }
+                    }
+                }
+                updateMotion()
+            }
             if (bitmap == null) {
                 val name = account.label()
                 initial.text = name.substring(0, name.offsetByCodePoints(0, 1))
@@ -199,6 +264,7 @@ internal class CharacterCard(
                 val state = reach(it)
                 previewAvatar.show(it, scope)
                 previewAvatar.showReach(state)
+                previewReach.visibility = if (state == AccountReach.READY) View.GONE else View.VISIBLE
                 previewReach.text = state.text
                 previewReach.background = roundedBg(reachColor(state), 25f)
             }

@@ -45,6 +45,52 @@ def check_wav(directory, file):
         raise ValueError("Incomplete or invalid WAV")
 
 
+def check_audio(directory, file):
+    if file.lower().endswith(".wav"):
+        return check_wav(directory, file)
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}\.[mM][pP]3", file):
+        raise ValueError("Expected an irodori MP3 or WAV basename")
+    path = directory / file
+    if path.is_symlink() or not path.is_file() or not 44 <= path.stat().st_size <= 6 * 1024 * 1024:
+        raise ValueError("Invalid MP3 file")
+    # Validate frame boundaries even for an existing renderer without ffmpeg.
+    with path.open("rb") as stream:
+        data = stream.read(6 * 1024 * 1024 + 1)
+    if len(data) > 6 * 1024 * 1024:
+        raise ValueError("Oversized MP3")
+    pos = 0
+    if data.startswith(b"ID3"):
+        if data[3] not in (2, 3, 4) or max(data[6:10]) >= 128:
+            raise ValueError("Invalid ID3")
+        pos = 10 + sum(b << (7 * i) for i, b in enumerate(reversed(data[6:10])))
+        if data[3] == 4 and data[5] & 16:
+            pos += 10
+    samples = 0
+    layout = None
+    while pos < len(data):
+        if len(data) - pos == 128 and data[pos:pos+3] == b"TAG":
+            break
+        if pos + 4 > len(data):
+            raise ValueError("Truncated MP3")
+        sync, flags, params, mode = data[pos:pos+4]
+        ver = (flags >> 3) & 3
+        freq, index = (params >> 2) & 3, params >> 4
+        if sync != 255 or flags & 0xe6 != 0xe2 or ver == 1 or freq == 3 or index in (0, 15):
+            raise ValueError("Invalid MPEG Layer III frame")
+        hz = (44100, 48000, 32000)[freq] // {3: 1, 2: 2, 0: 4}[ver]
+        rates = ((0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320) if ver == 3 else
+                 (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160))
+        count = 1152 if ver == 3 else 576
+        samples += count
+        pos += count * 125 * rates[index] // hz + ((params >> 1) & 1)
+        current = hz, mode >> 6 == 3
+        if layout not in (None, current) or samples > 60 * hz or pos > len(data):
+            raise ValueError("Incomplete, inconsistent or overlong MP3")
+        layout = current
+    if not samples:
+        raise ValueError("Missing MP3 frames")
+
+
 def timed_params(device_id, utterance_time):
     """Use the original chat tag, never the generation time or local clock."""
     if not device_id or device_id != device_id.strip() or len(device_id) > 128:
@@ -70,7 +116,7 @@ def publish_caption(directory, device_id, utterance_time, text):
 def publish_timed(directory, device_id, utterance_time, file):
     directory = Path(directory)
     params = timed_params(device_id, utterance_time)
-    check_wav(directory, file)
+    check_audio(directory, file)
     write_notice(directory, {**params, "file": file}, version=2)
 
 
@@ -79,7 +125,7 @@ def publish(directory, reply_to_message_id, file, *, invoke=None):
     directory = Path(directory)
     if not reply_to_message_id.strip() or len(reply_to_message_id) > 512:
         raise ValueError("Missing or invalid user message ID")
-    check_wav(directory, file)
+    check_audio(directory, file)
     params = {"reply_to_message_id": reply_to_message_id, "file": file}
     write_notice(directory, params)
     if invoke is not None:
@@ -127,7 +173,7 @@ def parse_tag(tag):
     return timed_params(device, f"{day}T{clock}{offset}")
 
 
-def find_cli(explicit):
+def find_cli(explicit, *, install=False):
     if explicit:
         return explicit.absolute()
     cli = Path.home() / ".local/bin/irodori-cpu"
@@ -138,6 +184,8 @@ def find_cli(explicit):
         return Path(other).absolute()
     if cli.is_symlink() or (Path.home() / ".local/share/irodori-cpu").exists():
         raise ValueError("Check the previous installation or specify --cli")
+    if not install:
+        raise ValueError("irodori-cpu not found. Use an approved installation or specify --cli")
     script = subprocess.check_output(
         ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", INSTALLER], timeout=60)
     if hashlib.sha256(script).hexdigest() != INSTALLER_SHA256:
@@ -225,7 +273,7 @@ def seconds_left(deadline):
     return left
 
 
-def synthesize(config, voice, pace, text, pending, wav, deadline):
+def synthesize(config, voice, pace, text, pending, target, deadline):
     try:
         say(config, voice, pace, text, pending, deadline)
     except (ValueError, subprocess.CalledProcessError):
@@ -236,7 +284,16 @@ def synthesize(config, voice, pace, text, pending, wav, deadline):
         pace += FASTER
         say(config, voice, pace, text, pending, deadline)
     # The final basename never refers to a partial WAV.
-    os.link(pending, wav)
+    result = pending
+    if target.suffix == ".mp3":
+        result = pending.with_suffix(".mp3")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-n", "-i", str(pending),
+                        "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame",
+                        "-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", str(result)],
+                       check=True, timeout=seconds_left(deadline), stdout=subprocess.DEVNULL)
+        check_audio(result.parent, result.name)
+    # Only the selected format is published. The first WAV can still seed later parts.
+    os.link(result, target)
 
 
 def say(config, voice, pace, text, pending, deadline):
@@ -252,7 +309,7 @@ def say(config, voice, pace, text, pending, deadline):
             raise ValueError("Empty, truncated or overlong WAV")
 
 
-def render(directory, config, tag, text):
+def render(directory, config, tag, text, audio_format="mp3"):
     """Yield the text with its first link, then each further link once its WAV is ready."""
     turn = parse_tag(tag)
     if turn["device_id"] != config["device"]:
@@ -264,9 +321,14 @@ def render(directory, config, tag, text):
     # the caption name exclusively before starting the first transfer.
     stem = f"reply_voice{time.time_ns()}"
     caption = directory / (stem + ".txt")
-    wav = directory / (stem + ".wav")
-    if wav.exists() or wav.is_symlink():
-        raise FileExistsError("WAV name in use")
+    if audio_format not in ("mp3", "wav"):
+        raise ValueError("Unsupported voice format")
+    if audio_format == "mp3" and not shutil.which("ffmpeg"):
+        print("MP3 needs ffmpeg with libmp3lame", file=sys.stderr)
+        raise FileNotFoundError("ffmpeg")
+    target = directory / f"{stem}.{audio_format}"
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("Voice filename in use")
     with caption.open("x", encoding="utf-8") as output:
         output.write(text)
     publish_caption(directory, **turn, text=text)
@@ -276,13 +338,13 @@ def render(directory, config, tag, text):
     voice, pace = config["voice"], []
     done = 1
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
-        pending = Path(tmp) / wav.name
-        synthesize(config, voice, pace, parts[0], pending, wav, deadline)
+        pending = Path(tmp) / f"{stem}.wav"
+        synthesize(config, voice, pace, parts[0], pending, target, deadline)
         try:
-            publish_timed(directory, **turn, file=wav.name)
+            publish_timed(directory, **turn, file=target.name)
         except (ValueError, OSError):
-            print("WAV ready, using the normal link only", file=sys.stderr)
-        yield f"{text}\n{link(wav.name)}"
+            print("Audio ready, using the normal link only", file=sys.stderr)
+        yield f"{text}\n{link(target.name)}"
         try:
             if len(parts) > 1 and voice == "none":
                 # "none" draws another speaker for each request. Keep the first one.
@@ -290,8 +352,8 @@ def render(directory, config, tag, text):
                 run_cli(config, "voice", str(pending), voice, "--model", config["model"],
                         timeout=seconds_left(deadline))
             for number, part in enumerate(parts[1:MAX_PARTS], 2):
-                name = f"{stem}_{number}.wav"
-                synthesize(config, voice, pace, part, Path(tmp) / name, directory / name, deadline)
+                name = f"{stem}_{number}.{audio_format}"
+                synthesize(config, voice, pace, part, Path(tmp) / f"{stem}_{number}.wav", directory / name, deadline)
                 done = number
                 yield link(name)
         except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError) as error:
@@ -307,7 +369,7 @@ def link(name):
 
 def instructions(config):
     script = shlex.quote(str(Path(__file__).resolve()))
-    return f"""Echo Show（device_id={config["device"]}）限定。メインとサイドの両方で有効。
+    return f"""Echo Show（device_id={config["device"]}）限定。メイン、サイド、キャラトークの返信に MP3 を付ける。
 ユーザー発話の先頭にある日時と device_id のタグをそのまま使う。時刻の推測や補完はしない。
 各返信につき1回、次のコマンドの TAG に元のタグ全体を1引数で渡し、標準入力にリンクを含まない返信本文を渡す。
 本文は UTF-8 で4096バイト（日本語で約1300文字）以内。長い本文はコマンドが分割して合成するため、自分では分けない。
@@ -323,10 +385,13 @@ def voice_command():
     setup = commands.add_parser("setup")
     setup.add_argument("--device-id", required=True)
     setup.add_argument("--cli", type=Path)
+    setup.add_argument("--install", action="store_true", help="Allow the pinned irodori-cpu installer")
     setup.add_argument("--voice", type=Path)
     setup.add_argument("--model", default=DEFAULT_MODEL)
     commands.add_parser("rules")
-    commands.add_parser("reply").add_argument("--tag", required=True)
+    reply = commands.add_parser("reply")
+    reply.add_argument("--tag", required=True)
+    reply.add_argument("--format", choices=("mp3", "wav"), default="mp3")
     commands.add_parser("update").add_argument("--check", action="store_true")
     args = parser.parse_args()
     directory = Path.home() / "irodori"
@@ -336,7 +401,7 @@ def voice_command():
             raise ValueError("Invalid device ID")
         if args.voice and not args.voice.is_file():
             raise ValueError("Expected a local voice file")
-        cli = find_cli(args.cli)
+        cli = find_cli(args.cli, install=args.install)
         # Keep the installer's symlink: update replaces its versioned target.
         config = dict(device=args.device_id, cli=str(cli), model=args.model,
                       voice=str(args.voice.resolve(strict=True)) if args.voice else "none")
@@ -361,7 +426,7 @@ def voice_command():
     text = sys.stdin.read().strip()
     printed = False
     try:
-        for lines in render(directory, config, args.tag, text):
+        for lines in render(directory, config, args.tag, text, args.format):
             # Whatever stops this command later, the finished links are already out.
             printed = True
             print(lines, flush=True)
@@ -398,4 +463,4 @@ if __name__ == "__main__":
     elif args.message_id and args.file:
         publish(args.directory, args.message_id, args.file)
     else:
-        parser.error("Specify --init or a user message ID and WAV basename")
+        parser.error("Specify --init or a user message ID and MP3 or WAV basename")

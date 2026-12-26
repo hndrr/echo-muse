@@ -17,14 +17,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 
-private const val MAX_WAV_BYTES = 6 * 1024 * 1024
+internal const val MAX_VOICE_BYTES = 6 * 1024 * 1024
 private const val BLOCK = 8192
 // A bounded transfer can complete within its network timeout even during a long reply.
-internal const val VM_VOICE_BUFFER = MAX_WAV_BYTES / BLOCK
+internal const val VM_VOICE_BUFFER = MAX_VOICE_BYTES / BLOCK
 private const val MAX_VOICE_MS = 60_000
 
 /** Only VM-local files directly under irodori. Never resolve a URL supplied by chat. */
-private const val FILE = """[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}\.[wW][aA][vV]"""
+private const val FILE = """[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}\.(?:[wW][aA][vV]|[mM][pP]3)"""
 private val filename = Regex(FILE)
 internal fun isVmVoiceFilename(name: String) = filename.matches(name)
 private val voiceAttachment = Regex(
@@ -32,8 +32,16 @@ private val voiceAttachment = Regex(
         """|(?m:^[ \t]*<?sandbox:/{1,2}irodori/($FILE)>?[ \t]*$)""",
 )
 
-internal fun irodoriFiles(text: String): Sequence<String> =
-    voiceAttachment.findAll(text).map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.distinct()
+// Two encodings of the same clip must not repeat a sentence.
+internal fun irodoriFiles(text: String): Sequence<String> {
+    val clips = linkedMapOf<String, String>()
+    for (match in voiceAttachment.findAll(text)) {
+        val file = match.groupValues[1].ifEmpty { match.groupValues[2] }
+        val stem = file.substringBeforeLast('.')
+        if (stem !in clips || file.endsWith(".mp3", ignoreCase = true)) clips[stem] = file
+    }
+    return clips.values.asSequence()
+}
 
 internal class VmVoiceNotFound : IOException("VM audio not found")
 
@@ -43,8 +51,8 @@ internal fun LinkSession.vmVoiceChunks(file: String): Flow<ByteArray> = flow {
         val stream = openStreamRequest("GET", "/fs/raw/irodori/$file", listOf(
             NoiseHeader("x-request-id", UUID.randomUUID().toString()),
             NoiseHeader("x-app-id", "musegadget"),
-            NoiseHeader("Range", "bytes=0-${MAX_WAV_BYTES - 1}"),
-        ), maxBufferBytes = MAX_WAV_BYTES)
+            NoiseHeader("Range", "bytes=0-${MAX_VOICE_BYTES - 1}"),
+        ), maxBufferBytes = MAX_VOICE_BYTES)
         try {
             stream.halfClose()
             val status = stream.awaitStatus()
@@ -59,17 +67,20 @@ internal fun LinkSession.vmVoiceChunks(file: String): Flow<ByteArray> = flow {
                     throw IOException("Incomplete VM audio")
                 size
             } else length
-            if (total != null && total !in 44..MAX_WAV_BYTES) throw IOException("Invalid audio size")
+            if (total != null && total !in 44..MAX_VOICE_BYTES) throw IOException("Invalid audio size")
             var received = 0
+            val mp3 = file.endsWith(".mp3", ignoreCase = true)
             val pending = Buffer()
             while (true) {
                 val chunk = stream.readChunk() ?: break
-                if (chunk.size > (total ?: MAX_WAV_BYTES) - received) throw IOException("VM audio too large")
+                if (chunk.size > (total ?: MAX_VOICE_BYTES) - received) throw IOException("VM audio too large")
                 received += chunk.size
-                if (chunk.size >= BLOCK && pending.size == 0L) emit(chunk)
+                // At 64 kbps a full 8 KiB block holds a whole second of speech.
+                val threshold = if (mp3 && received <= BLOCK) 1024 else BLOCK
+                if (chunk.size >= threshold && pending.size == 0L) emit(chunk)
                 else {
                     pending.write(chunk)
-                    if (pending.size >= BLOCK) emit(pending.readByteArray())
+                    if (pending.size >= threshold) emit(pending.readByteArray())
                 }
             }
             if (received < 44 || total != null && total != received) throw IOException("Incomplete VM audio")
@@ -85,7 +96,7 @@ internal fun vmWavSize(bytes: ByteArray): Int {
     if (bytes.size < 44 || wav.getInt(0) != 0x46464952 || wav.getInt(8) != 0x45564157)
         throw IOException("Invalid RIFF/WAVE")
     val size = wav.getInt(4) + 8
-    if (size !in 44..MAX_WAV_BYTES) throw IOException("Invalid RIFF length")
+    if (size !in 44..MAX_VOICE_BYTES) throw IOException("Invalid RIFF length")
     return size
 }
 
@@ -102,7 +113,7 @@ private class MemoryWav(private val bytes: ByteArray) : MediaDataSource() {
 }
 
 /** Let Android decode the WAV at its original rate (typically 48 kHz). No temporary file. */
-internal suspend fun playEncodedWav(bytes: ByteArray) = withContext(Dispatchers.Main.immediate) {
+internal suspend fun playEncodedWav(bytes: ByteArray, onStarted: () -> Unit = {}) = withContext(Dispatchers.Main.immediate) {
     val player = MediaPlayer()
     val done = CompletableDeferred<Unit>()
     try {
@@ -118,6 +129,7 @@ internal suspend fun playEncodedWav(bytes: ByteArray) = withContext(Dispatchers.
                 try {
                     if (it.duration !in 1..MAX_VOICE_MS) throw IOException("Invalid VM audio duration")
                     it.start()
+                    onStarted()
                 } catch (e: Exception) {
                     done.completeExceptionally(e)
                 }

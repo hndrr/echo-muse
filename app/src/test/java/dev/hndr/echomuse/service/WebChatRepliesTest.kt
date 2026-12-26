@@ -49,6 +49,17 @@ class WebChatRepliesTest {
         assertNull(feed("message.assistant", "b", "他の人へ"))
     }
 
+    @Test fun mp3IsSharedBetweenTheNoticeAndTheFinalReply() = runBlocking {
+        replies = WebChatReplies(ChatReceipt("mine", "main"), FirstVoice(this) { flowOf(it.toByteArray()) })
+        val early = replies.earlyVoice("reply_voice123.mp3")!!
+        assertEquals("reply_voice123.mp3", String(early.voices.single().single()))
+        val reply = feed("message.assistant", "a",
+            "本文。[voice](sandbox://irodori/reply_voice123.wav)[voice](sandbox://irodori/reply_voice123.mp3)", "mine")!!
+        assertEquals("本文。", reply.text)
+        assertTrue(reply.voices.isEmpty())
+        assertNull(replies.earlyVoice("reply_voice123.mp3"))
+    }
+
     @Test fun vmVoiceCanArriveAfterTheCaptionAndIsNeverPlayedTwice() = runBlocking {
         val requested = mutableListOf<String>()
         replies = WebChatReplies(ChatReceipt("mine", "main"), FirstVoice(this) { file ->

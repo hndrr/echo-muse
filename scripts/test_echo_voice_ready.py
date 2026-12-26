@@ -23,6 +23,22 @@ class VoiceNoticeTest(unittest.TestCase):
         self.assertEqual([("echomuse.voice_ready", expected)], calls)
         self.assertEqual({"version": 1, **expected}, json.loads(self.marker.read_bytes()))
 
+    def test_mp3_notifications_require_a_complete_local_clip(self):
+        file = self.directory / "voice.mp3"
+        frame = bytes.fromhex("fff384c0") + bytes(188)
+        file.write_bytes(frame * 2)
+        publish(self.directory, "mine", file.name)
+        self.assertEqual(file.name, json.loads(self.marker.read_bytes())["file"])
+        publish_timed(self.directory, "echo", "2024-01-01T09:00:30+09:00", file.name)
+        previous = self.marker.read_bytes()
+        for bad in (frame[:-1], frame + b"!", bytes(192), frame * 2501):
+            file.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                publish(self.directory, "mine", file.name)
+            self.assertEqual(previous, self.marker.read_bytes())
+        with self.assertRaises(ValueError):
+            publish(self.directory, "mine", "../voice.mp3")
+
     def test_bad_notice_cannot_replace_the_marker(self):
         self.wav.write_bytes(b"RIFF" + (120).to_bytes(4, "little") + b"WAVE" + bytes(32))
         for parent, name in [("mine", self.wav.name), (" ", "a.wav"), ("mine", "../x.wav")]:
