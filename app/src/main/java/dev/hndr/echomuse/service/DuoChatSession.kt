@@ -83,7 +83,7 @@ internal class DuoChatSession(
             // openSideChat opens and discards a subscription. Let recovery consume any
             // replayed completion first, then check existence before relaying anything.
             val reply = participant(link, author)
-                .confirmed(author, last, threads.completedHash, threads.textConfirmed)
+                .confirmed(author, last, threads.completedHash)
                 ?: throw DuoProblem("前回の返信を確認できません。時間をおいて再開してください。")
             if (wasEstablished) requireThread(author)
             previous = reply.copy(transcript = row?.transcript?.takeIf { threads.voice })
@@ -116,6 +116,8 @@ internal class DuoChatSession(
         mayUpload: () -> Boolean = { true },
         current: () -> Boolean,
     ): DuoReply {
+        // A failed recovery must never fall through to a new POST.
+        check(!started || previous != null)
         val index = next
         val requestId = UUID.randomUUID().toString()
         val message = prompt(wav != null) + "\n" + duoMarker(requestId)
@@ -140,7 +142,8 @@ internal class DuoParticipant(
 ) {
     private fun ChatReceipt.captionHash(text: String): String {
         val bytes = "$sessionId\u0000$messageId\u0000$text".toByteArray()
-        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+        // Unversioned hashes may have been minted from repeated progress rows.
+        return "live-v1:" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
 
     suspend fun reply(
@@ -175,7 +178,7 @@ internal class DuoParticipant(
     // SDK history binds the device, thread, user receipt and execution. A live preview or a
     // parentless message from another client must never become a cross-account post.
     suspend fun confirmed(
-        index: Int, receipt: ChatReceipt, completedHash: String? = null, textConfirmed: Boolean = false,
+        index: Int, receipt: ChatReceipt, completedHash: String? = null,
         completion: RelayCompletion? = null, current: () -> Boolean = { true },
     ): DuoReply? {
         suspend fun read(): DuoReply? {
@@ -184,12 +187,12 @@ internal class DuoParticipant(
             return DuoReply(index, text, irodoriFiles(body).take(8).toList())
         }
 
-        fun verified(reply: DuoReply) = reply.files.isNotEmpty() || textConfirmed ||
+        fun verified(reply: DuoReply) = reply.files.isNotEmpty() ||
             completion?.liveText == reply.text || completedHash != null && completedHash == receipt.captionHash(reply.text)
 
         // First try the saved proof. Replaying a missed status can take three
         // seconds by itself, so it must not consume the post-completion read budget.
-        val evidence = if (completion != null) completion else {
+        val replay = if (completion?.liveText != null) null else {
             val first = withTimeoutOrNull(5_000) {
                 while (current()) {
                     read()?.let { return@withTimeoutOrNull it }
@@ -207,19 +210,17 @@ internal class DuoParticipant(
         }
 
         return withTimeoutOrNull(5_000) {
-            var previous: String? = null
             while (current()) {
                 val reply = read()
                 if (reply != null) {
                     if (verified(reply)) return@withTimeoutOrNull reply
-                    // Only matching reads begun after a status-only completion count.
-                    // Keep checking the saved proof too, in case history was behind.
-                    if (evidence != null && (evidence.liveText ?: previous) == reply.text) {
+                    // The SDK has no revision joining a bare status to the last
+                    // assistant row. Even identical reads can be cached progress.
+                    if (replay?.liveText == reply.text) {
                         rememberCompletion(receipt, receipt.captionHash(reply.text))
                         return@withTimeoutOrNull reply
                     }
                 }
-                previous = reply?.text
                 delay(500)
             }
             null

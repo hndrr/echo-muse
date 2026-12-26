@@ -172,12 +172,18 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     private fun start() {
         if (!validFor(EchoMuseRuntime.state.value.pairedOwnerKey)) return close()
         val threads = if (continuing) previous ?: return else DuoThreads(ids)
-        val earlier = threads.earlier
-        if (earlier == null) return startWith(threads)
-        dialog = AlertDialog.Builder(context).setTitle("最新の対談の送信結果が未確認です")
-            .setItems(arrayOf("最新の対談の送信結果を確認する", "その前の対談を続ける")) { _, index ->
-                startWith(if (index == 0) threads else earlier)
-            }.show()
+        val choices = threads.choices
+        if (choices.size == 1) return startWith(threads)
+        val labels = choices.mapIndexed { i, saved ->
+            val which = if (i == 0) "最新の対談" else "${i + 1}件目の対談"
+            when {
+                saved.pending != null -> "${which}の送信結果を確認する"
+                !saved.presented -> "${which}の返信を確認する"
+                else -> "${which}を続ける"
+            }
+        }
+        dialog = AlertDialog.Builder(context).setTitle("再開する対談を選ぶ（新しい順）")
+            .setItems(labels.toTypedArray()) { _, index -> startWith(choices[index]) }.show()
     }
 
     private fun startWith(threads: DuoThreads) {
