@@ -192,6 +192,143 @@ class DuoChatSessionTest {
         assertTrue(posts(1).isEmpty())
     }
 
+    @Test fun historyProgressKeepsTheOriginalSubscriptionOpenForASlowFirstAnswer() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        val ready = java.util.concurrent.atomic.AtomicBoolean()
+        val snapshot = CompletableDeferred<Unit>()
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> "\n"
+                json.contains("chat_events") && !ready.get() -> {
+                    snapshot.complete(Unit)
+                    json.withoutVoice().replace("返信0-1", "調べるね。")
+                }
+                else -> json
+            }
+        }
+        coroutineScope {
+            val turn = async { duo.turn(pair, null) { true } }
+            withTimeout(5_000) { snapshot.await() }
+            // A read-only replay may open a second stream. The original must still be listening.
+            val live = checkNotNull(server.finishChat)
+            delay(10_000)
+            assertTrue(turn.isActive)
+            ready.set(true)
+            val id = duo.threads.ids[0]
+            live("""{"type":"event","event":"message.assistant","payload":{"session_id":"$id","message_id":"a-1","reply_to_message_id":"u-a-1","display_text":"返信0-1 [voice](sandbox://irodori/a.wav)"}}""" +
+                "\n" + completed(0))
+            assertEquals(DuoReply(0, "返信0-1", listOf("a.wav")), withTimeout(5_000) { turn.await() })
+        }
+        assertEquals(1, posts(0).size)
+        assertTrue(posts(1).isEmpty())
+        assertTrue(server.requests.none { it.startsWith("/fs/") })
+    }
+
+    @Test fun firstHistoryRecheckFindsTheReplacementLinkEvenWhenBothStreamsStayQuiet() = links { pair ->
+        val server = servers[0]
+        val original = server.answer
+        var first = true
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> "\n"
+                json.contains("chat_events") && first -> {
+                    first = false
+                    json.withoutVoice().replace("返信0-1", "調べるね。")
+                }
+                else -> json
+            }
+        }
+        val reply = withTimeout(10_000) { duo.turn(pair, null) { true } }
+        assertEquals(DuoReply(0, "返信0-1", listOf("a.wav")), reply)
+        assertEquals(1, posts(0).size)
+        assertTrue(server.requests.none { it.startsWith("/fs/") })
+    }
+
+    @Test fun statusAloneCannotPersistTheOpeningSnapshotEvenIfHistoryLags() = links { pair ->
+        duo.turn(pair, null) { true }
+        val server = servers[1]
+        val original = server.answer
+        val snapshot = CompletableDeferred<Unit>()
+        var reads = 0
+        server.holdChatOpen = true
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> "\n"
+                json.contains("chat_events") && ++reads <= 2 -> {
+                    snapshot.complete(Unit)
+                    json.withoutVoice().replace("返信1-1", "調べるね。")
+                }
+                else -> json.withoutVoice()
+            }
+        }
+        coroutineScope {
+            val turn = async { duo.turn(pair, null) { true } }
+            withTimeout(5_000) { snapshot.await() }
+            checkNotNull(server.finishChat)(completed(1))
+            assertEquals(DuoReply(1, "返信1-1", emptyList()), withTimeout(8_000) { turn.await() })
+        }
+        assertNotNull(restored().threads.completedHash)
+        server.holdChatOpen = false
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals("返信1-1", retry.unpresented?.text)
+        assertEquals(1, posts(1).size)
+        assertEquals(1, posts(0).size)
+    }
+
+    @Test fun replayedStatusRechecksHistoryBeforeSavingTheCaption() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val server = servers[1]
+        val original = server.answer
+        var reads = 0
+        var status = completed(1)
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to when {
+                json.contains("先行字幕") -> status
+                json.contains("chat_events") && ++reads == 1 -> json.withoutVoice().replace("返信1-1", "調べるね。")
+                else -> json.withoutVoice()
+            }
+        }
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals("返信1-1", retry.unpresented?.text)
+        assertNotNull(restored().threads.completedHash)
+        status = "\n"
+        val again = restored()
+        again.prepare(pair)
+        assertEquals(retry.unpresented, again.unpresented)
+        assertEquals(1, posts(1).size)
+    }
+
+    @Test fun aStaleSavedHashCanBeRepairedOnlyWithMatchingCompletionEvidence() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        duo.threads.confirmText(files.root, checkNotNull(duo.threads.last), "stale")
+        val server = servers[1]
+        val original = server.answer
+        var status = completed(1, "other")
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) status else json.withoutVoice()
+        }
+        assertTrue(runCatching { restored().prepare(pair) }.exceptionOrNull() is DuoProblem)
+        assertEquals("stale", restored().threads.completedHash)
+        status = completed(1)
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals("返信1-1", retry.unpresented?.text)
+        assertNotNull(restored().threads.completedHash)
+        assertNotEquals("stale", restored().threads.completedHash)
+        assertEquals(1, posts(1).size)
+        assertEquals(1, posts(0).size)
+    }
+
     @Test fun aQuietFirstHistoryCaptionAloneCannotAuthorizeForwarding() = links { pair ->
         val server = servers[0]
         val original = server.answer
@@ -200,8 +337,14 @@ class DuoChatSessionTest {
             val (code, json) = checkNotNull(original(body))
             code to if (json.contains("先行字幕")) "\n" else json.withoutVoice()
         }
-        val error = runCatching { withTimeout(12_000) { duo.turn(pair, null) { true } } }.exceptionOrNull()
-        assertTrue("Expected a bounded confirmation failure, got $error", error is DuoProblem)
+        // Exercise the receive deadline without waiting the production two minutes.
+        val chat = WebChatSession(duo.threads.owners[0], sideSessionId = duo.threads.ids[0])
+        val input = ChatInput.Relay("温泉", null, {}, { _, _ -> fail("Silence is not completion") }) {}
+        val error = runCatching {
+            pair[0].webChat(input, chat, { true }, {}, timeoutMs = 7_000)
+        }.exceptionOrNull()
+        assertTrue(error is java.io.IOException)
+        assertEquals("Chat reply timed out", error?.message)
         assertNull(duo.unpresented)
         assertEquals(1, posts(0).size)
         assertTrue(posts(1).isEmpty())

@@ -131,7 +131,7 @@ class WebChatRepliesTest {
         assertEquals(2, reads)
     }
 
-    @Test fun historyAndCompletionMustBelongToTheSameReceiptInEitherOrder() {
+    @Test fun historyCannotSupplyTheBodyOfAStatusOnlyCompletionInEitherOrder() {
         val ack = ChatReceipt("mine", "side", isThread = true)
         fun status(parent: String) = JSONObject("""{"type":"event","event":"task.status",
             "payload":{"session_id":"side","reply_to_message_id":"$parent","status":"completed"}}""")
@@ -144,17 +144,18 @@ class WebChatRepliesTest {
             if (statusFirst) replies.feed(status("mine"))
             assertNull(replies.catchUp(ack.copy(messageId = "different"), snapshot))
             assertFalse(replies.complete)
-            assertNull(replies.completedText)
+            assertNull(replies.completion?.liveText)
             assertEquals("答え", replies.catchUp(ack, snapshot)?.text)
             if (!statusFirst) {
                 replies.feed(status("different"))
                 assertFalse(replies.complete)
-                assertNull(replies.completedText)
+                assertNull(replies.completion?.liveText)
                 assertFalse(replies.canSettle)
                 replies.feed(status("mine"))
             }
-            assertTrue(replies.complete)
-            assertEquals("答え", replies.completedText)
+            assertFalse(replies.complete)
+            assertTrue(replies.canSettle)
+            assertEquals(RelayCompletion(null), replies.completion)
         }
     }
 
@@ -164,14 +165,21 @@ class WebChatRepliesTest {
             feed(JSONObject("""{"type":"event","event":"message.assistant",
                 "payload":{"session_id":"side","message_id":"a","reply_to_message_id":"mine","display_text":"途中"}}"""))
         }
-        replies = WebChatReplies(ack, fresh = true)
-        replies.catchUp(ack, snapshot)
-        feed("message.assistant", "a", "答え", "mine", "side")
-        assertNull(replies.completedText)
-        replies.feed(JSONObject("""{"type":"event","event":"task.status",
-            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"completed"}}"""))
-        assertEquals("答え", replies.completedText)
-        assertTrue(replies.complete)
+        val status = JSONObject("""{"type":"event","event":"task.status",
+            "payload":{"session_id":"side","reply_to_message_id":"mine","status":"completed"}}""")
+        for (statusFirst in listOf(false, true)) {
+            replies = WebChatReplies(ack, fresh = true)
+            replies.catchUp(ack, snapshot)
+            if (statusFirst) replies.feed(status)
+            assertFalse(replies.complete)
+            feed("message.assistant", "a", "答え", "mine", "side")
+            if (!statusFirst) {
+                assertNull(replies.completion)
+                replies.feed(status)
+            }
+            assertEquals("答え", replies.completion?.liveText)
+            assertTrue(replies.complete)
+        }
     }
 
     @Test fun relayDefersFileReadsWithoutSettlingOnProgressText() = runBlocking {

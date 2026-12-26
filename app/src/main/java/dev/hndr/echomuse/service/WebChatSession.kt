@@ -32,7 +32,7 @@ internal sealed interface ChatInput {
         val prompt: String,
         val wav: ByteArray?,
         val beforeSend: () -> Unit,
-        val completed: (ChatReceipt, String) -> Unit,
+        val completed: (ChatReceipt, RelayCompletion) -> Unit,
         val acknowledged: (ChatReceipt) -> Unit,
     ) : ChatInput
     enum class Invitation(val message: String) : ChatInput {
