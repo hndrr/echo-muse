@@ -19,8 +19,11 @@ import java.util.UUID
 internal fun clearHousehold(context: Context, scope: CoroutineScope, owner: String) {
     if (owner.isBlank()) return
     val prefs = context.getSharedPreferences("household-$owner", Context.MODE_PRIVATE)
-    val alias = prefs.getString("alias", null)
-    prefs.edit().clear().apply()
+    val alias = synchronized(prefs) {
+        val key = prefs.getString("alias", null)
+        prefs.edit().clear().apply()
+        key
+    }
     if (alias != null) scope.launch(Dispatchers.IO) {
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) }
     }

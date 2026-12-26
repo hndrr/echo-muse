@@ -22,6 +22,7 @@ internal class HouseholdMuse(
     private val allowed: (JSONObject) -> Boolean,
 ) : HouseholdDevice {
     private val runtime get() = EchoMuseRuntime
+    private val account = runtime.selectedAccount()
     private var link: LinkSession? = null
     var session: WebChatSession? = null
         private set
@@ -68,8 +69,10 @@ internal class HouseholdMuse(
 
     override fun checkpoint(spec: JSONObject, next: Int, count: Int, participated: Boolean) {
         if (!spec.optBoolean("manual") || (count < 2 && spec.optString("resume").isEmpty())) return
-        prefs.edit().putString("resume", spec.getString("session") + "/" + count + "/" + next)
-            .putString("thread", thread).putString("vm", link?.vmId).putBoolean("participated", participated).apply()
+        synchronized(prefs) {
+            prefs.edit().putString("resume", spec.getString("session") + "/" + count + "/" + next)
+                .putString("thread", thread).putString("vm", link?.vmId).putBoolean("participated", participated).apply()
+        }
     }
 
     override fun render() = redraw()
@@ -112,7 +115,10 @@ internal class HouseholdMuse(
             if (verify) check(own.openSideChat(localThread).exists)
             DuoParticipant(own, owner).reply(side, localThread, existing, text, note?.bytes,
                 current = { current(chat, own) }, beforeSend = {
-                    val saved = prefs.all["resume"] as? String
+                    val checkpoint = prefs.all
+                    val saved = checkpoint["resume"] as? String
+                    val alias = checkpoint["alias"] as? String
+                    val savedThread = checkpoint["thread"] as? String
                     fun validate() {
                         check(current(chat, own))
                         note?.requireUpload { canHear() && chat.participating && epoch == chat.recordingEpoch }
@@ -122,11 +128,19 @@ internal class HouseholdMuse(
                     // Do not erase another conversation's key before this one is resumable.
                     if (saved != null && (resume.isNotEmpty() && saved == resume ||
                             sessionId.isNotEmpty() && saved.startsWith("$sessionId/"))) {
-                        check(prefs.edit().remove("resume").commit())
                         try {
-                            validate() // A pause or mute may have arrived during the disk write.
-                        } catch (e: RecordingDiscarded) {
-                            check(prefs.edit().putString("resume", saved).commit())
+                            check(prefs.edit().remove("resume").commit())
+                            validate() // The chat or recording may have ended during the disk write.
+                        } catch (e: Exception) {
+                            // No POST yet. Serialize rollback with unlink and newer checkpoints.
+                            synchronized(prefs) {
+                                val now = prefs.all
+                                if (alias != null && now["alias"] == alias && now["pin"] != null &&
+                                    now["thread"] == savedThread && now["resume"] == null &&
+                                    account.store.pairingMatchesOwner(owner)) {
+                                    check(prefs.edit().putString("resume", saved).commit())
+                                }
+                            }
                             throw e
                         }
                     }

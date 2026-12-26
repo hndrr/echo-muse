@@ -439,14 +439,35 @@ class ControlLinkTest {
     @Test fun aFreshHouseholdPostLeavesAnotherSessionsCheckpointAlone() =
         householdPost(resuming = false, checkpoint = false)
 
-    private fun householdPost(resuming: Boolean, checkpoint: Boolean = true) = runBlocking {
+    @Test fun closedChatDuringResumeRemovalRestoresTheUnsentCheckpoint() =
+        householdPost(resuming = true, interruption = Interruption.CLOSE)
+
+    @Test fun closedChatDuringFreshCheckpointRemovalRestoresTheUnsentCheckpoint() =
+        householdPost(resuming = false, interruption = Interruption.CLOSE)
+
+    @Test fun householdUnlinkDuringRevocationCannotResurrectTheCheckpoint() =
+        householdPost(resuming = true, interruption = Interruption.UNLINK)
+
+    @Test fun lostPairingDuringResumeRemovalCannotResurrectTheCheckpoint() =
+        householdPost(resuming = false, interruption = Interruption.UNPAIR)
+
+    @Test fun newerHouseholdCheckpointSurvivesAnOlderRevokedUpload() =
+        householdPost(resuming = true, interruption = Interruption.NEWER)
+
+    private enum class Interruption { CLOSE, UNLINK, UNPAIR, NEWER }
+
+    private fun householdPost(
+        resuming: Boolean, checkpoint: Boolean = true, interruption: Interruption? = null,
+    ) = runBlocking {
         val accounts = PairingAccounts(files.root)
         accounts.selected.store.saveSdkToken(checkNotNull(store.loadSdkToken()))
         store = accounts.selected.store
         savePairing("A")
         runtime.attachAccountsForTest(accounts)
         val saved = java.util.concurrent.ConcurrentHashMap<String, Any>(
-            mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side))
+            mapOf("resume" to "previous/2/1", "vm" to FakeMuse.VM, "thread" to side,
+                "pin" to "pin-A", "alias" to "alias-A"))
+        var onRemove: (() -> Unit)? = null
         val type = SharedPreferences::class.java
         val changes = mutableMapOf<String, Any?>()
         val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
@@ -458,7 +479,9 @@ class ControlLinkTest {
                 "remove" -> { changes[args[0] as String] = null; proxy }
                 "apply", "commit" -> {
                     changes.forEach { (key, value) -> if (value == null) saved.remove(key) else saved[key] = value }
+                    val removing = "resume" in changes && changes["resume"] == null
                     changes.clear()
+                    if (removing) onRemove?.invoke()
                     true
                 }
                 else -> error("Unexpected preference call: ${method.name}")
@@ -485,6 +508,28 @@ class ControlLinkTest {
                     }
                     else -> 404 to ""
                 }
+            }
+            if (interruption != null) {
+                var valid = true
+                onRemove = {
+                    when (interruption) {
+                        Interruption.CLOSE -> runtime.endWebChat(checkNotNull(device.session))
+                        Interruption.UNLINK -> { saved.clear(); valid = false }
+                        Interruption.UNPAIR -> store.unpair()
+                        Interruption.NEWER -> { saved["resume"] = "new/4/0"; valid = false }
+                    }
+                }
+                val note = HouseholdNote(byteArrayOf(1), false) { valid }
+                val failure = runCatching { device.generate(2, "hello", "", note) }.exceptionOrNull()
+                assertTrue(if (valid) failure is IllegalStateException else failure is RecordingDiscarded)
+                assertTrue(muse.requests.none { it.startsWith("/chat/stream ") })
+                when (interruption) {
+                    Interruption.CLOSE -> assertEquals(expected, saved["resume"])
+                    Interruption.UNLINK -> assertTrue(saved.isEmpty())
+                    Interruption.UNPAIR -> assertNull(saved["resume"])
+                    Interruption.NEWER -> assertEquals("new/4/0", saved["resume"])
+                }
+                return@runBlocking
             }
             val revoked = HouseholdNote(byteArrayOf(1), false) { false }
             val discarded = runCatching { device.generate(2, "hello", "", revoked) }
