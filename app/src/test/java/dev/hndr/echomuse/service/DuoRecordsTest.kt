@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 
@@ -26,6 +27,93 @@ class DuoRecordsTest {
     }
 
     private fun choices() = DuoThreads.previous(files.root, owners)?.choices.orEmpty()
+
+    @Test fun emptyFileNeverBlocksTheSecondSpeakerOrBecomesAResumeCandidate() {
+        val stale = pending()
+        val target = files.root.listFiles()!!.single()
+        target.writeText("")
+        val fresh = pending() // Save directly, even without opening the picker first.
+        val backup = files.root.listFiles()!!.single { it != target }
+        assertEquals(0L, backup.length())
+        assertEquals(fresh.pending, choices().single().pending)
+        assertThrows(IllegalStateException::class.java) {
+            stale.accepted(files.root, ChatReceipt("late", stale.ids[1], isThread = true))
+        }
+        fresh.accepted(files.root, ChatReceipt("second", fresh.ids[1], isThread = true))
+        assertEquals("second", choices().single().last?.messageId)
+        assertTrue(choices().single().delete(files.root))
+        assertTrue(choices().isEmpty())
+        assertTrue(backup.isFile)
+        DuoThreads.removeOwner(files.root, "not-a")
+        assertTrue(backup.exists())
+        DuoThreads.removeOwner(files.root, "b")
+        assertFalse(backup.exists())
+    }
+
+    @Test fun repeatedCorruptionKeepsOneExactBackupAcrossAccountOrderAndAbortedSend() {
+        pending()
+        val target = files.root.listFiles()!!.single()
+        val damaged = target.readBytes().dropLast(7).toByteArray()
+        target.writeBytes(damaged)
+        assertNull(DuoThreads.previous(files.root, owners.reversed()))
+        assertFalse(target.exists())
+        val backup = files.root.listFiles()!!.single()
+        assertArrayEquals(damaged, backup.readBytes())
+        pending()
+        val latest = """{"members":{"a":""".toByteArray()
+        target.writeBytes(latest)
+        val fresh = DuoThreads(owners).apply {
+            bind(listOf("vm-a", "vm-b"))
+            accepted(files.root, ChatReceipt("first", ids[0], isThread = true))
+        }
+        var checks = 0
+        assertThrows(RecordingDiscarded::class.java) {
+            fresh.sending(files.root, withVoice = true) { if (++checks == 2) throw RecordingDiscarded() }
+        }
+        assertNull(fresh.pending)
+        assertFalse(target.exists())
+        assertEquals(listOf(backup), files.root.listFiles()!!.toList())
+        assertArrayEquals(latest, backup.readBytes())
+        fresh.sending(files.root)
+        assertEquals(fresh.pending, choices().single().pending)
+        assertArrayEquals(latest, backup.readBytes())
+        DuoThreads.removeOwner(files.root, "a")
+        assertTrue(files.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun failedQuarantineNeverOverwritesTheDamagedFileOrStagesASend() {
+        pending()
+        val target = files.root.listFiles()!!.single()
+        target.writeText("")
+        assertNull(DuoThreads.previous(files.root, owners))
+        val backup = files.root.listFiles()!!.single()
+        assertTrue(backup.delete())
+        assertTrue(backup.mkdir()) // Force the atomic move to fail.
+        val broken = "{".toByteArray()
+        target.writeBytes(broken)
+        val fresh = DuoThreads(owners).apply {
+            bind(listOf("vm-a", "vm-b"))
+            accepted(files.root, ChatReceipt("first", ids[0], isThread = true))
+        }
+        assertThrows(IOException::class.java) { fresh.sending(files.root) }
+        assertNull(fresh.pending)
+        assertArrayEquals(broken, target.readBytes())
+        assertTrue(backup.delete())
+        fresh.sending(files.root)
+        assertArrayEquals(broken, backup.readBytes())
+        assertEquals(fresh.pending, choices().single().pending)
+    }
+
+    @Test fun aBadIndividualRowDoesNotQuarantineAnEntireReadableList() {
+        val earlier = pending()
+        pending()
+        val target = files.root.listFiles()!!.single()
+        target.writeText(JSONObject(target.readText()).put("next", "unknown").toString())
+        assertEquals(earlier.pending, choices().single().pending)
+        val fresh = pending()
+        assertEquals(listOf(fresh.pending, earlier.pending), choices().map { it.pending })
+        assertEquals(listOf(target), files.root.listFiles()!!.toList())
+    }
 
     @Test fun pickerDistinguishesSameSecondStartsAndDeletesOnlyTheChosenMissingSend() {
         val lost = List(50) { pending() }

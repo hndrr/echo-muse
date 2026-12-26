@@ -7,6 +7,7 @@ import jp.nuits.muse.protocol.ChatReceipt
 import jp.nuits.muse.protocol.MuseVmEntry
 import jp.nuits.muse.protocol.SavedPairing
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -85,6 +86,31 @@ class PairingCleanupTest {
             late.accepted(files.root, ChatReceipt("late", late.ids[1], isThread = true))
         }
         assertRemovedOnly(a)
+    }
+
+    @Test fun unpairFindsCorruptPairFilesByNameAndPreservesOtherPairsAndBackups() {
+        val targets = files.root.listFiles()!!.filter { it.name.startsWith("duo-") }
+        fun pair(x: String, y: String) = targets.single {
+            val members = JSONObject(it.readText()).getJSONObject("members")
+            members.has(x) && members.has(y)
+        }
+        val empty = pair(a, b)
+        val truncated = pair(c, a)
+        val other = pair(b, c)
+        empty.writeText("")
+        truncated.writeText("""{"members":""")
+        other.writeText("""{"unreadable":""")
+        assertNull(DuoThreads.previous(files.root, listOf(b, c)))
+        val untouched = files.root.listFiles()!!.single { it.name.endsWith(".bak") }
+        assertNull(DuoThreads.previous(files.root, listOf(a, c)))
+        val backup = files.root.listFiles()!!.single { it.name.endsWith(".bak") && it != untouched }
+        other.writeText("") // A second unrelated, unreadable live file.
+        runtime.handleRemoteUnpair(accounts.selected.store, a)
+        assertFalse(empty.exists())
+        assertFalse(truncated.exists())
+        assertFalse(backup.exists())
+        assertTrue(other.exists())
+        assertEquals("""{"unreadable":""", untouched.readText())
     }
 
     @Test fun localUnpairClearsOnlyTheRemovedPairing() {

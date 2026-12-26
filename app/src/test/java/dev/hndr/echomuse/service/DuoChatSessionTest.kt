@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.household.PendingHouseholdTurn
 import dev.hndr.echomuse.household.TestHome
 import dev.hndr.echomuse.ui.loadDuoThreads
 import dev.hndr.echomuse.ui.nextDuoRecording
@@ -163,6 +164,39 @@ class DuoChatSessionTest {
             "\n" + completed(index)
 
     private fun String.withoutVoice() = replace(" [voice](sandbox://irodori/a.wav)", "")
+
+    @Test fun truncatedPreviousFileLetsAFreshTalkPostExactlyOnceToEachSide() = links { pair ->
+        val prior = DuoThreads(duo.threads.owners)
+        prior.bind(duo.threads.vms)
+        prior.accepted(files.root, ChatReceipt("old", prior.ids[0], isThread = true))
+        prior.sending(files.root)
+        val target = files.root.listFiles()!!.single { it.name.startsWith("duo-") }
+        val broken = target.readText().dropLast(1)
+        target.writeText(broken)
+        repeat(2) { duo.turn(pair, null) { true } }
+        assertEquals(duo.threads.ids, restored().threads.ids)
+        assertEquals(1, restored().threads.choices.size)
+        assertEquals(broken, files.root.listFiles()!!.single { it.name.endsWith(".bak") }.readText())
+        assertEquals(listOf(1, 1), pair.indices.map { posts(it).size })
+    }
+
+    @Test fun householdCaptionWithoutFinalTextOffersANewTalkWithoutReposting() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        val server = servers[1]
+        val original = server.answer
+        server.answer = { body ->
+            val (code, json) = checkNotNull(original(body))
+            code to if (json.contains("先行字幕")) completed(1) else json.withoutVoice()
+        }
+        val ack = checkNotNull(duo.threads.last)
+        val pending = PendingHouseholdTurn("${java.util.UUID.randomUUID()}/3/1",
+            java.util.UUID.randomUUID().toString(), duo.threads.ids[1], pair[1].vmId, false, ack)
+        val failure = runCatching {
+            pending.recover(pair[1], DuoParticipant(pair[1], duo.threads.owners[1]), 1) { true }
+        }.exceptionOrNull() as DuoProblem
+        assertEquals("返信を確認できません。時間をおいて再開するか、新しい対談を始めてください。", failure.explanation)
+        assertEquals(listOf(1, 1), pair.indices.map { posts(it).size })
+    }
 
     @Test fun statusWithoutBodyNeverCertifiesAnUnchangingProgressCaption() = links { pair ->
         duo.turn(pair, null) { true }

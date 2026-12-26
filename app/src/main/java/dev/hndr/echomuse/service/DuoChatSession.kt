@@ -21,7 +21,12 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 
-internal class DuoProblem(val explanation: String) : IOException(explanation)
+internal class DuoProblem(val explanation: String) : IOException(explanation) {
+    companion object {
+        // Household and Duo Talk have different controls for beginning a new conversation.
+        fun unconfirmed(item: String) = DuoProblem("${item}を確認できません。時間をおいて再開するか、新しい対談を始めてください。")
+    }
+}
 
 // Only raised before a network write. Transport failures must never follow this path.
 internal class RecordingDiscarded : IOException()
@@ -205,7 +210,7 @@ internal class DuoParticipant(
             try {
                 link.replayCompletion(receipt)
             } catch (_: IOException) {
-                throw DuoProblem("返信の完了を確認できません。時間をおいて再開するか、「新しく始める」を選んでください。")
+                throw DuoProblem.unconfirmed("返信の完了")
             }
         }
 

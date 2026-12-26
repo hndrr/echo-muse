@@ -71,7 +71,8 @@ internal class PairingAccounts(
     fun clearIfRemoved(store: GadgetStateStore, owner: String) {
         if (owner.isBlank() || store.pairingMatchesOwner(owner) || store.hasUnreadablePairing()) return
         clearHousehold(owner)
-        DuoThreads.removeOwner(files, owner)
+        val peers = synchronized(this) { accounts.mapNotNull { it.store.loadPairing()?.pairingId } }
+        DuoThreads.removeOwner(files, owner, peers)
     }
 
     @Synchronized

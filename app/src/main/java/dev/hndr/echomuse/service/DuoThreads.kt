@@ -2,8 +2,11 @@ package dev.hndr.echomuse.service
 
 import jp.nuits.muse.protocol.ChatReceipt
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -95,11 +98,10 @@ internal class DuoThreads(
         }
         validate?.invoke() // Do not stage a known revoked recording.
         val target = file(directory, owners)
-        val old = if (target.exists()) target.readText() else null
+        val old = read(target, owners)
         // Always reload the other slots. A receipt, a saved live hash and a
         // successful history lookup all precede actual presentation to the user.
-        val slots = old?.let { records(JSONObject(it), owners) }
-            .orEmpty().toMutableList()
+        val slots = old?.slots.orEmpty().toMutableList()
         val index = slots.indexOfFirst { it.ids == ids }
         if (index >= 0) slots[index] = this else {
             // A late receipt or live caption cannot undo deletion or unpairing.
@@ -114,7 +116,7 @@ internal class DuoThreads(
         try {
             validate?.invoke() // Recheck after all disk I/O, immediately before handing off the note.
         } catch (e: Exception) {
-            if (old == null) Files.delete(target.toPath()) else replace(target, old)
+            if (old == null) Files.delete(target.toPath()) else replace(target, old.contents)
             throw e
         }
         persisted = true
@@ -123,8 +125,7 @@ internal class DuoThreads(
     /** Remove just the entry shown in the confirmation, even if the list has moved. */
     fun delete(directory: File): Boolean = synchronized(Companion) {
         val target = file(directory, owners)
-        if (!target.exists()) return false
-        val slots = records(JSONObject(target.readText()), owners).toMutableList()
+        val slots = read(target, owners)?.slots?.toMutableList() ?: return false
         val removed = slots.removeAll {
             it.ids == ids && it.pending == pending && it.last == last && it.presented == presented
         }
@@ -159,7 +160,10 @@ internal class DuoThreads(
     private fun replace(target: File, contents: String) {
         val temp = File.createTempFile("duo-", ".tmp", target.parentFile)
         try {
-            temp.writeText(contents)
+            temp.outputStream().use { output ->
+                output.write(contents.toByteArray())
+                output.fd.sync()
+            }
             Files.move(temp.toPath(), target.toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -173,23 +177,65 @@ internal class DuoThreads(
             return File(directory, "duo-${UUID.nameUUIDFromBytes(key)}.json")
         }
 
-        // A pairing can occur on either side of several files. Only match
-        // member keys, never VM names, message IDs or partial owner IDs.
+        private data class Saved(val contents: String, val slots: List<DuoThreads>)
+
+        private fun ownerTag(owner: String) = UUID.nameUUIDFromBytes(owner.toByteArray()).toString()
+
+        // Keep one opaque backup per pair. Each tag can be matched independently
+        // on unpair, even when neither the file nor the other account is readable.
+        private fun backup(target: File, owners: List<String>): File {
+            val tags = owners.sorted().joinToString("_", transform = ::ownerTag)
+            return File(target.parentFile, "duo-$tags.json.bak")
+        }
+
+        // Caller holds the companion lock. Never use a backup as a retry source.
+        // If even the move fails, propagate the error before staging a new POST.
+        private fun read(target: File, owners: List<String>): Saved? {
+            if (!target.isFile) return null
+            try {
+                val text = target.readBytes().decodeToString(throwOnInvalidSequence = true)
+                val input = JSONTokener(text)
+                val root = input.nextValue()
+                if (root is JSONObject && input.nextClean() == '\u0000') {
+                    val slots = records(root, owners)
+                    if (slots.isNotEmpty()) return Saved(text, slots)
+                }
+            } catch (e: Exception) {
+                if (e !is IOException && e !is JSONException) throw e
+            }
+            Files.move(target.toPath(), backup(target, owners).toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return null
+        }
+
+        // A live file uses the original combined pair ID for compatibility.
+        // Known peers let us identify a damaged file even before its first read.
         @Synchronized
-        fun removeOwner(directory: File, owner: String) {
+        fun removeOwner(directory: File, owner: String, peers: List<String> = emptyList()) {
             if (owner.isBlank()) return
+            val known = peers.mapTo(mutableSetOf()) { file(directory, listOf(owner, it)) }
+            val tag = ownerTag(owner)
             directory.listFiles().orEmpty().forEach { target ->
-                if (target.isFile && target.name.startsWith("duo-") && target.name.endsWith(".json")) {
-                    // A damaged file must not prevent cleanup of the other pairs.
-                    val members = runCatching { JSONObject(target.readText()).getJSONObject("members") }.getOrNull()
-                    if (members?.has(owner) == true) target.delete()
+                val name = target.name
+                if (!target.isFile || !name.startsWith("duo-")) return@forEach
+                when {
+                    name.endsWith(".json.bak") -> {
+                        val tags = name.removePrefix("duo-").removeSuffix(".json.bak").split('_')
+                        if (tags.size == 2 && tag in tags) target.delete()
+                    }
+                    name.endsWith(".json") -> {
+                        // Only match member keys, never VM names, message IDs or partial owner IDs.
+                        if (target in known || runCatching {
+                            JSONObject(target.readText()).getJSONObject("members").has(owner)
+                        }.getOrDefault(false)) target.delete()
+                    }
                 }
             }
         }
 
         @Synchronized
         fun previous(directory: File, owners: List<String>): DuoThreads? = runCatching {
-            val slots = records(JSONObject(file(directory, owners).readText()), owners)
+            val slots = read(file(directory, owners), owners)?.slots ?: return null
             for (i in 1 until slots.size) slots[i - 1].earlier = slots[i]
             slots.firstOrNull()
         }.getOrNull()

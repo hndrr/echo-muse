@@ -526,7 +526,8 @@ class ControlLinkTest {
             }
             if (!acknowledged) {
                 assertTrue(retry.open(options()))
-                assertTrue(runCatching { retry.generate(0, "", "", null) }.exceptionOrNull() is DuoProblem)
+                val failure = runCatching { retry.generate(0, "", "", null) }.exceptionOrNull() as DuoProblem
+                assertEquals("前回の送信を確認できません。時間をおいて再開するか、新しい対談を始めてください。", failure.explanation)
                 retry.close()
                 assertEquals(key, householdResumeKey(saved, speaker))
                 displayed = marker

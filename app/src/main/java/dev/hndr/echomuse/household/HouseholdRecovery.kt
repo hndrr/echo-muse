@@ -100,9 +100,9 @@ internal data class PendingHouseholdTurn(
         check(current() && vm == link.vmId && resumeSpeaker(key) == side)
         val row = if (receipt == null || voice)
             link.duoUser(thread, request.takeIf { receipt == null }, receipt) else null
-        val ack = receipt ?: row?.receipt ?: throw DuoProblem("前回の送信を確認できません。時間をおいて再開してください。")
+        val ack = receipt ?: row?.receipt ?: throw DuoProblem.unconfirmed("前回の送信")
         val answer = participant.confirmed(side, ack, hash, current = current)
-            ?: throw DuoProblem("返信を確認できません。時間をおいて再開してください。")
+            ?: throw DuoProblem.unconfirmed("返信")
         return answer.copy(transcript = row?.transcript?.takeIf { voice })
     }
 
