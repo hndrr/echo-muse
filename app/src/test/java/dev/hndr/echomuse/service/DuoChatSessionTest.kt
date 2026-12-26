@@ -3,6 +3,7 @@ package dev.hndr.echomuse.service
 import dev.hndr.echomuse.household.PendingHouseholdTurn
 import dev.hndr.echomuse.household.TestHome
 import dev.hndr.echomuse.ui.finishDuoPlayback
+import dev.hndr.echomuse.ui.interruptDuoPlayback
 import dev.hndr.echomuse.ui.loadDuoThreads
 import dev.hndr.echomuse.ui.nextDuoRecording
 import jp.nuits.muse.protocol.ChatReceipt
@@ -917,7 +918,7 @@ class DuoChatSessionTest {
         duo.markPresented()
         coroutineScope {
             val prepared = async(start = CoroutineStart.UNDISPATCHED) {
-                chat.finishDuoPlayback(playback, started, paused, pair, { true }, {}, {})
+                chat.finishDuoPlayback(playback, started, paused, pair, { true }, { assertTrue(it) }, {})
             }
             assertTrue(posts(1).isEmpty())
             started.complete(true)
@@ -936,6 +937,41 @@ class DuoChatSessionTest {
         retry.prepare(pair)
         assertEquals(duo.unpresented, retry.unpresented)
         assertEquals(1, posts(1).size)
+    }
+
+    @Test fun joiningBeforeEarlyPostRestoresInterruptDuringPlayback() = links { pair ->
+        val chat = WebChatSession(duo.threads.owners[0], duo = duo)
+        val paused = MutableStateFlow(false)
+        val playback = CompletableDeferred<Unit>()
+        val started = CompletableDeferred(true)
+        val skipped = CompletableDeferred<Unit>()
+        var preparingNext = false
+        fun interrupt() = chat.interruptDuoPlayback("speaking", paused.value, preparingNext) { playback.cancel() }
+        duo.turn(pair, null) { true }
+        duo.markPresented()
+        coroutineScope {
+            val caller = Thread.currentThread()
+            val prepared = async(start = CoroutineStart.UNDISPATCHED) {
+                chat.finishDuoPlayback(playback, started, paused, pair, { true }, onPreparing = { preparing ->
+                    assertSame(caller, Thread.currentThread())
+                    preparingNext = preparing
+                    if (preparing) {
+                        chat.participate(true)
+                        interrupt()
+                        assertTrue(playback.isActive)
+                    } else skipped.complete(Unit)
+                }, onWaiting = { fail() })
+            }
+            withTimeout(5_000) { skipped.await() }
+            assertFalse(preparingNext)
+            assertTrue(playback.isActive)
+            assertFalse(prepared.isCompleted)
+            interrupt()
+            assertTrue(playback.isCancelled)
+            assertFalse(prepared.await())
+        }
+        assertTrue(posts(1).isEmpty())
+        assertNull(duo.threads.pending)
     }
 
     @Test fun noEarlyPostWithoutAudioOrWhenPausedOrParticipating() = links { pair ->

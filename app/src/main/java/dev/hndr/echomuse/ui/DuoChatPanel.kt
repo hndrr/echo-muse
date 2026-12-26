@@ -25,6 +25,12 @@ import org.json.JSONObject
 
 internal data class DuoRecording(val wav: ByteArray, val epoch: Long)
 
+internal fun WebChatSession.interruptDuoPlayback(
+    phase: String, paused: Boolean, preparingNext: Boolean, interrupt: () -> Unit,
+) {
+    if (phase == "speaking" && !paused && participating && !preparingNext) interrupt()
+}
+
 // A discarded upload and a played reply both lead to the same opt-in listening window.
 internal suspend fun WebChatSession.nextDuoRecording(
     paused: StateFlow<Boolean>, canJoin: () -> Boolean, listen: suspend () -> ByteArray?,
@@ -41,7 +47,7 @@ internal suspend fun WebChatSession.nextDuoRecording(
 internal suspend fun WebChatSession.finishDuoPlayback(
     playback: Job, started: CompletableDeferred<Boolean>, paused: StateFlow<Boolean>,
     links: List<LinkSession>, current: () -> Boolean,
-    onPreparing: () -> Unit, onWaiting: () -> Unit,
+    onPreparing: (Boolean) -> Unit, onWaiting: () -> Unit,
 ): Boolean = supervisorScope {
     val talk = checkNotNull(duo)
     val epoch = recordingEpoch
@@ -52,12 +58,16 @@ internal suspend fun WebChatSession.finishDuoPlayback(
         playback.join()
         return@supervisorScope false
     }
-    onPreparing()
-    val following = async(Dispatchers.IO) {
+    onPreparing(true)
+    // Keep UI callbacks on the caller's dispatcher and within this playback's lifetime.
+    val following = async {
         try {
-            talk.turn(links, null, mayStartEarly = ::allowed, current = current)
+            withContext(Dispatchers.IO) {
+                talk.turn(links, null, mayStartEarly = ::allowed, current = current)
+            }
             true // The next iteration consumes talk.unpresented, including after a pause.
         } catch (_: SkipEarlyTurn) {
+            onPreparing(false)
             false // Revoked before the POST. No request to recover.
         }
     }
@@ -160,7 +170,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             "exit" -> return EchoMuseRuntime.endWebChat(session)
             "join" -> if (canJoin && phase != "error") session.participate(true)
             "leave" -> leave()
-            "interrupt" -> if (phase == "speaking" && !paused.value && joined && !preparingNext) {
+            "interrupt" -> session.interruptDuoPlayback(phase, paused.value, preparingNext) {
                 interrupted = true
                 sound?.cancel()
                 if (session.preview) phase = "listening"
@@ -291,9 +301,11 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
         // Commit this caption before the next turn is allowed to replace its receipt.
         withContext(Dispatchers.IO) { duo.markPresented() }
         val prepared = try {
-            session.finishDuoPlayback(target, started, paused, links, current, onPreparing = {
-                preparingNext = true
-                android.util.Log.i("EchoMuse", "Duo preparing next turn during playback")
+            session.finishDuoPlayback(target, started, paused, links, current, onPreparing = { preparing ->
+                if (sound !== target) return@finishDuoPlayback
+                preparingNext = preparing
+                if (preparing) android.util.Log.i("EchoMuse", "Duo preparing next turn during playback")
+                else render()
             }, onWaiting = {
                 speaker = 1 - reply.speaker
                 phase = "thinking"
