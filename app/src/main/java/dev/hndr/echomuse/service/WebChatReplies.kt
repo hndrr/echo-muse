@@ -154,12 +154,12 @@ internal class WebChatReplies(
 
     fun earlyVoice(file: String): WebChatReply? {
         if (audio == null || files.isNotEmpty()) return null
-        files.add(file)
+        files.add(file.substringBeforeLast('.'))
         return WebChatReply("", listOf(audio.confirm(file)), fromNotice = true)
     }
 
     fun earlyCaption(file: String?, text: String): WebChatReply? {
-        if (audio == null || hasCaption || (files.isNotEmpty() && file !in files)) return null
+        if (audio == null || hasCaption || (files.isNotEmpty() && file?.substringBeforeLast('.') !in files)) return null
         previewShown = true
         return WebChatReply(text, emptyList(), fromNotice = true, textOnlyNotice = file == null)
     }
@@ -216,7 +216,7 @@ internal class WebChatReplies(
     }
 
     private fun collectReplies(source: MuseTurn): WebChatReply? {
-        // A finalized caption may be followed by the WAV in a replacement row with the same ID.
+        // A finalized caption may be followed by the audio link in a replacement row with the same ID.
         val captions = mutableListOf<String>()
         val voices = mutableListOf<Flow<ByteArray>>()
         for (row in source.replies) {
@@ -236,7 +236,7 @@ internal class WebChatReplies(
                     // file access until the owning VM confirms the reply in history.
                     linked = true
                     if (audio == null) break
-                    if (files.add(file)) voices.add(audio.confirm(file))
+                    if (files.add(file.substringBeforeLast('.'))) voices.add(audio.confirm(file))
                     if (files.size >= MAX_CLIPS) break
                 }
             }

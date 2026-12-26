@@ -20,7 +20,7 @@ private const val POLL_MS = 150L
 private const val FAST_WINDOW_MS = 6_000L
 private val wholeSecond = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})""")
 
-// A text-only marker never claims the pending WAV or ends the subscription.
+// A text-only marker never claims the pending audio or ends the subscription.
 internal data class VmReplyNotice(val file: String?, val text: String?)
 
 private fun cleanCaption(raw: String): String? {
@@ -29,7 +29,7 @@ private fun cleanCaption(raw: String): String? {
 }
 
 // The agent sees a timestamp truncated to seconds. Resolve it from the acknowledged
-// user row on the server, never from the device clock, ASR time or the newest WAV.
+// user row on the server, never from the device clock, ASR time or the newest audio file.
 internal data class VmVoiceTurn(val deviceId: String, val second: Long) {
     fun match(notice: JSONObject): VmReplyNotice? {
         if (notice.opt("version") != 2 || notice.opt("device_id") != deviceId ||
@@ -117,12 +117,12 @@ private suspend fun LinkSession.readIrodoriText(name: String, timeout: Long): St
 
 // Only the numbered text paired with an authenticated say.py voice notice.
 // Never use a text path from the VM or the body of a chat message.
-private val numberedVoice = Regex("""reply_voice[0-9]{1,20}\.wav""")
+private val numberedVoice = Regex("""reply_voice[0-9]{1,20}\.(?i:wav|mp3)""")
 
-internal suspend fun LinkSession.vmReplyCaption(wav: String): String? {
-    if (!numberedVoice.matches(wav)) return null
+internal suspend fun LinkSession.vmReplyCaption(file: String): String? {
+    if (!numberedVoice.matches(file)) return null
     return try {
-        val raw = readIrodoriText(wav.removeSuffix(".wav") + ".txt", 1_200) ?: return null
+        val raw = readIrodoriText(file.substringBeforeLast('.') + ".txt", 1_200) ?: return null
         cleanCaption(raw)
     } catch (cancelled: CancellationException) {
         throw cancelled

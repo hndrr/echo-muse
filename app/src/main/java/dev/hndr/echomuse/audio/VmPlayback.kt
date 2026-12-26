@@ -57,16 +57,25 @@ internal fun voiceStart(wav: ByteArray, received: Int): Int? {
 }
 
 /** Never play a second copy of an utterance on an error after playback has begun. */
-internal suspend fun streamVmWav(
+internal suspend fun streamVmAudio(
     source: Flow<ByteArray>,
     pcm: suspend (ByteArray, Int, Int) -> Unit,
     encoded: suspend (ByteArray) -> Unit,
+    mp3: suspend (Mp3Frame) -> Unit,
 ) {
     var bytes = ByteArray(HEADER)
     var received = 0
     var direct = false
     var offset: Int? = null
+    var frames: Mp3Frames? = null
     source.collect { chunk ->
+        if (chunk.isEmpty()) return@collect
+        if (received == 0 && chunk[0] != 'R'.code.toByte() && frames == null) frames = Mp3Frames()
+        frames?.let { parser ->
+            parser.push(chunk)
+            while (true) mp3(parser.next() ?: break)
+            return@collect
+        }
         var pos = 0
         if (received < HEADER) {
             pos = minOf(chunk.size, HEADER - received)
@@ -89,19 +98,24 @@ internal suspend fun streamVmWav(
             offset = aligned
         }
     }
+    frames?.let { it.finish(); return }
     if (received != bytes.size) throw IOException("Truncated WAV")
     if (!direct) encoded(bytes)
 }
 
-private class VmTrack : AutoCloseable {
+private class VmTrack(
+    rate: Int = RATE, channels: Int = 1, private val onStarted: () -> Unit,
+) : AutoCloseable {
+    private val frameBytes = channels * 2
+    private val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
     private val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-        .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+        .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
         .setTransferMode(AudioTrack.MODE_STREAM)
-        .setBufferSizeInBytes(maxOf(80 * BYTES_PER_MS, AudioTrack.getMinBufferSize(RATE,
-            AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)))
+        .setBufferSizeInBytes(maxOf(rate * 80 / 1000 * frameBytes,
+            AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)))
         .build()
     private var frames = 0
 
@@ -112,9 +126,12 @@ private class VmTrack : AutoCloseable {
             val n = track.write(bytes, pos, start + count - pos, AudioTrack.WRITE_NON_BLOCKING)
             if (n < 0) throw IOException("VM playback failed")
             if (n == 0) delay(8) else {
-                if (frames == 0) track.play()
+                if (frames == 0) {
+                    track.play()
+                    onStarted()
+                }
                 pos += n
-                frames += n / 2
+                frames += n / frameBytes
             }
         }
     }
@@ -122,7 +139,7 @@ private class VmTrack : AutoCloseable {
     suspend fun drain() {
         // Android 11 can wait for a full buffer at start and after an underrun.
         val last = frames
-        val padding = ByteArray(track.bufferSizeInFrames * 2)
+        val padding = ByteArray(track.bufferSizeInFrames * frameBytes)
         write(padding, 0, padding.size)
         while (track.playbackHeadPosition < last) delay(8)
     }
@@ -137,18 +154,30 @@ private class VmTrack : AutoCloseable {
     }
 }
 
-internal suspend fun playVmVoice(source: Flow<ByteArray>) = withContext(Dispatchers.IO) {
+internal suspend fun playVmVoice(source: Flow<ByteArray>, onStarted: () -> Unit = {}) = withContext(Dispatchers.IO) {
     var track: VmTrack? = null
+    var decoder: Mp3Decoder? = null
     try {
         withTimeoutOrNull(75_000L) {
-            streamVmWav(source.buffer(VM_VOICE_BUFFER), { bytes, start, count ->
-                val sink = track ?: VmTrack().also { track = it }
+            streamVmAudio(source.buffer(VM_VOICE_BUFFER), { bytes, start, count ->
+                val sink = track ?: VmTrack(onStarted = onStarted).also { track = it }
                 sink.write(bytes, start, count)
-            }, ::playEncodedWav)
+            }, { playEncodedWav(it, onStarted) }) { frame ->
+                val active = decoder ?: Mp3Decoder(frame) { data, size ->
+                    val sink = track ?: VmTrack(frame.rate, frame.channels, onStarted).also { track = it }
+                    sink.write(data, 0, size)
+                }.also { decoder = it }
+                active.queue(frame)
+            }
+            decoder?.queue(null)
             track?.drain()
             Unit
         } ?: throw IOException("VM playback timeout")
     } finally {
-        track?.close()
+        try {
+            track?.close()
+        } finally {
+            decoder?.close()
+        }
     }
 }

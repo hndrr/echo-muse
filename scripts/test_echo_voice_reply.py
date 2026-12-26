@@ -45,7 +45,7 @@ if args[0] == 'say':
     assert text in (folder / (caption + '.txt')).read_text()
     if not first:
         # Playback of the first part does not wait for the others.
-        assert json.loads(marker.read_bytes())['file'] == caption + '.wav'
+        assert Path(json.loads(marker.read_bytes())['file']).stem == caption
         voice = args[args.index('--voice') + 1]
         assert voice != 'none' and Path(voice).is_file()
     assert not (folder / target.name).exists()
@@ -53,11 +53,13 @@ if args[0] == 'say':
         sys.exit(1)
     if text.startswith('hang'):
         time.sleep(60)
-    # One silent PCM frame. Exercise the container checks without a synthesizer.
+    # 100 ms so that libmp3lame can resample even the shortest test clip.
     data = bytes.fromhex('52494646 26000000 57415645 666d7420 10000000 0100 0100 80bb0000 00770100 0200 1000 64617461 02000000 0000')
-    if text.startswith('slow') and '--speed' not in args:
-        samples = bytes(2 * 48000 * 61)
-        data = data[:4] + (36 + len(samples)).to_bytes(4, 'little') + data[8:40] + len(samples).to_bytes(4, 'little') + samples
+    frames = 48000 * 61 if text.startswith('slow') and '--speed' not in args else 4800
+    if text == 'minute':
+        frames = 48000 * (50 if '--speed' in args else 60)
+    samples = bytes(2 * frames)
+    data = data[:4] + (36 + len(samples)).to_bytes(4, 'little') + data[8:40] + len(samples).to_bytes(4, 'little') + samples
     target.write_bytes(data[:-1] if text == 'truncated' else data)
 if args[0] == 'voice':
     assert Path(args[1]).is_file()
@@ -65,6 +67,7 @@ if args[0] == 'voice':
 ''', encoding="utf-8")
         self.cli.chmod(0o700)
         self.setup_args = ["setup", "--device-id", self.binding["device_id"], "--cli", str(self.cli)]
+        self.wav_setup = [*self.setup_args, "--format", "wav"]
 
     def call(self, *args, text="", check=True):
         return subprocess.run([sys.executable, "-I", voice.__file__, *args],
@@ -74,17 +77,105 @@ if args[0] == 'voice':
     def calls(self):
         return [json.loads(line) for line in (self.home / "calls").read_text().splitlines()]
 
+    def test_mp3_setup_and_update_require_ffmpeg_with_libmp3lame(self):
+        (self.home / "python3").symlink_to(sys.executable)
+        ffmpeg = self.home / "ffmpeg"
+
+        def install_encoder(name):
+            ffmpeg.write_text(f'#!/bin/sh\n[ "$*" = "-hide_banner -encoders" ] || exit 1\n'
+                              f'echo " A....D {name} MP3"\n')
+            ffmpeg.chmod(0o700)
+
+        def expect_failure(args, reason):
+            result = self.call(*args, check=False)
+            self.assertNotEqual(0, result.returncode)
+            self.assertNotIn("Ready", result.stdout)
+            self.assertIn(reason, result.stderr)
+            self.assertIn("ffmpeg with the libmp3lame encoder", result.stderr)
+            self.assertIn("--format wav", result.stderr)
+
+        with patch.dict(os.environ, PATH=str(self.home)):
+            for args in (self.setup_args, ["update"]):
+                with self.subTest(command=args[0]):
+                    ffmpeg.unlink(missing_ok=True)
+                    expect_failure(args, "Cannot run ffmpeg")
+                    install_encoder("libmp3lame_other")
+                    expect_failure(args, "ffmpeg lacks libmp3lame")
+                    if args[0] == "setup":
+                        self.assertFalse(self.marker.exists())
+                    install_encoder("libmp3lame")
+                    self.call(*args)
+        self.assertEqual(["pull", "options", "update", "pull", "options"], [c[0] for c in self.calls()])
+
+    def test_wav_and_check_only_work_without_ffmpeg(self):
+        (self.home / "python3").symlink_to(sys.executable)
+        with patch.dict(os.environ, PATH=str(self.home)):
+            self.call(*self.wav_setup)
+            self.call("update", "--check")
+            self.assertNotEqual(0, self.call("update", check=False).returncode)
+            self.call("update", "--format", "wav")
+            self.assertIn("--format wav", self.call("rules", "--format", "wav").stdout)
+            result = self.call("reply", "--format", "wav", "--tag", self.tag, text="こんにちは。")
+            self.assertIn(".wav)", result.stdout)
+
+    def setup_mp3(self):
+        try:
+            voice.check_mp3_encoder()
+        except ValueError as error:
+            self.skipTest(str(error))
+        self.call(*self.setup_args)
+
+    def test_default_reply_only_publishes_mp3(self):
+        self.setup_mp3()
+        result = self.call("reply", "--tag", self.tag, text="今日は晴れだよ。" * 30)
+        links = result.stdout.strip().split("\n")[1:]
+        files = sorted(self.directory.glob("*.mp3"))
+        self.assertEqual(2, len(files), result.stderr)
+        self.assertEqual([voice.link(f.name) for f in files], links)
+        self.assertEqual(files[0].name, json.loads(self.marker.read_bytes())["file"])
+        for file in files:
+            voice.check_audio(self.directory, file.name)
+            self.assertFalse(file.read_bytes().startswith(b"RIFF"))
+        self.assertFalse(list(self.directory.glob("*.wav")))
+        self.assertTrue(files[0].with_suffix(".txt").is_file())
+
+    def test_mp3_padding_on_a_sixty_second_wav_retries_at_faster_speed(self):
+        self.setup_mp3()
+        result = self.call("reply", "--tag", self.tag, text="minute")
+        paces = [c[8:] for c in self.calls() if c[0] == "say"]
+        self.assertEqual([[], ["--speed", "1.2"]], paces, result.stderr)
+        [file] = self.directory.glob("*.mp3")
+        self.assertEqual(f"minute\n{voice.link(file.name)}\n", result.stdout)
+        self.assertEqual(file.name, json.loads(self.marker.read_bytes())["file"])
+        voice.check_audio(self.directory, file.name)
+        # Tagless 64 kbps at 24 kHz uses 192 bytes per 576-sample frame.
+        frames, remainder = divmod(file.stat().st_size, 192)
+        self.assertEqual(0, remainder)
+        self.assertLessEqual(frames * 576, 60 * 24000)
+
+    def test_sixty_second_wav_needs_no_speed_change(self):
+        links, stderr = self.reply_parts("minute")
+        self.assertEqual(1, len(links), stderr)
+        self.assertEqual([[]], [c[8:] for c in self.calls() if c[0] == "say"])
+
+    def test_no_download_when_cli_is_missing(self):
+        with patch.object(Path, "home", return_value=self.home), patch.object(voice.shutil, "which", return_value=None), \
+                patch.object(subprocess, "check_output") as download:
+            with self.assertRaisesRegex(ValueError, "not found"):
+                voice.find_cli(None)
+            download.assert_not_called()
+
     def test_complete_flow_preserves_voice_and_reuses_terminal_marker(self):
         speaker = self.home / "local.voice.gguf"
         speaker.touch()
-        options = [*self.setup_args, "--voice", str(speaker), "--model", "irodori-tts-v5-pdd2"]
+        options = [*self.wav_setup, "--voice", str(speaker), "--model", "irodori-tts-v5-pdd2"]
         self.call(*options)
         self.assertEqual({"version": 2}, json.loads(self.marker.read_bytes()))
         rules = self.call("rules").stdout
         self.assertIn("device_id=gadget-example", rules)
         self.assertIn("reply --tag TAG", rules)
         text = "こんにちは。' \" $HOME"
-        result = self.call("reply", "--tag", self.tag, text=text)
+        result = self.call("reply", "--format", "wav", "--tag", self.tag, text=text)
         self.assertEqual({**self.binding, "text": text}, json.loads((self.home / "before").read_bytes()))
         notice = json.loads(self.marker.read_bytes())
         self.assertEqual({**self.binding, "file": notice["file"]}, notice)
@@ -94,16 +185,16 @@ if args[0] == 'voice':
         self.assertEqual(self.calls()[-1][:4], ["say", "irodori-tts-v5-pdd2", "--voice", str(speaker)])
         self.call(*options)
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
-        self.assertNotEqual(self.call(*self.setup_args, check=False).returncode, 0)
+        self.assertNotEqual(self.call(*self.wav_setup, check=False).returncode, 0)
         self.call("update", "--check")
         self.assertEqual(["update", "--check"], self.calls()[-1])
-        self.call("update")
+        self.call("update", "--format", "wav")
         self.assertEqual(["update", "pull", "options"], [c[0] for c in self.calls()[-3:]])
         self.assertEqual(notice, json.loads(self.marker.read_bytes()))
 
     def reply_parts(self, text, *options):
-        self.call(*self.setup_args, *options)
-        result = self.call("reply", "--tag", self.tag, text=text)
+        self.call(*self.wav_setup, *options)
+        result = self.call("reply", "--format", "wav", "--tag", self.tag, text=text)
         body, *links = result.stdout.rstrip("\n").rsplit("\n[voice](sandbox://irodori/")
         self.assertEqual(text, body)
         return [link.removesuffix(")") for link in links], result.stderr
@@ -142,10 +233,10 @@ if args[0] == 'voice':
         self.assertEqual([[], [], ["--speed", "1.2"], ["--speed", "1.2"]], paces)
 
     def test_killed_command_has_already_output_finished_links(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         text = "あ" * 170 + "。hang" + "い" * 160
         process = subprocess.Popen(
-            [sys.executable, "-I", voice.__file__, "reply", "--tag", self.tag], start_new_session=True,
+            [sys.executable, "-I", voice.__file__, "reply", "--format", "wav", "--tag", self.tag], start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=dict(os.environ, HOME=str(self.home)))
         timer = threading.Timer(20, os.killpg, (process.pid, signal.SIGKILL))
@@ -223,7 +314,7 @@ if args[0] == 'voice':
                 self.assertEqual(1, sum(part.count(word) for part in parts), (word, shift, parts))
 
     def test_no_unbound_notice(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         for tag in ["", self.tag.replace("JST", "unknown"), self.tag.replace("example", "other"),
                     self.tag.replace("Mon", "Tue"), self.tag.replace("01-01", "02-31")]:
             result = self.call("reply", "--tag", tag, text="answer")
@@ -232,18 +323,18 @@ if args[0] == 'voice':
         self.assertEqual(["pull", "options"], [c[0] for c in self.calls()])
 
     def test_only_valid_wav_can_trigger_playback(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         for text in ["fail", "truncated"]:
-            result = self.call("reply", "--tag", self.tag, text=text)
+            result = self.call("reply", "--format", "wav", "--tag", self.tag, text=text)
             self.assertEqual(text + "\n", result.stdout)
             self.assertEqual({**self.binding, "text": text}, json.loads(self.marker.read_bytes()))
             self.assertFalse(list(self.directory.glob("*.wav")))
 
     def test_notice_failure_keeps_the_regular_link(self):
-        self.call(*self.setup_args)
+        self.call(*self.wav_setup)
         self.marker.unlink()
         self.marker.mkdir()
-        result = self.call("reply", "--tag", self.tag, text="answer")
+        result = self.call("reply", "--format", "wav", "--tag", self.tag, text="answer")
         self.assertIn("answer\n[voice](sandbox://irodori/", result.stdout)
 
     def test_published_setup_matches_the_tested_script(self):
@@ -252,14 +343,17 @@ if args[0] == 'voice':
         guide = (docs / "irodori-setup.md").read_text(encoding="utf-8")
         reference = (docs / "irodori-reference.md").read_text(encoding="utf-8")
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        self.assertIn(f'{digest}  $tmp', guide)
-        self.assertIn(f'{digest}  $tmp', reference)
         self.assertIn(f'SHA-256 は {digest}', reference)
-        self.assertIn("echo_voice_ready.py rules", guide)
+        self.assertIn("echo_voice_ready.py rules", reference)
+        request = guide.split("```text\n")[1].split("```")[0]
+        self.assertIn("[voice](sandbox://irodori/", request)
+        self.assertIn(".mp3)", request)
+        for token in ("https://", "curl ", "python3 ", ".py "):
+            self.assertNotIn(token, request)
 
     def test_bootstrap_rejects_changed_installer(self):
         with patch.object(Path, "home", return_value=self.home), patch.object(voice.shutil, "which", return_value=None), \
                 patch.object(subprocess, "check_output", return_value=b"untrusted"), patch.object(subprocess, "run") as run:
             with self.assertRaises(ValueError):
-                voice.find_cli(None)
+                voice.find_cli(None, install=True)
             run.assert_not_called()

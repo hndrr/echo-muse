@@ -31,7 +31,9 @@ __pycache__/
 *.key
 *.gguf
 /web/*.wav
+/web/*.mp3
 /web/*.log
 /echo-voice-ready.json
 /reply_voice*.txt
 /reply_voice*.wav
+/reply_voice*.mp3

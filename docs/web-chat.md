@@ -8,7 +8,7 @@ Muse とペアリングしたら「設定」→「通話設定」で通話モー
 | --- | --- | --- |
 | スレッド | メインチャット（初期値） | サイドチャットにも切り替えられます。 |
 | 音声認識 | Muse | 発話ごとに音声メモを1件送ります。文字起こしを別途投稿することはありません。 |
-| 音声合成 | VM の irodori | VM が返信に付ける `[voice](sandbox://irodori/reply.wav)` 形式の WAV を再生します。 |
+| 音声合成 | VM の irodori | VM が返信に付ける `[voice](sandbox://irodori/reply.mp3)` 形式の MP3 を再生します。WAV も使えます。 |
 
 **Muse で認識すると録音が履歴に残ります。** 周囲の声も入ることがあります。途中字幕はなく、文字起こしを受け取ると「音声メモ」の表示がその内容に変わります。無音や瞬間的な物音は端末で除外し、前後の余白を含め約18秒を超える録音は破棄します。文字起こしが「。」だけになるかどうかは送信前には判定できません。
 
@@ -52,15 +52,15 @@ Webチャットで使う機能です。両方とも初期値はオフで、ア�
 
 初回は [irodori の導入と音声リンクの確認](irodori-setup.md) から始めます。
 
-通常、VM の音声は今回の発話に対する返信に最初の音声リンクが現れた時点で取得を始め、返信の確定後に再生します。irodori の標準的な WAV（48 kHz、16 ビット PCM、モノラル、44 バイトのヘッダー）は受信しながら再生します。先頭のほぼ無音の区間を最大 240 ミリ秒短縮し、声の出だしの直前は 60 ミリ秒残します。ほかの形式の WAV は受信後に Android のプレーヤーで再生します。
+通常、VM の音声は今回の発話に対する返信に最初の音声リンクが現れた時点で取得を始め、返信の確定後に再生します。MP3 はファイルの受信中に Android のデコーダーに渡します。同じ名前で拡張子だけ違う MP3 と WAV が同じ返信にあれば MP3 を優先します。irodori の標準的な WAV（48 kHz、16 ビット PCM、モノラル、44 バイトのヘッダー）は受信しながら再生します。先頭のほぼ無音の区間を最大 240 ミリ秒短縮し、声の出だしの直前は 60 ミリ秒残します。ほかの形式の WAV は受信後に Android のプレーヤーで再生します。
 
-### VM で生成が終わり次第、最初の WAV を再生する（任意）
+### VM で生成が終わり次第、最初の音声ファイルを再生する（任意）
 
-VM 側の生成スクリプトとの連携が必要です。未設定でも通常の音声リンクで再生できます。VM で利用できる情報に応じて次のどちらかを使います。どちらの場合も、通知の成否にかかわらず、最後の返信には同じ WAV へのリンクを残します。遅れて同じリンクが届いても二重再生しません。
+VM 側の生成スクリプトとの連携が必要です。未設定でも通常の音声リンクで再生できます。VM で利用できる情報に応じて次のどちらかを使います。どちらの場合も、通知の成否にかかわらず、最後の返信には同じ音声ファイルへのリンクを残します。遅れて同じリンクが届いても二重再生しません。
 
-合成開始前に字幕を通知するには、下記の version 2 の手順を使います。字幕が届いていない場合は、今回の発話に対応する `reply_voice<数字>.wav` と同じ番号の `reply_voice<数字>.txt` を音声と並行して取得します。テキストファイルは UTF-8 で最大 4096 バイト、取得の待ち時間は最大 1.2 秒です。字幕を取得できなくても音声の再生は進みます。正式な返信が届いたら、先行字幕と同じ欄をその場で更新します。
+合成開始前に字幕を通知するには、下記の version 2 の手順を使います。字幕が届いていない場合は、今回の発話に対応する `reply_voice<数字>.mp3` と同じ番号の `reply_voice<数字>.txt` を音声と並行して取得します。テキストファイルは UTF-8 で最大 4096 バイト、取得の待ち時間は最大 1.2 秒です。字幕を取得できなくても音声の再生は進みます。正式な返信が届いたら、先行字幕と同じ欄をその場で更新します。
 
-ADB で確認する場合、Android のログタグ `EchoMuse` に `VM caption`（字幕）と `VM playbackRequest`（再生要求）が出ます。`source=text` は合成前の字幕通知、`source=notice` は WAV 完成通知、`source=chat` は通常の返信経由です。`elapsedMs` は発話確定後の返信処理開始からの経過ミリ秒で、実際にスピーカーから音が出るまでの時間は含みません。送信先は `chat=main` または `chat=side` と表示します。これらのログに本文、ファイル名、発話 ID は記録しません。
+ADB で確認する場合、Android のログタグ `EchoMuse` に `VM caption`（字幕）と `VM playbackRequest`（再生要求）が出ます。`source=text` は合成前の字幕通知、`source=notice` は 音声の完成通知、`source=chat` は通常の返信経由です。`elapsedMs` は発話確定後の返信処理開始からの経過ミリ秒で、実際にスピーカーから音が出るまでの時間は含みません。送信先は `chat=main` または `chat=side` と表示します。これらのログに本文、ファイル名、発話 ID は記録しません。
 
 #### 端末 ID と発話時刻が分かる場合（version 2）
 
@@ -72,10 +72,10 @@ ADB で確認する場合、Android のログタグ `EchoMuse` に `VM caption`�
 {"version":2,"device_id":"gadget-example","utterance_time":"2024-01-01T09:00:30+09:00","text":"おはよう。"}
 ```
 
-4. 発話ごとに一意の名前で最初の WAV を書いて閉じたら、後処理より先に従来の完成通知で上書きします。どちらの通知も同じディレクトリ内の一時ファイルから `os.replace` で置き換えます。参考スクリプトでは `python3 echo_voice_ready.py "$IRODORI_DIR" --timed "$DEVICE_ID" "$UTTERANCE_TIME" "$WAV_BASENAME"` です。以下は形式の例です。
+4. 発話ごとに一意の名前で最初の音声ファイルを書いて閉じたら、後処理より先に従来の完成通知で上書きします。どちらの通知も同じディレクトリ内の一時ファイルから `os.replace` で置き換えます。参考スクリプトでは `python3 echo_voice_ready.py "$IRODORI_DIR" --timed "$DEVICE_ID" "$UTTERANCE_TIME" "$AUDIO_BASENAME"` です。以下は形式の例です。
 
 ```json
-{"version":2,"device_id":"gadget-example","utterance_time":"2024-01-01T09:00:30+09:00","file":"reply_voice123.wav"}
+{"version":2,"device_id":"gadget-example","utterance_time":"2024-01-01T09:00:30+09:00","file":"reply_voice123.mp3"}
 ```
 
 Echo Show は version 2 の通知を照合するため、発話ごとに一度、選んだチャットの直近 10 件の履歴を取得します。サイドチャットでは送信先と同じ `session_id` と `is_thread: true` を確認します。サイドチャットの新規作成時には、購読開始前に届いた返信も受け取れるよう、別途そのチャットの履歴を一度確認します。送信時の発話 ID と端末 ID に一致する行の `occurred_at_ms` を秒未満切り捨てで比較します。日時が違う、同じ端末で同じ秒に複数の発話がある、発話の特定に必要な履歴がないといった場合には先行再生しません。履歴をファイルに保存したり、照合用にチャット本文へ ID を追記したりする処理はありません。
@@ -83,8 +83,8 @@ Echo Show は version 2 の通知を照合するため、発話ごとに一度�
 #### 元のユーザー発話のメッセージ ID が分かる場合（version 1）
 
 1. VM へ [echo_voice_ready.py](../scripts/echo_voice_ready.py) を配置します。`IRODORI_DIR` は VM 上で `sandbox://irodori/` として読めるディレクトリです。初回の発話の前に一度だけ `python3 echo_voice_ready.py "$IRODORI_DIR" --init` を実行します。
-2. 発話ごとに一意の名前で最初の WAV を書き終え、ファイルを閉じた直後に `python3 echo_voice_ready.py "$IRODORI_DIR" "$USER_MESSAGE_ID" "$WAV_BASENAME"` を呼びます。ID は送信結果の `message_id` または `reply_to_message_id` です。返信の ID、時刻、推測した連番は使えません。生成処理から ID を取得できないときは通知を省きます。
-3. VM が発話元のペアリング済み端末に対してコマンドを呼べる場合は、Python から `publish(directory, user_message_id, wav_basename, invoke=invoke)` を呼ぶと、ファイル更新直後に `invoke("echomuse.voice_ready", {"reply_to_message_id": user_message_id, "file": wav_basename})` も実行します。`invoke` は VM 側の連携コードが渡す関数です。任意の生成スクリプトからコマンドを呼べるかは VM 環境に依存します。
+2. 発話ごとに一意の名前で最初の音声ファイルを書き終え、ファイルを閉じた直後に `python3 echo_voice_ready.py "$IRODORI_DIR" "$USER_MESSAGE_ID" "$AUDIO_BASENAME"` を呼びます。ID は送信結果の `message_id` または `reply_to_message_id` です。返信の ID、時刻、推測した連番は使えません。生成処理から ID を取得できないときは通知を省きます。
+3. VM が発話元のペアリング済み端末に対してコマンドを呼べる場合は、Python から `publish(directory, user_message_id, audio_basename, invoke=invoke)` を呼ぶと、ファイル更新直後に `invoke("echomuse.voice_ready", {"reply_to_message_id": user_message_id, "file": audio_basename})` も実行します。`invoke` は VM 側の連携コードが渡す関数です。任意の生成スクリプトからコマンドを呼べるかは VM 環境に依存します。
 
 #### ファイルを確認するタイミング
 
@@ -108,5 +108,5 @@ npm --prefix web test
 
 ## 困ったとき
 
-- 音声がない場合は字幕と案内を表示し、そのまま聞き取りに戻ります。VM の `irodori` 直下にある WAV のみ対象です。上限は1ファイル6 MiB・60秒、1回の発話につき8ファイルです。
+- 音声がない場合は字幕と案内を表示し、そのまま聞き取りに戻ります。VM の `irodori` 直下にある MP3 と WAV のみ対象です。上限は1ファイル6 MiB・60秒、1回の発話につき8ファイルです。
 - 端末をミュートした場合、接続先のアカウントが変わった場合、アプリを離れた場合はセッションを終了します。通常の待受でのマイク処理は既存の設定に従います。

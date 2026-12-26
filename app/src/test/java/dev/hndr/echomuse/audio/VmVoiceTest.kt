@@ -22,7 +22,9 @@ class VmVoiceTest {
     @Test fun neverRequestsOtherDirectoriesOrExternalUrls() {
         for (url in listOf("https://example.org/irodori/test.wav", "file:///irodori/test.wav",
             "sandbox://other/test.wav", "sandbox://irodori/../test.wav", "sandbox://irodori/t%2ff.wav",
-            "sandbox://irodori/test.mp3", "sandbox://irodori/test.wav?x", "sandbox://irodori/test.wav/extra",
+            "sandbox://irodori/test.aac", "sandbox://irodori/test.wav?x",
+            "sandbox://irodori/../test.mp3", "https://example.org/irodori/test.mp3",
+            "sandbox://irodori/test.mp3?x", "sandbox://irodori/test.mp3/extra", "sandbox://irodori/test.wav/extra",
             "https://example.org/?url=sandbox://irodori/test.wav")) {
             assertTrue(irodoriFiles("[voice]($url)\n$url").none())
         }
@@ -41,7 +43,7 @@ class VmVoiceTest {
         for (bad in listOf(byteArrayOf(), bytes.copyOf(48), ByteArray(80), bytes.clone().apply { this[10] = 1 },
             bytes.clone().apply { this[7] = 0x7f }, bytes + 1, wav(60001))) {
             assertThrows(IOException::class.java) {
-                runBlocking { streamVmWav(flowOf(bad), { _, _, _ -> }, { fail() }) }
+                runBlocking { streamVmAudio(flowOf(bad), { _, _, _ -> }, { fail() }, { fail() }) }
             }
         }
     }
@@ -56,10 +58,10 @@ class VmVoiceTest {
             assertEquals(8192 - 44, out.size())
             emit(bytes.copyOfRange(8193, bytes.size))
         }
-        streamVmWav(packets, { data, at, n ->
+        streamVmAudio(packets, { data, at, n ->
             assertEquals(0, n % 2)
             out.write(data, at, n)
-        }, { fail() })
+        }, { fail() }, { fail() })
         assertArrayEquals(bytes.copyOfRange(44, bytes.size), out.toByteArray())
     }
 
@@ -71,7 +73,7 @@ class VmVoiceTest {
         }
         val out = ByteArrayOutputStream()
         val chunks = flowOf(bytes.copyOfRange(0, 16384), bytes.copyOfRange(16384, bytes.size))
-        streamVmWav(chunks, { data, at, n -> out.write(data, at, n) }, { fail() })
+        streamVmAudio(chunks, { data, at, n -> out.write(data, at, n) }, { fail() }, { fail() })
         assertArrayEquals(bytes.copyOfRange(44 + 96 * 140, bytes.size), out.toByteArray())
         assertEquals(44, voiceStart(wav(25), 44 + 96 * 25))
         assertEquals(44 + 240 * 96, voiceStart(wav(), 44 + 96 * 400))
@@ -80,17 +82,17 @@ class VmVoiceTest {
     @Test fun onlyFallsBackBeforePlaybackBegins() = runBlocking {
         val bytes = wav().apply { this[24] = 0 }
         var calls = 0
-        streamVmWav(flowOf(bytes), { _, _, _ -> fail() }, {
+        streamVmAudio(flowOf(bytes), { _, _, _ -> fail() }, {
             calls++
             assertArrayEquals(bytes, it)
-        })
+        }, { fail() })
         assertEquals(1, calls)
         val raw = wav().apply { this[45] = 4 }
         val error = runCatching {
-            streamVmWav(flow {
+            streamVmAudio(flow {
                 emit(raw.copyOf(16384))
                 throw IOException("interrupted")
-            }, { _, _, _ -> calls++ }, { fail() })
+            }, { _, _, _ -> calls++ }, { fail() }, { fail() })
         }.exceptionOrNull()
         assertTrue(error is IOException)
         assertEquals(2, calls)
