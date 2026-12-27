@@ -425,9 +425,51 @@ class YouTubeActivityTest {
         }
     }
 
+    @Test fun simultaneousNoticesFitBothDisplaysAndLanguages() = onMain {
+        for (language in listOf(Locale.ENGLISH, Locale.JAPANESE)) for (height in listOf(480, 600)) {
+            val local = activity.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                setLocale(language)
+            })
+            val panel = YouTubePanel(local, height) {}
+            try {
+                panel.command("youtube.play", JSONObject().put("query", "https://youtube.com/playlist?list=PL123"), "demo") { true }
+                val failure = local.getString(R.string.web_chat_reply_error)
+                val all = runtime.state.value.callFailed(failure).copy(suspendedVmId = "vm", wakePauseId = 1L)
+                for (st in listOf(all, all.copy(wakePauseId = null), all.copy(suspendedVmId = null),
+                    all.copy(conversationFailure = null), all.callFailed(local.getString(R.string.error_vm_connect_timeout)))) {
+                    val screen = requireNotNull(panel.bind(st, true) { TextureView(local) })
+                    panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    panel.layout(0, 0, 960, height)
+                    val notice = screen.tree().filterIsInstance<TextView>().single {
+                        it.visibility == View.VISIBLE && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    }
+                    val label = "$language / $height / ${notice.text}"
+                    val layout = notice.layout
+                    assertTrue(label, layout.height <= notice.height)
+                    assertEquals(label, notice.text.length, layout.getLineEnd(layout.lineCount - 1))
+                    for (line in 0 until layout.lineCount) {
+                        assertEquals(label, 0, layout.getEllipsisCount(line))
+                        assertTrue(label, layout.getLineWidth(line) <= notice.width)
+                    }
+                    val controls = screen.tree().filter { (it is SeekBar || it.contentDescription != null) &&
+                        it.visibility == View.VISIBLE }.toList()
+                    assertTrue(label, notice.left >= 0 && notice.bottom <= height)
+                    for (control in controls) {
+                        assertTrue(label, notice.right <= control.x || notice.top >= control.bottom)
+                    }
+                    val row = controls.filter { it.top >= notice.top - 1 }.sortedBy { it.x }
+                    assertTrue(label, row.last().x + row.last().width <= 960)
+                    for ((left, right) in row.zipWithNext()) assertTrue(label, left.x + left.width <= right.x)
+                }
+            } finally { panel.close() }
+        }
+    }
+
     @Test fun noticeMatrix() = onMain {
         val home = runtime.state.value
-        val panel = YouTubePanel(activity, 480) {}
+        var now = 0L
+        val panel = YouTubePanel(activity, 480, { now }) {}
         fun messages() = panel.tree().filterIsInstance<TextView>().filter {
             it.visibility == View.VISIBLE && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
         }.map { it.text.toString() }.toList()
@@ -435,6 +477,65 @@ class YouTubeActivityTest {
         val pending = activity.getString(R.string.error_end_call_pending)
         val suspended = activity.getString(R.string.suspended_title)
         try {
+            // Bit 0 = pending end, 1 = suspended, 2 = failure. At each second any subset
+            // can appear or clear, including multiple changes in the same render.
+            panel.command("youtube.play", JSONObject().put("query", "https://youtu.be/J7DzL2_Na80"), "demo") { true }
+            val failure = ConversationFailure("offline")
+            val states = (0..7).map { mask -> home.copy(
+                wakePauseId = 1L.takeIf { mask and 1 != 0 },
+                suspendedVmId = "vm".takeIf { mask and 2 != 0 },
+                conversationFailure = failure.takeIf { mask and 4 != 0 },
+            ) }
+            val texts = (0..7).map { mask -> listOf(pending, suspended, failure.message)
+                .filterIndexed { i, _ -> mask and (1 shl i) != 0 }.joinToString("\n") }
+            // Interleave the arrival and removal of each kind in all 90 possible orders.
+            fun checkOrder(order: List<Int>, remaining: List<Int>) {
+                if (remaining.isEmpty()) {
+                    var mask = 0
+                    for (bit in order) {
+                        now += 500
+                        mask = mask xor bit
+                        bind(states[mask])
+                        assertEquals("changes $order", texts[mask], messages().joinToString())
+                    }
+                } else for (bit in remaining.distinct()) checkOrder(order + bit, remaining - bit)
+            }
+            checkOrder(emptyList(), listOf(1, 1, 2, 2, 4, 4))
+            for (first in 0..7) for (second in 0..7) for (third in 0..7) {
+                bind(home)
+                val start = now
+                fun checkAt(ms: Long, mask: Int, expected: Int = mask) {
+                    now = start + ms
+                    bind(states[mask])
+                    assertEquals("$first → $second → $third at $ms", texts[expected], messages().joinToString())
+                }
+                checkAt(0, first)
+                checkAt(1000, second)
+                checkAt(2000, third)
+                checkAt(4999, third)
+                checkAt(5000, third, third and (first and second).inv())
+                checkAt(6000, third, third and second.inv())
+                checkAt(7000, third, 0)
+            }
+            bind(home)
+            bind(states[7])
+            panel.detachPlayer()
+            bind(states[7])
+            assertTrue(messages().isEmpty())
+            bind(home.callFailed("offline"))
+            assertEquals(listOf("offline"), messages())
+            bind(requireNotNull(home.preview("connecting")))
+            bind(home)
+            assertTrue(messages().isEmpty())
+            bind(home.callFailed("offline"))
+            now += 1000
+            val retry = home.callFailed("offline")
+            bind(retry)
+            now += 4000
+            bind(retry)
+            assertEquals(listOf("offline"), messages())
+            panel.close()
+            assertTrue(messages().isEmpty())
             for (state in playbackStates) {
                 for (event in listOf("normal", "failure", "web failure", "suspension", "pending", "both", "call then pending")) {
                     val label = "$state / $event"
@@ -470,7 +571,7 @@ class YouTubeActivityTest {
                     assertEquals(label, if (ended) 0 else if (state == "ended") 120 else 42, item.seconds)
                     assertEquals(label, state == "playing" || state == "buffering", item.play)
                     assertEquals(label, expected, messages())
-                    screen.showNotice(null) // Simulate the five-second dismissal before a re-render.
+                    now += 5000
                     assertSame(label, screen, bind(after))
                     assertTrue(label, messages().isEmpty())
                     panel.detachPlayer()

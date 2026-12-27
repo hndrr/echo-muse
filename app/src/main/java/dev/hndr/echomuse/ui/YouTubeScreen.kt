@@ -54,6 +54,7 @@ internal class YouTubeScreen(
     private val message = context.label("", 23).apply { visibility = GONE }
     private val clock = context.label("", 21).apply { setTextColor(0xFFCDD2DB.toInt()) }
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val volumeIcon = ImageView(context).apply { setImageResource(R.drawable.ic_volume) }
     private val volume = SeekBar(context).apply {
         styleSlider(context.getString(R.string.youtube_volume), Color.WHITE)
         max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -74,11 +75,6 @@ internal class YouTubeScreen(
         ellipsize = TextUtils.TruncateAt.END
         setAutoSizeTextTypeUniformWithConfiguration(13, 21, 1, TypedValue.COMPLEX_UNIT_PX)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
-    private val clearNotice = Runnable {
-        notice.visibility = GONE
-        title.visibility = VISIBLE
-        detail.visibility = VISIBLE
     }
     private val elapsed = context.label("", 16)
     private val duration = context.label("", 16)
@@ -183,7 +179,7 @@ internal class YouTubeScreen(
         place(previous, center - 96 - 31, controlsY - 31, 62, 62)
         place(toggle, center - 36, controlsY - 36, 72, 72)
         place(next, center + 96 - 31, controlsY - 31, 62, 62)
-        place(ImageView(context).apply { setImageResource(R.drawable.ic_volume) }, 684, controlsY - 14, 28, 28)
+        place(volumeIcon, 684, controlsY - 14, 28, 28)
         place(volume, 716, controlsY - 28, 230, 56)
         if (item.selection.kind != Kind.PLAYLIST) {
             previous.visibility = GONE
@@ -192,14 +188,25 @@ internal class YouTubeScreen(
         tick(LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")))
     }
 
-    fun showNotice(text: String?) {
-        notice.removeCallbacks(clearNotice)
-        if (text == null) return clearNotice.run()
-        title.visibility = INVISIBLE
-        detail.visibility = INVISIBLE
-        notice.text = text
-        notice.visibility = VISIBLE
-        notice.postDelayed(clearNotice, 5_000L)
+    fun showNotice(messages: List<String>) {
+        val showing = messages.isNotEmpty()
+        title.visibility = if (showing) INVISIBLE else VISIBLE
+        detail.visibility = title.visibility
+        notice.visibility = if (showing) VISIBLE else GONE
+        notice.text = messages.joinToString("\n")
+
+        // Only playlists need room for skip buttons, so keep the full volume slider for single videos.
+        val wide = messages.size > 1
+        val playlist = item.selection.kind == Kind.PLAYLIST
+        val shift = if (!wide) 0f else if (playlist) 160f else 80f
+        previous.translationX = shift
+        toggle.translationX = shift
+        next.translationX = shift
+        val inset = if (wide && playlist) 108 else 0
+        volumeIcon.translationX = inset.toFloat()
+        volume.translationX = inset.toFloat()
+        volume.layoutParams = volume.layoutParams.apply { width = 230 - inset }
+        notice.layoutParams = notice.layoutParams.apply { width = if (wide) 478 else 318 }
     }
 
     fun tick(value: String) {

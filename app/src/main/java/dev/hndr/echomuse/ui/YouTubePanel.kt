@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
@@ -38,15 +39,33 @@ import org.json.JSONObject
 internal class YouTubePanel(
     context: Context,
     private val canvasHeight: Int,
+    private val uptimeMs: () -> Long = SystemClock::uptimeMillis,
     private val changed: () -> Unit,
 ) : FrameLayout(context) {
     private var owner = ""
     private var generation = 0
     private var playing: Playback? = null
     private var screen: YouTubeScreen? = null
-    private var shownFailure: ConversationFailure? = null
-    private var shownSuspension: String? = null
-    private var shownPause: Long? = null
+
+    // A seen event survives iframe recreation. Its display deadline belongs to this screen only.
+    private class Notice<T : Any>(private val text: (T) -> String) {
+        var seen: T? = null
+        var expiresAt = 0L
+
+        fun update(event: T?, now: Long) {
+            if (event == seen) return
+            seen = event
+            expiresAt = if (event == null) 0L else now + 5_000L
+        }
+
+        val message get() = if (expiresAt == 0L) null else seen?.let(text)
+    }
+
+    private val pending = Notice<Long> { context.getString(R.string.error_end_call_pending) }
+    private val suspension = Notice<String> { context.getString(R.string.suspended_title) }
+    private val failure = Notice<ConversationFailure> { it.message }
+    private val notices = listOf(pending, suspension, failure)
+    private val expireNotices = Runnable { renderNotices(uptimeMs()) }
     private var dialog: AlertDialog? = null
     private var status: TextView? = null
     private val library get() = YouTubeLibrary(context, owner)
@@ -62,6 +81,8 @@ internal class YouTubePanel(
     private fun clearScreen() {
         dialog?.dismiss()
         dialog = null
+        removeCallbacks(expireNotices)
+        notices.forEach { it.expiresAt = 0L }
         screen?.release()
         screen = null
         status = null
@@ -76,9 +97,7 @@ internal class YouTubePanel(
         owner = ""
         playing?.let(EchoMuseRuntime::closeYouTube)
         playing = null
-        shownFailure = null
-        shownSuspension = null
-        shownPause = null
+        notices.forEach { it.seen = null }
     }
 
     fun detachPlayer() {
@@ -114,22 +133,26 @@ internal class YouTubePanel(
             place(view, 0, 0, 960, canvasHeight)
             view.start()
         }
-        showNotices(st, player)
+        showNotices(st)
         return player
     }
 
-    // Remember events across iframe recreation. Do not consume them behind a conversation.
-    private fun showNotices(st: EchoMuseUiState, player: YouTubeScreen) {
-        if (st.conversationFailure === shownFailure && st.suspendedVmId == shownSuspension && st.wakePauseId == shownPause) return
-        val messages = buildList {
-            if (st.wakePauseId != null && st.wakePauseId != shownPause) add(context.getString(R.string.error_end_call_pending))
-            if (st.suspendedVmId != null && st.suspendedVmId != shownSuspension) add(context.getString(R.string.suspended_title))
-            if (st.conversationFailure != null && st.conversationFailure !== shownFailure) add(st.conversationFailure.message)
-        }
-        player.showNotice(messages.takeIf { it.isNotEmpty() }?.joinToString("\n"))
-        shownFailure = st.conversationFailure
-        shownSuspension = st.suspendedVmId
-        shownPause = st.wakePauseId
+    private fun showNotices(st: EchoMuseUiState) {
+        val now = uptimeMs()
+        if (st.wakePauseId == pending.seen && st.suspendedVmId == suspension.seen &&
+            st.conversationFailure === failure.seen && notices.none { it.expiresAt in 1..now }) return
+        pending.update(st.wakePauseId, now)
+        suspension.update(st.suspendedVmId, now)
+        failure.update(st.conversationFailure, now)
+        renderNotices(now)
+    }
+
+    private fun renderNotices(now: Long) {
+        removeCallbacks(expireNotices)
+        notices.forEach { if (it.expiresAt <= now) it.expiresAt = 0L }
+        screen?.showNotice(notices.mapNotNull { it.message })
+        val next = notices.filter { it.expiresAt > now }.minOfOrNull { it.expiresAt } ?: return
+        postDelayed(expireNotices, next - now)
     }
 
     /** Called on the main dispatcher. Recheck the pairing, foreground and request after network I/O. */
@@ -169,7 +192,7 @@ internal class YouTubePanel(
         generation++
         clearScreen()
         owner = key
-        if (!hasPlayer) shownFailure = EchoMuseRuntime.state.value.conversationFailure
+        if (!hasPlayer) failure.seen = EchoMuseRuntime.state.value.conversationFailure
         playing = playback
         changed()
     }
