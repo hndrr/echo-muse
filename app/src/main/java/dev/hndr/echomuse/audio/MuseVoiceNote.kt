@@ -14,6 +14,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val SAMPLES = 640 // 40 ms at 16 kHz
+private const val FRAME_MS = 40
+
+internal object WebChatPause {
+    const val DEFAULT_MS = 1200
+    val choicesMs = listOf(600, 800, DEFAULT_MS, 1600, 2000, 3000)
+    fun validMs(ms: Int) = ms.takeIf { it in choicesMs } ?: DEFAULT_MS
+}
 
 // Same two-phase low-pass filter as web/asr/resample.mjs. One instance per turn.
 internal class MicResampler {
@@ -61,8 +68,8 @@ internal class SpeechDetector : Closeable {
 }
 
 /** Buffer one utterance in RAM. Never upload a truncated note or the silence before a turn. */
-internal class MuseVoiceNote(private val webChat: Boolean = false) {
-    private val endSilenceFrames = if (webChat) 30 else 12 // 1.2 s to continue speaking in Web chat
+internal class MuseVoiceNote(private val webChat: Boolean = false, pauseMs: Int = WebChatPause.DEFAULT_MS) {
+    private val endSilenceFrames = if (webChat) WebChatPause.validMs(pauseMs) / FRAME_MS else 12
     private val frames = ArrayDeque<ShortArray>()
     private var consecutive = 0
     private var quiet = 0
@@ -70,7 +77,7 @@ internal class MuseVoiceNote(private val webChat: Boolean = false) {
     var recording = false
         private set
     // Count internal pauses, but neither the pre-roll nor the quiet tail.
-    val shortUtterance get() = recording && (frames.size - preRoll - quiet) * 40 <= 1500
+    val shortUtterance get() = recording && (frames.size - preRoll - quiet) * FRAME_MS <= 1500
 
     class TooLong : Exception()
 

@@ -3,6 +3,7 @@ package dev.hndr.echomuse.ui
 import android.Manifest
 import dev.hndr.echomuse.R
 import dev.hndr.echomuse.alarm.DeviceAlarms
+import dev.hndr.echomuse.audio.WebChatPause
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
@@ -377,6 +378,7 @@ class MainActivity : Activity() {
     private var greetingButtons = emptyMap<Boolean, TextView>()
     private var nudgeButtons = emptyMap<Int, TextView>()
     private var shortVoiceButtons = emptyMap<Boolean, TextView>()
+    private var sendPauseButtons = emptyMap<Int, TextView>()
     private lateinit var modeButtons: Map<TalkMode, TextView>
     private var destinationButtons = emptyMap<Boolean, TextView>()
     private var sideOptions: LinearLayout? = null
@@ -1393,7 +1395,7 @@ class MainActivity : Activity() {
             fun chatRow(title: String) = line(title).also {
                 callPages.conversation.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
-            buttonHeight = 44
+            buttonHeight = 40
             val destination = chatRow("Webチャットのスレッド")
             destinationButtons = mapOf(
                 false to destination.option("メインチャット") { chatSettings.selectSideChat(false) },
@@ -1424,7 +1426,7 @@ class MainActivity : Activity() {
                 compoundDrawablePadding = 8
                 setOnClickListener { chatSettings.editTopics(topics) }
             }
-            greeting.addView(picker, LinearLayout.LayoutParams(212, 48).apply { marginStart = 12 })
+            greeting.addView(picker, LinearLayout.LayoutParams(212, buttonHeight).apply { marginStart = 12 })
             topicsButton = picker
             greetingButtons = listOf(false, true).associateWith { on ->
                 greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
@@ -1432,6 +1434,11 @@ class MainActivity : Activity() {
             val silence = chatRow("沈黙後に Muse から話しかける")
             nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
                 silence.option(if (seconds == 0) "オフ" else "${seconds}秒", padding = 16) { chatSettings.nudge(seconds) }
+            }
+            val sendPause = chatRow("話し終わってから送信まで")
+            sendPauseButtons = WebChatPause.choicesMs.associateWith { ms ->
+                val seconds = (ms / 1000.0).toString().removeSuffix(".0")
+                sendPause.option("${seconds}秒", padding = 16) { chatSettings.sendPause(ms) }
             }
             val shortVoice = chatRow("短い日本語の聞き取りを補助")
             shortVoiceButtons = listOf(false, true).associateWith { on ->
@@ -2018,6 +2025,7 @@ class MainActivity : Activity() {
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
         nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
         shortVoiceButtons.forEach { (on, button) -> button.selectSetting(on == options.shortVoiceHint) }
+        sendPauseButtons.forEach { (ms, button) -> button.selectSetting(ms == options.sendPauseMs) }
         callSummary.text = if (active != TalkMode.WEB) active.title + " ・ " + chatButton.text else
             getString(R.string.web_call_summary, if (sideChat) "サイドチャット" else "メインチャット")
         tapAreaButtons.forEachIndexed { i, button -> button.selectSetting((i == 0) == talkButtonOnly) }

@@ -83,6 +83,32 @@ class MuseVoiceNoteTest {
         }
     }
 
+    @Test fun everyWebChatPauseEndsOnTheSelectedFrameAndTrimsTheSameTail() {
+        assertEquals(listOf(600, 800, 1200, 1600, 2000, 3000), WebChatPause.choicesMs)
+        for (ms in WebChatPause.choicesMs) {
+            val turn = MuseVoiceNote(webChat = true, pauseMs = ms)
+            repeat(5) { turn.push(frame, true) }
+            repeat(ms / 40 - 1) { assertNull(turn.push(silent, false)) }
+            val wav = checkNotNull(turn.push(silent, false))
+            assertEquals(44 + (5 + 3) * 1280, wav.size)
+            assertTrue(turn.shortUtterance)
+        }
+    }
+
+    @Test fun longerWebChatPauseKeepsTheContinuationAndDoesNotChangeOtherRecordings() {
+        val turn = MuseVoiceNote(webChat = true, pauseMs = 3000)
+        repeat(5) { turn.push(frame, true) }
+        repeat(74) { assertNull(turn.push(silent, false)) }
+        repeat(4) { assertNull(turn.push(frame, true)) }
+        repeat(74) { assertNull(turn.push(silent, false)) }
+        assertEquals(44 + (5 + 74 + 4 + 3) * 1280, turn.push(silent, false)!!.size)
+        assertFalse(turn.shortUtterance)
+        val other = MuseVoiceNote(pauseMs = 3000)
+        repeat(5) { other.push(frame, true) }
+        repeat(11) { assertNull(other.push(silent, false)) }
+        assertNotNull(other.push(silent, false))
+    }
+
     @Test fun webChatJoinsTwoPhrasesAndKeepsOnlyOneShortTail() {
         val turn = MuseVoiceNote(webChat = true)
         repeat(10) { turn.push(frame, true) }

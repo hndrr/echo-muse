@@ -1,6 +1,7 @@
 package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.audio.AndroidMic24kCapture
+import dev.hndr.echomuse.audio.WebChatPause
 import dev.hndr.echomuse.audio.isVmVoiceFilename
 import jp.nuits.muse.protocol.ChatReceipt
 import kotlinx.coroutines.channels.Channel
@@ -25,6 +26,7 @@ internal data class WebChatOptions(
     val nudgeSeconds: Int = 0,
     val topics: OpeningTopics = OpeningTopics(),
     val shortVoiceHint: Boolean = false,
+    val sendPauseMs: Int = WebChatPause.DEFAULT_MS,
 )
 
 internal sealed interface ChatInput {

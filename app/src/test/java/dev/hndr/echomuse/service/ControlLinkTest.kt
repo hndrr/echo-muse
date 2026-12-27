@@ -323,6 +323,13 @@ class ControlLinkTest {
             }
         } as android.content.SharedPreferences
         val settings = CallPreferences(prefs, true)
+        assertEquals(1200, settings.optionsFor(owner).sendPauseMs)
+        values["sendPauseMs"] = -1
+        assertEquals(1200, settings.optionsFor(owner).sendPauseMs)
+        values["sendPauseMs"] = 2000
+        assertTrue(runtime.startWebChat(testOnly = true, optionsFor = { settings.optionsFor(it) }))
+        assertEquals(2000, state.webChat!!.options.sendPauseMs)
+        runtime.endWebChat(state.webChat!!)
         for (seconds in listOf(0, 5, 10, 15, 30, 60)) {
             values["nudge.$owner.true"] = seconds
             assertEquals(seconds, settings.optionsFor(owner).nudgeSeconds)
@@ -356,7 +363,7 @@ class ControlLinkTest {
             val chat = state.webChat!!
             assertNotEquals(side, chat.sideSessionId)
             assertTrue(opened.add(checkNotNull(chat.sideSessionId)))
-            assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true), chat.options)
+            assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true, sendPauseMs = 2000), chat.options)
             assertEquals(wake, chat.muteUntilMs > 0)
             runtime.endWebChat(chat)
         }
@@ -368,7 +375,7 @@ class ControlLinkTest {
         assertTrue(runtime.startSelectedCall(true, settings))
         val main = state.webChat!!
         assertNull(main.sideSessionId)
-        assertEquals(WebChatOptions(), main.options)
+        assertEquals(WebChatOptions(sendPauseMs = 2000), main.options)
         assertTrue(muse.requests.isEmpty())
         runtime.endWebChat(main)
         close(link)

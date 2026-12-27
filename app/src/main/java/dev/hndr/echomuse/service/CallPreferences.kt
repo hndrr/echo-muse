@@ -2,6 +2,7 @@ package dev.hndr.echomuse.service
 
 import android.content.Context
 import android.content.SharedPreferences
+import dev.hndr.echomuse.audio.WebChatPause
 import java.util.UUID
 
 /** Both the foreground button and the resident wake listener read these settings. */
@@ -26,6 +27,11 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
         if (prefs.getString(key, null) != session) prefs.edit().putString(key, session).apply()
     }
 
+    // The speaker's pace is shared across destinations and the offline recording test.
+    var sendPauseMs: Int
+        get() = WebChatPause.validMs(prefs.getInt(SEND_PAUSE, WebChatPause.DEFAULT_MS))
+        set(value) { prefs.edit().putInt(SEND_PAUSE, WebChatPause.validMs(value)).apply() }
+
     fun optionsFor(owner: String, side: Boolean = usesSideChat(owner)): WebChatOptions {
         val key = "$owner.$side"
         return WebChatOptions(
@@ -33,6 +39,7 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
             nudgeSeconds = prefs.getInt("nudge.$key", 0).takeIf { it in NUDGE_SECONDS } ?: 0,
             topics = topics(key),
             shortVoiceHint = owner.isNotBlank() && prefs.getBoolean("shortVoiceHint.$key", false),
+            sendPauseMs = sendPauseMs,
         )
     }
 
@@ -40,6 +47,7 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
         fun preferences(context: Context) = context.getSharedPreferences("webChat", Context.MODE_PRIVATE)
         val NUDGE_SECONDS = listOf(0, 5, 10, 15, 30, 60)
         const val ENABLED = "webChat"
+        private const val SEND_PAUSE = "sendPauseMs"
         fun available(context: Context) = context.assets.list("chat")?.contains("device.html") == true
     }
 }

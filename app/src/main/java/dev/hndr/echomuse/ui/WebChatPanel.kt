@@ -282,7 +282,7 @@ internal class WebChatPanel(
                 it.webChat === session && it.hasMicPermission && !it.hardwareMicMuted
             }
         monitor = scope.launch(Dispatchers.Default) {
-            val note = MuseVoiceNote(webChat = true)
+            val note = MuseVoiceNote(webChat = true, pauseMs = session.options.sendPauseMs)
             val resampler = MicResampler()
             var quiet = 0
             try {

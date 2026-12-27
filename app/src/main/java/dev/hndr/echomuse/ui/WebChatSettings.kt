@@ -106,6 +106,12 @@ internal class WebChatSettings(
         }
     }
 
+    fun sendPause(ms: Int) {
+        if (ms == calls.sendPauseMs) return
+        calls.sendPauseMs = ms
+        changed()
+    }
+
     fun shortVoiceHint(enabled: Boolean) {
         if (enabled == optionsFor(owner).shortVoiceHint) return
         choose("短い日本語の聞き取りを補助する", if (!enabled) null else
