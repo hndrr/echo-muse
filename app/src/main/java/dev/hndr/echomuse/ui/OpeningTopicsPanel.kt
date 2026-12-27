@@ -107,9 +107,10 @@ internal class OpeningTopicsPanel(
     private val note = context.label("", 17).apply { setTextColor(0xFFC2CEE5.toInt()) }
     private val save: TextView = button("保存", SettingsButton.PRIMARY) {
         if (editor == null && hoursPanel == null && draft.valid) {
-            if (saved.requiresReview) {
+            if (saved.requiresReview || saved.hasUnreadableLegacySelection) {
+                val warning = "読み込めなかった以前の話題は、保存すると取り込めなくなります。"
                 dialog = AlertDialog.Builder(context).setTitle("今の話題で保存しますか？")
-                    .setMessage("読み込めなかった以前の話題は、保存すると取り込めなくなります。開始時の話しかけはオフのままです。")
+                    .setMessage(if (saved.requiresReview) warning + "開始時の話しかけはオフのままです。" else warning)
                     .setNegativeButton("キャンセル", null)
                     .setPositiveButton("保存") { _, _ -> saveDraft() }.showWithTouchSounds()
             } else saveDraft()

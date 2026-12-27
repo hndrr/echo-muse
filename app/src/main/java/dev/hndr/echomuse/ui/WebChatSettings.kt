@@ -98,7 +98,7 @@ internal class WebChatSettings(
         }
         choose("開始時に Muse から話しかける", if (!enabled) null else
             "Webチャットを開くと、話題の送信文か定型文を自動送信します。チャット履歴に残ります。\n\n$details") { key ->
-            preferences.edit().putBoolean("chat.$key.greet", enabled).apply()
+            calls.setGreet(key, enabled)
         }
     }
 

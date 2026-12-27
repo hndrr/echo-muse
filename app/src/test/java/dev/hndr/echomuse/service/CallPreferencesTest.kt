@@ -250,6 +250,96 @@ class CallPreferencesTest {
         assertFalse(values.containsKey("greet.a.true"))
     }
 
+    @Test fun savedTopicsMigrateOnlyUnambiguousConsentAndOnlyOnce() {
+        val free = OpeningTopics().encode()
+        val fixed = OpeningTopics(OpeningMode.FIXED, fixed = "映画や音楽").encode()
+        val random = OpeningTopics().toggle("映画や音楽").encode()
+        val partial = OpeningTopics().toggle("映画や音楽").toggle("星の旅").encode()
+        val switches = listOf(true to true, true to false, false to true, true to null, null to true,
+            false to false, null to null)
+        val legacy = listOf(null to null, fixed to null, null to fixed, fixed to random, fixed to fixed)
+        for ((main, side) in switches) for (common in listOf(null, false, true)) {
+            for ((oldMain, oldSide) in legacy) for (raw in listOf(free, fixed, random, previous, partial, "bad")) {
+                values.clear()
+                values["chat.a.topics"] = raw
+                main?.let { values["greet.a.false"] = it }
+                side?.let { values["greet.a.true"] = it }
+                common?.let { values["chat.a.greet"] = it }
+                oldMain?.let { values["openingTopics.a.false"] = it }
+                oldSide?.let { values["openingTopics.a.true"] = it }
+                val both = main == true && side == true
+                val retire = oldMain == null && oldSide == null && (main != null || side != null)
+                val inherit = both && oldMain == oldSide && (raw == fixed || raw == random)
+                val expected = when (raw) {
+                    fixed, random -> common ?: inherit
+                    free -> common == true && !(retire && both)
+                    else -> false
+                }
+                val case = "main=$main side=$side common=$common old=($oldMain,$oldSide) saved=$raw"
+                val options = newCalls("").optionsFor("a")
+                assertEquals(case, expected, options.greet)
+                assertEquals(case, expected, WebChatSession("a", options = options).canGreet)
+                assertEquals(case, common ?: inherit.takeIf { retire }, values["chat.a.greet"])
+                assertEquals(case, main.takeUnless { retire }, values["greet.a.false"])
+                assertEquals(case, side.takeUnless { retire }, values["greet.a.true"])
+                assertEquals(case, oldMain, values["openingTopics.a.false"])
+                assertEquals(case, oldSide, values["openingTopics.a.true"])
+                assertEquals(case, raw, values["chat.a.topics"])
+                val migrated = values.toMap()
+                assertEquals(case, options, newCalls("").optionsFor("a"))
+                assertEquals(case, migrated, values)
+            }
+        }
+    }
+
+    @Test fun unreadableOtherThreadWarnsBeforeSaveWithoutBlockingTheChosenTopic() {
+        for (side in listOf(false, true)) {
+            values.clear()
+            val fixed = OpeningTopics(OpeningMode.FIXED, fixed = "映画や音楽")
+            values["openingTopics.a.$side"] = fixed.encode()
+            values["openingTopics.a.${!side}"] = previous
+            values["useSideChat.a"] = side
+            values["chat.a.greet"] = true
+            val calls = newCalls("")
+            val options = calls.optionsFor("a")
+            assertTrue(options.topics.hasUnreadableLegacySelection)
+            assertFalse(options.topics.requiresReview)
+            assertTrue(options.greet)
+            assertEquals(fixed.messageAt(java.time.LocalTime.NOON), WebChatSession("a", options = options).openingMessage)
+            assertEquals(options, newCalls("").optionsFor("a"))
+            assertEquals(previous, values["openingTopics.a.${!side}"])
+
+            // Cancel leaves the personal preset available to a subsequent import.
+            val beforeSave = values.toMap()
+            val imported = newCalls().optionsFor("a")
+            assertEquals("星を探そう。", imported.topics.messages["星の旅"])
+            assertFalse(imported.topics.hasUnreadableLegacySelection)
+            assertEquals(imported, newCalls("").optionsFor("a"))
+
+            // Confirming the replacement retires both sources, but keeps the valid selection and switch.
+            values.clear()
+            values.putAll(beforeSave)
+            calls.saveTopics("a", options.topics)
+            assertEquals(options.copy(topics = fixed), newCalls().optionsFor("a"))
+        }
+    }
+
+    @Test fun replacingAnUnreadableSelectionRequiresFreshConsentEvenWithASavedSwitch() {
+        values["chat.a.greet"] = true
+        val calls = newCalls("")
+        val unreadable = calls.optionsFor("a").topics
+        assertTrue(unreadable.requiresReview)
+        calls.saveTopics("a", unreadable)
+        assertEquals(true, values["chat.a.greet"])
+        val saved = newCalls("").optionsFor("a")
+        assertFalse(saved.topics.requiresReview)
+        assertFalse(saved.topics.hasUnreadableLegacySelection)
+        assertFalse(saved.greet)
+        assertNull(WebChatSession("a", options = saved).openingMessage)
+        calls.setGreet("a", true)
+        assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
     @Test fun ambiguousPreviouslySavedFallbackRequiresFreshConsentOnlyOnce() {
         values.remove("openingTopics.a.false")
         values["chat.a.topics"] = OpeningTopics().encode()
@@ -257,7 +347,10 @@ class CallPreferencesTest {
         values["greet.a.false"] = true
         values["greet.a.true"] = true
         assertFalse(newCalls("").optionsFor("a").greet)
-        values["chat.a.greet"] = true
+        assertEquals(true, values["chat.a.greet"])
+        val calls = newCalls("")
+        assertFalse(calls.optionsFor("a").greet)
+        calls.setGreet("a", true)
         assertTrue(newCalls("").optionsFor("a").greet)
     }
 

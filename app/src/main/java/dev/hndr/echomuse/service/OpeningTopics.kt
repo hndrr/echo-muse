@@ -44,6 +44,8 @@ internal data class OpeningTopics(
     val messages: Map<String, String> = emptyMap(),
     // Derived on read. Only an explicit save may accept a replacement selection.
     val requiresReview: Boolean = false,
+    // Saving replaces both legacy sources, even when the active selection is usable.
+    val hasUnreadableLegacySelection: Boolean = false,
 ) {
     val choices get() = (presets + custom).distinct()
 

@@ -33,9 +33,14 @@ internal class CallPreferences(
                 // An earlier release could save a lost preset as FREE. Only
                 // both old switches together could have opted into this fallback.
                 val common = "chat.$owner.greet"
-                if (common !in saved || (saved[main] == true && saved[side] == true &&
-                    OpeningTopics.decode(raw).mode == OpeningMode.FREE)) {
-                    edit.putBoolean(common, false)
+                val both = saved[main] == true && saved[side] == true
+                val topics = if (both) OpeningTopics.decode(raw) else null
+                if (common !in saved) {
+                    edit.putBoolean(common, topics?.canInheritGreet == true)
+                } else if (saved[common] == true && topics?.mode == OpeningMode.FREE) {
+                    // The earlier release could also have written the common switch automatically.
+                    // Keep its value, but require fresh consent before sending.
+                    edit.putBoolean("chat.$owner.confirmGreet", true)
                 }
             }
             editor?.apply()
@@ -56,12 +61,24 @@ internal class CallPreferences(
     private fun enabledOnBoth(owner: String, name: String) =
         prefs.getBoolean("$name.$owner.false", false) && prefs.getBoolean("$name.$owner.true", false)
 
+    private val OpeningTopics.canInheritGreet get() = mode != OpeningMode.FREE && !requiresReview
+
     // Never expand automatic greetings to a thread that had different prompts or no consent.
-    private fun legacyGreet(owner: String) = enabledOnBoth(owner, "greet") &&
-        OpeningTopics.sameLegacySettings(
+    private fun legacyGreet(owner: String): Boolean {
+        if (!enabledOnBoth(owner, "greet")) return false
+        // Both generations of topics may coexist after a downgrade.
+        val saved = prefs.getString("chat.$owner.topics", null)
+        if (saved != null && !OpeningTopics.decode(saved).canInheritGreet) return false
+        return OpeningTopics.sameLegacySettings(
             prefs.getString("openingTopics.$owner.false", null), prefs.getString("openingTopics.$owner.true", null),
             topicImport,
         )
+    }
+
+    fun setGreet(owner: String, enabled: Boolean) = synchronized(prefs) {
+        require(owner.isNotBlank())
+        prefs.edit().putBoolean("chat.$owner.greet", enabled).remove("chat.$owner.confirmGreet").apply()
+    }
 
     fun saveTopics(owner: String, topics: OpeningTopics) = synchronized(prefs) {
         require(owner.isNotBlank() && topics.valid)
@@ -71,8 +88,8 @@ internal class CallPreferences(
         // Retire the per-thread consent together with the prompts. Otherwise an older
         // APK can start posting its default invitation after a downgrade.
         val greet = "chat.$owner.greet"
-        if (topics.requiresReview) edit.putBoolean(greet, false)
-        else if (!prefs.contains(greet)) edit.putBoolean(greet, legacyGreet(owner))
+        if (!prefs.contains(greet)) edit.putBoolean(greet, !topics.requiresReview && legacyGreet(owner))
+        else if (topics.requiresReview && prefs.getBoolean(greet, false)) edit.putBoolean("chat.$owner.confirmGreet", true)
         edit.remove(main).remove(side).remove("greet.$owner.false").remove("greet.$owner.true").apply()
     }
 
@@ -111,7 +128,7 @@ internal class CallPreferences(
             saveTopics(owner, combined)
             return combined.copy(requiresReview = false)
         }
-        return combined
+        return combined.copy(hasUnreadableLegacySelection = first.requiresReview || second.requiresReview)
     }
 
     fun newSideChat(owner: String) = prefs.getBoolean("newSideChat.$owner", true)
@@ -136,7 +153,8 @@ internal class CallPreferences(
         val pause = prefs.getInt("sendPauseMs", WebChatPause.DEFAULT_MS)
         val selected = topics(owner)
         WebChatOptions(
-            greet = !selected.requiresReview && prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
+            greet = !selected.requiresReview && !prefs.getBoolean("chat.$owner.confirmGreet", false) &&
+                prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
             nudgeSeconds = prefs.getInt("chat.$owner.nudge", nudge ?: 0).takeIf { it in NUDGE_SECONDS } ?: 0,
             topics = selected,
             shortVoiceHint = prefs.getBoolean("chat.$owner.shortVoiceHint", enabledOnBoth(owner, "shortVoiceHint")),
