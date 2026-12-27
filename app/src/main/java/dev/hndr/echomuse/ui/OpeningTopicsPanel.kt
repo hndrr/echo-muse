@@ -71,6 +71,7 @@ internal fun AlertDialog.Builder.showTopicDiscardDialog(discard: () -> Unit) =
         .setPositiveButton("破棄") { _, _ -> discard() }.showWithTouchSounds()
 
 /** Edits a draft for one account and destination. Saving never turns automatic posts on. */
+@android.annotation.SuppressLint("ViewConstructor") // Only MainActivity supplies the retained drafts.
 internal class OpeningTopicsPanel(
     context: Context,
     private val interrupted: InterruptedTopicDrafts,
