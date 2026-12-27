@@ -150,16 +150,14 @@ internal data class OpeningTopics(
             if (raw == null) return OpeningTopics()
             return runCatching {
                 val json = JSONObject(raw)
-                // A new preset may share a saved name. Keep its custom message editable
-                // and in the saved custom list even if a later build drops the preset.
-                val stored = json.getJSONArray("custom").strings()
-                require(stored.all { it.isNotBlank() && it.length <= MAX_LENGTH })
+                // Presets can change between builds. Deduplicate choices, never drop a saved custom name.
+                val custom = json.getJSONArray("custom").strings()
+                require(custom.all { it.isNotBlank() && it.length <= MAX_LENGTH })
                 val messages = json.optJSONObject("messages")
-                val prompts = stored.mapNotNull { name ->
+                val prompts = custom.mapNotNull { name ->
                     (messages?.opt(name) as? String)?.takeIf { it.isNotBlank() }?.let { name to it }
                 }.toMap()
-                val custom = stored.filter { it !in presets || it in prompts }
-                val choices = presets + custom
+                val choices = presets.toSet() + custom
                 val fixed = (json.opt("fixed") as? String)?.takeIf { it in choices }
                 val pool = json.getJSONArray("pool").strings().filter { it in choices }
                 val times = json.getJSONObject("hours")

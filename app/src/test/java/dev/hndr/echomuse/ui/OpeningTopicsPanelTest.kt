@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.ui
 
+import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.TopicHours
 import org.junit.Assert.*
@@ -35,6 +36,38 @@ class OpeningTopicsPanelTest {
         assertFalse(TopicDraft(list, changed, hours).confirmBack(saved))
         assertTrue(TopicDraft(list, edit, hours).confirmBack(saved))
         assertTrue(TopicDraft(list, hours = hours).confirmBack(saved))
+    }
+
+    @Test fun reselectingACandidateOrConfirmingDefaultHoursDoesNotCreateChanges() {
+        val night = OpeningTopics.NIGHT_TOPIC
+        val initial = saved.toggle(night)
+        val reordered = initial.toggle("空の旅").toggle("空の旅")
+        assertNotEquals(initial.pool, reordered.pool)
+        val explicit = initial.copy(hours = initial.hours + (night to TopicHours.NIGHT) +
+            ("映画や音楽" to TopicHours.ALL))
+        for (topics in listOf(reordered, explicit, reordered.copy(hours = explicit.hours))) {
+            val draft = TopicDraft(topics)
+            assertFalse(draft.confirmBack(initial))
+            assertFalse(draft.hasChanges(initial))
+        }
+    }
+
+    @Test fun realListChangesStillRequireConfirmationAndSurviveInterruption() {
+        val night = OpeningTopics.NIGHT_TOPIC
+        val initial = saved.toggle(night)
+        for (topics in listOf(
+            initial.toggle(night),
+            initial.copy(hours = initial.hours + (night to TopicHours.ALL)),
+            initial.copy(hours = emptyMap()),
+            initial.copy(mode = OpeningMode.FREE),
+            initial.copy(fixed = night),
+            initial.copy(custom = initial.custom + "月の旅"),
+            initial.copy(messages = emptyMap()),
+        )) {
+            val draft = TopicDraft(topics)
+            assertTrue(draft.confirmBack(initial))
+            assertTrue(draft.hasChanges(initial))
+        }
     }
 
     @Test fun callRestoresUnappliedInputOnlyForTheSameAccountAndThread() {

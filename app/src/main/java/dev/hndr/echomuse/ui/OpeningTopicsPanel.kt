@@ -36,13 +36,19 @@ internal data class TopicDraft(val topics: OpeningTopics, val edit: TopicEdit? =
     private val hoursChanged get() = hours != null && hours.value != (edit?.hours ?: topics.hoursFor(hours.topic))
     private val editChanged get() = edit != null && edit != TopicEdit(topics, edit.original)
 
+    private fun listChanged(saved: OpeningTopics) =
+        topics.mode != saved.mode || topics.fixed != saved.fixed ||
+            topics.custom != saved.custom || topics.messages != saved.messages ||
+            topics.pool.toSet() != saved.pool.toSet() ||
+            topics.choices.any { topics.hoursFor(it) != saved.hoursFor(it) }
+
     fun confirmBack(saved: OpeningTopics) = when {
         hours != null -> hoursChanged
         edit != null -> editChanged
-        else -> topics != saved
+        else -> listChanged(saved)
     }
 
-    fun hasChanges(saved: OpeningTopics) = hoursChanged || editChanged || topics != saved
+    fun hasChanges(saved: OpeningTopics) = hoursChanged || editChanged || listChanged(saved)
 }
 
 internal class InterruptedTopicDrafts {

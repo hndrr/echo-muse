@@ -36,7 +36,8 @@ class OpeningTopicsTest {
             fixed = "もしも話", custom = listOf(general, "旅"),
             hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING, "今の気分" to TopicHours.NIGHT),
         )
-        val expected = random.copy(custom = listOf("旅"), hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        val expected = random.copy(custom = previous.custom, hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        assertEquals(1, OpeningTopics.decode(previous.encode()).choices.count { it == general })
         assertEquals(expected, OpeningTopics.decode(previous.encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
             OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
@@ -54,7 +55,7 @@ class OpeningTopicsTest {
             custom = listOf("恋の話", "旅"),
             hours = mapOf("恋バナ" to TopicHours.NIGHT, "恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING),
         )
-        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = listOf("旅"),
+        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = previous.custom,
             hours = mapOf("恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING))
         assertEquals(expected, OpeningTopics.decode(previous.encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
@@ -154,6 +155,29 @@ class OpeningTopicsTest {
         assertThrows(IllegalArgumentException::class.java) {
             reset.editCustom("話題B", general, "", TopicHours.ALL)
         }
+    }
+
+    @Test fun savingWithAnOverlappingPresetKeepsTheImportedTopicEvenWithoutAMessage() {
+        // An imported extra has a custom name and no entry in messages.
+        val imported = OpeningTopics(OpeningMode.FIXED, pool = listOf(extra), fixed = extra,
+            custom = listOf(extra), hours = mapOf(extra to TopicHours.MORNING))
+        val loaded = OpeningTopics.decode(imported.encode())
+        assertEquals(1, loaded.choices.count { it == extra })
+        assertEquals("「$extra」を話題に、そっちから短く話しかけて。", loaded.messageAt(LocalTime.NOON))
+        val saved = OpeningTopics.decode(loaded.encode())
+        assertEquals(imported, saved)
+        assertEquals(listOf(extra), saved.eligible(LocalTime.of(8, 0)))
+        assertTrue(saved.eligible(LocalTime.NOON).isEmpty())
+    }
+
+    @Test fun clearingACustomMessageRestoresTheNightPresetWithoutRemovingTheTopic() {
+        val plan = OpeningTopics(OpeningMode.FIXED, fixed = night, custom = listOf(night),
+            messages = mapOf(night to "架空の惑星を探そう。"))
+        val cleared = plan.editCustom(night, night, "", TopicHours.NIGHT)
+        val restored = OpeningTopics.decode(cleared.encode())
+        assertEquals(cleared, restored)
+        assertEquals(1, restored.choices.count { it == night })
+        assertEquals(nightMessage, restored.messageAt(LocalTime.MIDNIGHT))
     }
 
     @Test fun customMessageWinsOverASameNamedPresetAndSurvivesSaving() {
