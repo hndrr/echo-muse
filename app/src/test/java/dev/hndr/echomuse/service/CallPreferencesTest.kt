@@ -374,6 +374,53 @@ class CallPreferencesTest {
         }
     }
 
+    private fun chooseOff() {
+        EchoMuseRuntime.attachStoreForTest(null, initialState = EchoMuseUiState(pairedOwnerKey = "a"))
+        try {
+            WebChatSettings(Activity(), { error(it) }, newCalls("")) {}.greet(false)
+        } finally {
+            EchoMuseRuntime.attachStoreForTest(null, initialState = EchoMuseUiState())
+        }
+    }
+
+    @Test fun choosingOffPersistsEvenWithoutPriorSettings() {
+        values.clear()
+        chooseOff()
+        assertEquals(false, values["chat.a.greet"])
+    }
+
+    @Test fun choosingOffOverridesBothLegacySwitchesWithoutDiscardingTopics() {
+        val fixed = OpeningTopics(OpeningMode.FIXED, fixed = "映画や音楽").encode()
+        values["chat.a.topics"] = OpeningTopics().encode()
+        values["greet.b.true"] = true
+        assertFalse(legacyGreet(fixed, fixed))
+        val initial = newCalls("").optionsFor("a")
+        assertFalse(initial.greetConfirmationPending)
+        assertFalse(initial.topics.requiresReview)
+        assertFalse(values.containsKey("chat.a.greet"))
+
+        chooseOff()
+
+        assertEquals(false, values["chat.a.greet"])
+        assertFalse(values.containsKey("greet.a.false"))
+        assertFalse(values.containsKey("greet.a.true"))
+        assertEquals(true, values["greet.b.true"])
+        assertEquals(fixed, values["openingTopics.a.false"])
+        assertEquals(fixed, values["openingTopics.a.true"])
+        val saved = newCalls("").optionsFor("a")
+        assertEquals(initial, saved)
+        assertNull(WebChatSession("a", options = saved).openingMessage)
+    }
+
+    @Test fun choosingOffStillAllowsLaterPresetImport() {
+        assertFalse(legacyGreet(previous, previous))
+        chooseOff()
+        val imported = newCalls().optionsFor("a")
+        assertEquals("星を探そう。", imported.topics.messages["星の旅"])
+        assertFalse(imported.greet)
+        assertEquals(false, values["chat.a.greet"])
+    }
+
     @Test fun ambiguousPreviouslySavedFallbackRequiresFreshConsentOnlyOnce() {
         values.remove("openingTopics.a.false")
         values["chat.a.topics"] = OpeningTopics().encode()

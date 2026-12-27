@@ -77,7 +77,10 @@ internal class CallPreferences(
 
     fun setGreet(owner: String, enabled: Boolean) = synchronized(prefs) {
         require(owner.isNotBlank())
-        prefs.edit().putBoolean("chat.$owner.greet", enabled).remove("chat.$owner.confirmGreet").apply()
+        val edit = prefs.edit().putBoolean("chat.$owner.greet", enabled).remove("chat.$owner.confirmGreet")
+        // Per-thread versions read only these switches. Keep their topics available for import.
+        if (!enabled) edit.remove("greet.$owner.false").remove("greet.$owner.true")
+        edit.apply()
     }
 
     fun saveTopics(owner: String, topics: OpeningTopics) = synchronized(prefs) {

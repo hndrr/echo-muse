@@ -89,18 +89,20 @@ internal class WebChatSettings(
     }
 
     fun greet(enabled: Boolean) {
+        val title = "開始時に Muse から話しかける"
+        // An effective off value does not mean that off was saved.
+        if (!enabled) return choose(title, null) { key -> calls.setGreet(key, false) }
         val options = optionsFor(owner)
-        if (enabled && options.topics.requiresReview) return notify(activity.getString(R.string.opening_topic_review_first))
-        // A paused greeting looks off, but an older version still reads the saved switch.
-        if (enabled == options.greet && !options.greetConfirmationPending && !options.topics.requiresReview) return
+        if (options.topics.requiresReview) return notify(activity.getString(R.string.opening_topic_review_first))
+        if (options.greet) return
         val details = when (options.topics.mode) {
             OpeningMode.FREE -> "「${Invitation.START.message}」"
             OpeningMode.FIXED -> "毎回「${options.topics.fixed}」を使います。時間帯の制限はありません。"
             OpeningMode.RANDOM -> "今の時間に合う話題から1つ選びます。候補がない時間は送信しません。"
         }
-        choose("開始時に Muse から話しかける", if (!enabled) null else
+        choose(title,
             "Webチャットを開くと、話題の送信文か定型文を自動送信します。チャット履歴に残ります。\n\n$details") { key ->
-            calls.setGreet(key, enabled)
+            calls.setGreet(key, true)
         }
     }
 
