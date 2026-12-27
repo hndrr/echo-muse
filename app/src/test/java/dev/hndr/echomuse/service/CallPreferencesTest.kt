@@ -86,13 +86,17 @@ class CallPreferencesTest {
             values["openingTopics.$owner.true"] = previous
             values["useSideChat.$owner"] = markedSide
             values["importedTopics.$owner.$markedSide"] = true
-            val topics = newCalls().optionsFor(owner).topics
+            values["greet.$owner.false"] = true
+            values["greet.$owner.true"] = true
+            val options = newCalls().optionsFor(owner)
+            assertFalse(options.greet)
+            val topics = options.topics
             // Only the other library is imported. It must not restore the marked thread's selection.
             assertEquals(OpeningMode.FREE, topics.mode)
             assertNull(topics.fixed)
             assertEquals(listOf("空の旅", "星の旅"), topics.custom)
             assertEquals("星を探そう。", topics.messages["星の旅"])
-            assertEquals(topics, newCalls("").optionsFor(owner).topics)
+            assertEquals(options, newCalls("").optionsFor(owner))
         }
     }
 
@@ -243,6 +247,17 @@ class CallPreferencesTest {
         assertTrue(calls.optionsFor("a").greet)
         assertFalse(values.containsKey("greet.a.false"))
         assertFalse(values.containsKey("greet.a.true"))
+    }
+
+    @Test fun ambiguousPreviouslySavedFallbackRequiresFreshConsentOnlyOnce() {
+        values.remove("openingTopics.a.false")
+        values["chat.a.topics"] = OpeningTopics().encode()
+        values["chat.a.greet"] = true
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        assertFalse(newCalls("").optionsFor("a").greet)
+        values["chat.a.greet"] = true
+        assertTrue(newCalls("").optionsFor("a").greet)
     }
 
     @Test fun conflictingLegacyConsentNeverExpandsAutomaticPosts() {

@@ -36,9 +36,12 @@ class OpeningTopicsTest {
             fixed = "もしも話", custom = listOf(general, "旅"),
             hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING, "今の気分" to TopicHours.NIGHT),
         )
-        val expected = random.copy(custom = previous.custom, hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        val expected = random.copy(custom = previous.custom, requiresReview = true,
+            hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
         assertEquals(1, OpeningTopics.decode(previous.encode()).choices.count { it == general })
-        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        val migrated = OpeningTopics.decode(previous.encode())
+        assertEquals(expected, migrated)
+        assertNull(migrated.messageAt(LocalTime.MIDNIGHT))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
             OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),
@@ -55,9 +58,11 @@ class OpeningTopicsTest {
             custom = listOf("恋の話", "旅"),
             hours = mapOf("恋バナ" to TopicHours.NIGHT, "恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING),
         )
-        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = previous.custom,
+        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = previous.custom, requiresReview = true,
             hours = mapOf("恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING))
-        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        val migrated = OpeningTopics.decode(previous.encode())
+        assertEquals(expected, migrated)
+        assertNull(migrated.messageAt(LocalTime.MIDNIGHT))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
             OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),

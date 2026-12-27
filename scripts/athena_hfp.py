@@ -363,7 +363,7 @@ def configure_boot(device, install, found, leftovers=()):
     replacing = set(pending).intersection(found, (HAL_COPY, PROFILE_COPY))
     if replacing:
         info = device.shell("cat", "/proc/self/mountinfo")
-        if any(row.split()[3:4] and row.split()[3] in replacing for row in info.splitlines()):
+        if any(fields[3] in replacing for fields in map(str.split, info.splitlines()) if len(fields) >= 5):
             disable = ([SYSCONFIG] if legacy_xml else []) + ([INIT] if INIT in found else [])
             if disable:
                 require_idle(device)
@@ -433,6 +433,12 @@ def run(device, action):
         if deleted:
             print("更新済み・再起動待ちです。端末を再起動してください。")
         print("起動時の音声経路", {AUDIO.changed: "適用中", PREVIOUS_HAL: "旧版"}.get(live, "未適用"))
+        if action == "status" and found == BOOT_FILES:
+            info = device.shell("cat", "/proc/self/mountinfo")
+            bound = any(row.split()[3:5] == [PROFILE_COPY, SYSCONFIG] for row in info.splitlines())
+            print("起動時の通話プロファイル", "適用中" if bound else "未適用")
+            if bound != (live == AUDIO.changed):
+                print("起動設定の一部だけが有効です。端末を再起動し、両方の適用状況を確認してください。")
         if action != "status":
             raise ValueError("起動設定の解除には uninstall を使い、端末を再起動してください")
         return

@@ -467,6 +467,18 @@ mount() {
         with self.assertRaises(ValueError):
             boot_files(device)
 
+    @patch("athena_hfp.boot_files", return_value=BOOT_FILES)
+    def test_status_reports_a_partial_runtime_bind(self, _):
+        hal = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
+        profile = f"61 22 179:21 {PROFILE_COPY} {SYSCONFIG} ro - ext4 /dev/root ro"
+        for info, partial in (("", False), (hal, True), (profile, True), (hal + "\n" + profile, False)):
+            device = Mock(spec=Device)
+            device.shell.side_effect = lambda *args: {"cat": info, "sha256sum": AUDIO.changed}.get(args[0], "")
+            with redirect_stdout(io.StringIO()) as output:
+                run(device, "status")
+            self.assertIn("起動時の通話プロファイル", output.getvalue())
+            self.assertEqual(partial, "一部だけが有効" in output.getvalue())
+
     def test_order_and_restore_read_only_on_exit(self):
         self.assertEqual(list(BOOT_FILES), [HAL_COPY, PROFILE_COPY, SYSCONFIG, INIT])
         install = system_transaction(BOOT_FILES, True)

@@ -55,7 +55,13 @@ internal class CallPreferences(
             // Earlier shared-settings builds removed the JSON but kept both old switches.
             if (prefs.contains("greet.$owner.false") || prefs.contains("greet.$owner.true")) {
                 val edit = prefs.edit().remove("greet.$owner.false").remove("greet.$owner.true")
-                if (!prefs.contains("chat.$owner.greet")) edit.putBoolean("chat.$owner.greet", false)
+                // Once a previous build saved a missing preset as FREE, it became
+                // indistinguishable from a deliberate FREE selection. Ask once again
+                // only where both old switches could have authorized that fallback.
+                if (!prefs.contains("chat.$owner.greet") ||
+                    (saved.mode == OpeningMode.FREE && enabledOnBoth(owner, "greet"))) {
+                    edit.putBoolean("chat.$owner.greet", false)
+                }
                 edit.apply()
             }
             return saved
@@ -71,8 +77,9 @@ internal class CallPreferences(
             else -> usesSideChat(owner).also { prefs.edit().putBoolean(key, it).apply() }
         }
         var imported = false
+        fun alreadyImported(side: Boolean) = prefs.getBoolean("importedTopics.$owner.$side", false)
         fun read(raw: String?, wasSide: Boolean): OpeningTopics {
-            if (raw != null && topicImport.isNotEmpty() && !prefs.getBoolean("importedTopics.$owner.$wasSide", false)) {
+            if (raw != null && topicImport.isNotEmpty() && !alreadyImported(wasSide)) {
                 OpeningTopics.importPresets(raw, topicImport)?.let {
                     imported = true
                     return it
@@ -83,7 +90,13 @@ internal class CallPreferences(
         val first = read(main, false)
         val second = read(side, true)
         val combined = if (preferSide) second.includeCustomTopics(first) else first.includeCustomTopics(second)
-        if (imported && !first.requiresReview && !second.requiresReview) saveTopics(owner, combined)
+        // A marked thread must not resurrect deleted presets, but the other
+        // library still needs to survive the return to an ordinary build.
+        if (imported && (!first.requiresReview || alreadyImported(false)) &&
+            (!second.requiresReview || alreadyImported(true))) {
+            saveTopics(owner, combined)
+            return combined.copy(requiresReview = false)
+        }
         return combined
     }
 
