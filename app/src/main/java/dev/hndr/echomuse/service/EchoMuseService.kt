@@ -1133,7 +1133,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
     internal const val WEB_CHAT_UNAVAILABLE = "Muse の接続とマイクの許可を確認してください"
     private fun webChatFailed(message: String) {
         if (youtubePlayback == null) showAccountMessage(message)
-        else _state.update { it.copy(conversationFailure = ConversationFailure(message)) }
+        else _state.update { it.copy(conversationFailure = ConversationFailure(message, webChat = true)) }
     }
 
     private var webWakeRetry: Job? = null
@@ -1356,7 +1356,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         wakeCalls.reset()
         val fallback = switchToCall && !chat.household && chat.duo == null && chat.mode == ChatMode.CHAT && state.value.pairedOwnerKey == chat.owner
         val guard = if (fallback) 0L else SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS
-        val failure = chat.failure?.takeUnless { fallback }?.let(::ConversationFailure)
+        val failure = chat.failure?.takeUnless { fallback }?.let { ConversationFailure(it, webChat = true) }
         _state.update { it.copy(webChat = null, postHangupGuardUntilElapsedMs = guard, conversationFailure = failure) }
         if (fallback) startVoiceCall()
     }

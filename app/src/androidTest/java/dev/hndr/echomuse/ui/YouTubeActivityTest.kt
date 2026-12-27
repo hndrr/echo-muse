@@ -3,6 +3,7 @@ package dev.hndr.echomuse.ui
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -155,9 +156,9 @@ class YouTubeActivityTest {
         assertTrue(runtime.startVoiceCall())
         waitFor { runtime.callGeneration == 0L && runtime.state.value.errorMessage.isNotBlank() &&
             root.tree().any { it is YouTubeScreen && it.isShown } }
-        val reason = runtime.state.value.errorMessage
+        val reason = activity.getString(R.string.youtube_call_failed) + "\n" + runtime.state.value.errorMessage
         delay(200)
-        assertNotNull("missing call failure: $reason", banner(reason))
+        assertEquals(reason, banner(reason)?.createAccessibilityNodeInfo()?.contentDescription?.toString())
         delay(5100)
         assertNull(banner(reason))
         val frame = root.tree().filterIsInstance<YouTubeScreen>().single()
@@ -425,44 +426,127 @@ class YouTubeActivityTest {
         }
     }
 
+    private fun YouTubeScreen.layoutForTest(height: Int) {
+        measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        layout(0, 0, 960, height)
+    }
+
+    @Test fun noticesDoNotMoveADraggingSlider() = onMain {
+        for (kind in listOf(Kind.PLAYLIST, Kind.VIDEO)) for (height in listOf(480, 600)) {
+            val item = Playback(Selection(kind, if (kind == Kind.VIDEO) "J7DzL2_Na80" else "PL123", "Title")).apply { at("playing") }
+            val screen = YouTubeScreen(activity, item, TextureView(activity), height) {}
+            try {
+                screen.update(0)
+                screen.layoutForTest(height)
+                for (bar in screen.tree().filterIsInstance<SeekBar>()) {
+                    val volume = bar.contentDescription == activity.getString(R.string.youtube_volume)
+                    if (volume) {
+                        // Exercise real SeekBar input without changing the emulator's system volume.
+                        bar.setOnSeekBarChangeListener(null)
+                        bar.max = 15
+                    }
+                    val x = if (volume) 830f else 480f
+                    val y = bar.y + bar.height / 2f
+                    val down = SystemClock.uptimeMillis()
+                    fun touch(action: Int, at: Float) {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, at, y, 0)
+                        try { assertTrue(screen.dispatchTouchEvent(event)) } finally { event.recycle() }
+                    }
+                    touch(MotionEvent.ACTION_DOWN, x - 40)
+                    touch(MotionEvent.ACTION_MOVE, x)
+                    val start = bar.progress
+                    assertTrue(bar.isPressed && start in 1 until bar.max)
+                    for ((i, count) in listOf(2, 3, 1, 0, 3, 2, 0).withIndex()) {
+                        val messages = List(count) { "Notice $it" }
+                        screen.showNotice(messages, messages)
+                        screen.layoutForTest(height)
+                        touch(MotionEvent.ACTION_MOVE, if (i % 2 == 0) x + 1 else x)
+                        assertTrue("$kind / $height / ${bar.contentDescription} / $count notices: $start → ${bar.progress}",
+                            bar.isPressed && kotlin.math.abs(bar.progress - start) <= 1)
+                    }
+                    touch(MotionEvent.ACTION_UP, x)
+                    assertFalse(bar.isPressed)
+                    if (!volume) assertEquals(start, item.seconds)
+                }
+            } finally { screen.release() }
+        }
+    }
+
     @Test fun simultaneousNoticesFitBothDisplaysAndLanguages() = onMain {
         for (language in listOf(Locale.ENGLISH, Locale.JAPANESE)) for (height in listOf(480, 600)) {
             val local = activity.createConfigurationContext(Configuration(context.resources.configuration).apply {
                 setLocale(language)
             })
-            val panel = YouTubePanel(local, height) {}
-            try {
-                panel.command("youtube.play", JSONObject().put("query", "https://youtube.com/playlist?list=PL123"), "demo") { true }
-                val failure = local.getString(R.string.web_chat_reply_error)
-                val all = runtime.state.value.callFailed(failure).copy(suspendedVmId = "vm", wakePauseId = 1L)
-                for (st in listOf(all, all.copy(wakePauseId = null), all.copy(suspendedVmId = null),
-                    all.copy(conversationFailure = null), all.callFailed(local.getString(R.string.error_vm_connect_timeout)))) {
-                    val screen = requireNotNull(panel.bind(st, true) { TextureView(local) })
-                    panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                    panel.layout(0, 0, 960, height)
-                    val notice = screen.tree().filterIsInstance<TextView>().single {
-                        it.visibility == View.VISIBLE && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+            for (url in listOf("https://youtu.be/J7DzL2_Na80", "https://youtube.com/playlist?list=PL123")) {
+                val panel = YouTubePanel(local, height) {}
+                try {
+                    panel.command("youtube.play", JSONObject().put("query", url), "demo") { true }
+                    val home = runtime.state.value
+                    fun bind(st: EchoMuseUiState) = requireNotNull(panel.bind(st, true) { TextureView(local) })
+                    val player = bind(home)
+                    player.item.at("playing")
+                    player.update(0)
+                    player.layoutForTest(height)
+                    fun bounds() = (0 until player.childCount).map { player.getChildAt(it) }.filterNot { it is TextView }.map {
+                        RectF(it.x, it.y, it.x + it.width, it.y + it.height)
                     }
-                    val label = "$language / $height / ${notice.text}"
-                    val layout = notice.layout
-                    assertTrue(label, layout.height <= notice.height)
-                    assertEquals(label, notice.text.length, layout.getLineEnd(layout.lineCount - 1))
-                    for (line in 0 until layout.lineCount) {
-                        assertEquals(label, 0, layout.getEllipsisCount(line))
-                        assertTrue(label, layout.getLineWidth(line) <= notice.width)
+                    val original = bounds()
+                    val sliders = player.tree().filterIsInstance<SeekBar>().toList()
+                    val controls = player.tree().filter {
+                        it.contentDescription != null && it.visibility == View.VISIBLE && it.top > sliders.first().top
+                    }.sortedBy { it.x }.toList()
+                    assertTrue(controls.last().x + controls.last().width <= 960)
+                    for ((left, right) in controls.zipWithNext()) assertTrue(left.x + left.width <= right.x)
+                    val notice = player.tree().filterIsInstance<TextView>().single {
+                        it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
                     }
-                    val controls = screen.tree().filter { (it is SeekBar || it.contentDescription != null) &&
-                        it.visibility == View.VISIBLE }.toList()
-                    assertTrue(label, notice.left >= 0 && notice.bottom <= height)
-                    for (control in controls) {
-                        assertTrue(label, notice.right <= control.x || notice.top >= control.bottom)
+                    val pending = local.getString(R.string.error_end_call_pending)
+                    val suspended = local.getString(R.string.suspended_title)
+                    for (web in listOf(false, true)) {
+                        val title = local.getString(if (web) R.string.youtube_chat_failed else R.string.youtube_call_failed)
+                        val reason = local.getString(if (web) R.string.web_chat_reply_error else R.string.error_vm_connect_timeout)
+                        val failure = ConversationFailure(reason, web)
+                        // Visit every subset, adding and removing notices in the same player.
+                        for (mask in listOf(1, 3, 7, 6, 4, 5, 2, 0)) {
+                            val label = "$language / $height / $url / $title / $mask"
+                            val st = home.copy(wakePauseId = 1L.takeIf { mask and 1 != 0 },
+                                suspendedVmId = "vm".takeIf { mask and 2 != 0 },
+                                conversationFailure = failure.takeIf { mask and 4 != 0 })
+                            assertSame(label, player, bind(st))
+                            player.layoutForTest(height)
+                            assertEquals(label, original, bounds())
+                            assertEquals(label, mask != 0, notice.visibility == View.VISIBLE)
+                            if (mask == 0) continue
+                            fun active(lines: List<String>) = lines.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.joinToString("\n")
+                            val full = active(listOf(pending, suspended, "$title\n$reason"))
+                            val short = active(listOf(local.getString(R.string.youtube_end_pending), suspended, title))
+                            assertEquals(label, full, notice.contentDescription.toString())
+                            assertEquals(label, if (mask.countOneBits() > 1) short else full, notice.text.toString())
+                            assertEquals(label, 24, notice.left)
+                            assertEquals(label, 318, notice.width)
+                            assertTrue(label, notice.top >= sliders.first().bottom && notice.bottom <= height)
+                            assertTrue(label, notice.right <= controls.first().x)
+                            if (mask.countOneBits() > 1) assertEquals(label, mask.countOneBits(), notice.lineCount)
+                            val layout = notice.layout
+                            assertTrue(label, layout.height <= notice.height)
+                            assertEquals(label, notice.text.length, layout.getLineEnd(layout.lineCount - 1))
+                            for (line in 0 until layout.lineCount) {
+                                assertEquals(label, 0, layout.getEllipsisCount(line))
+                                assertTrue(label, layout.getLineWidth(line) <= notice.width)
+                            }
+                        }
+                        val long = reason.repeat(20)
+                        bind(home.copy(conversationFailure = ConversationFailure(long, web)))
+                        player.layoutForTest(height)
+                        assertEquals(original, bounds())
+                        assertTrue(notice.text.startsWith("$title\n"))
+                        assertEquals("$title\n$long", notice.contentDescription.toString())
+                        assertTrue(notice.layout.getEllipsisCount(notice.lineCount - 1) > 0)
+                        assertTrue(notice.layout.height <= notice.height)
                     }
-                    val row = controls.filter { it.top >= notice.top - 1 }.sortedBy { it.x }
-                    assertTrue(label, row.last().x + row.last().width <= 960)
-                    for ((left, right) in row.zipWithNext()) assertTrue(label, left.x + left.width <= right.x)
-                }
-            } finally { panel.close() }
+                } finally { panel.close() }
+            }
         }
     }
 
@@ -472,7 +556,9 @@ class YouTubeActivityTest {
         val panel = YouTubePanel(activity, 480, { now }) {}
         fun messages() = panel.tree().filterIsInstance<TextView>().filter {
             it.visibility == View.VISIBLE && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }.map { it.text.toString() }.toList()
+        }.map { it.contentDescription.toString() }.toList()
+        val callFailure = activity.getString(R.string.youtube_call_failed) + "\noffline"
+        val chatFailure = activity.getString(R.string.youtube_chat_failed) + "\nunavailable"
         fun bind(st: EchoMuseUiState) = panel.bind(st, true) { TextureView(activity) }
         val pending = activity.getString(R.string.error_end_call_pending)
         val suspended = activity.getString(R.string.suspended_title)
@@ -486,7 +572,7 @@ class YouTubeActivityTest {
                 suspendedVmId = "vm".takeIf { mask and 2 != 0 },
                 conversationFailure = failure.takeIf { mask and 4 != 0 },
             ) }
-            val texts = (0..7).map { mask -> listOf(pending, suspended, failure.message)
+            val texts = (0..7).map { mask -> listOf(pending, suspended, callFailure)
                 .filterIndexed { i, _ -> mask and (1 shl i) != 0 }.joinToString("\n") }
             // Interleave the arrival and removal of each kind in all 90 possible orders.
             fun checkOrder(order: List<Int>, remaining: List<Int>) {
@@ -523,7 +609,7 @@ class YouTubeActivityTest {
             bind(states[7])
             assertTrue(messages().isEmpty())
             bind(home.callFailed("offline"))
-            assertEquals(listOf("offline"), messages())
+            assertEquals(listOf(callFailure), messages())
             bind(requireNotNull(home.preview("connecting")))
             bind(home)
             assertTrue(messages().isEmpty())
@@ -533,7 +619,7 @@ class YouTubeActivityTest {
             bind(retry)
             now += 4000
             bind(retry)
-            assertEquals(listOf("offline"), messages())
+            assertEquals(listOf(callFailure), messages())
             panel.close()
             assertTrue(messages().isEmpty())
             for (state in playbackStates) {
@@ -555,8 +641,8 @@ class YouTubeActivityTest {
                         }
                     }
                     val (after, expected) = when (event) {
-                        "failure" -> home.callFailed("offline") to listOf("offline")
-                        "web failure" -> home.copy(conversationFailure = ConversationFailure("unavailable")) to listOf("unavailable")
+                        "failure" -> home.callFailed("offline") to listOf(callFailure)
+                        "web failure" -> home.copy(conversationFailure = ConversationFailure("unavailable", webChat = true)) to listOf(chatFailure)
                         "suspension" -> home.copy(suspendedVmId = "vm") to listOf(suspended)
                         "pending", "call then pending" -> home.copy(wakePauseId = 1L) to listOf(pending)
                         "both" -> home.copy(wakePauseId = 1L, suspendedVmId = "vm") to listOf("$pending\n$suspended")
@@ -580,7 +666,7 @@ class YouTubeActivityTest {
                     if (event == "failure") {
                         bind(requireNotNull(home.preview("connecting")))
                         bind(home.callFailed("offline"))
-                        assertEquals(label, listOf("offline"), messages())
+                        assertEquals(label, listOf(callFailure), messages())
                     }
                     bind(home)
                     panel.close()
@@ -594,15 +680,16 @@ class YouTubeActivityTest {
     @Test fun webFailureDoesNotReplayOnNormalExit() = onMain {
         play()
         val reason = activity.getString(R.string.web_chat_reply_error)
+        val message = activity.getString(R.string.youtube_chat_failed) + "\n" + reason
         for (failed in listOf(true, false)) {
             runtime.applyUiPreview("webchat")
             waitFor { root.tree().any { it is WebChatPanel && it.isShown } }
-            assertNull(banner(reason))
+            assertNull(banner(message))
             val session = requireNotNull(runtime.state.value.webChat)
             if (failed) session.failure = reason
             runtime.endWebChat(session)
             waitFor { root.tree().any { it is YouTubeScreen && it.isShown } }
-            assertEquals(failed, banner(reason) != null)
+            assertEquals(failed, banner(message) != null)
         }
     }
 

@@ -30,7 +30,7 @@ enum class ErrorSeverity {
 }
 
 // A fresh event even if two consecutive calls fail with the same message.
-class ConversationFailure internal constructor(val message: String)
+class ConversationFailure internal constructor(val message: String, val webChat: Boolean = false)
 
 data class EchoMuseUiState(
     val initialized: Boolean = false,

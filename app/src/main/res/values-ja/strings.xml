@@ -273,6 +273,9 @@
     <string name="youtube_invalid_url">YouTube の共有リンクを確認してください</string>
     <string name="youtube_invalid_name">呼び名を入力してください</string>
     <string name="youtube_duplicate">登録済みの名前です</string>
+    <string name="youtube_end_pending">通話終了未確認・起動語の待機を停止中</string>
+    <string name="youtube_call_failed">通話に失敗しました</string>
+    <string name="youtube_chat_failed">Web チャットに失敗しました</string>
     <string name="youtube_volume">音量</string>
     <string name="youtube_position">再生位置</string>
     <string name="youtube_play">再生</string>

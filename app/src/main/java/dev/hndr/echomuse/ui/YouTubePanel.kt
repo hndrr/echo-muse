@@ -48,7 +48,7 @@ internal class YouTubePanel(
     private var screen: YouTubeScreen? = null
 
     // A seen event survives iframe recreation. Its display deadline belongs to this screen only.
-    private class Notice<T : Any>(private val text: (T) -> String) {
+    private class Notice<T : Any>(private val text: (T, Boolean) -> String) {
         var seen: T? = null
         var expiresAt = 0L
 
@@ -58,12 +58,17 @@ internal class YouTubePanel(
             expiresAt = if (event == null) 0L else now + 5_000L
         }
 
-        val message get() = if (expiresAt == 0L) null else seen?.let(text)
+        fun message(short: Boolean) = if (expiresAt == 0L) null else seen?.let { text(it, short) }
     }
 
-    private val pending = Notice<Long> { context.getString(R.string.error_end_call_pending) }
-    private val suspension = Notice<String> { context.getString(R.string.suspended_title) }
-    private val failure = Notice<ConversationFailure> { it.message }
+    private val pending = Notice<Long> { _, short ->
+        context.getString(if (short) R.string.youtube_end_pending else R.string.error_end_call_pending)
+    }
+    private val suspension = Notice<String> { _, _ -> context.getString(R.string.suspended_title) }
+    private val failure = Notice<ConversationFailure> { event, short ->
+        val title = context.getString(if (event.webChat) R.string.youtube_chat_failed else R.string.youtube_call_failed)
+        if (short) title else "$title\n${event.message}"
+    }
     private val notices = listOf(pending, suspension, failure)
     private val expireNotices = Runnable { renderNotices(uptimeMs()) }
     private var dialog: AlertDialog? = null
@@ -150,7 +155,9 @@ internal class YouTubePanel(
     private fun renderNotices(now: Long) {
         removeCallbacks(expireNotices)
         notices.forEach { if (it.expiresAt <= now) it.expiresAt = 0L }
-        screen?.showNotice(notices.mapNotNull { it.message })
+        val full = notices.mapNotNull { it.message(short = false) }
+        val visible = if (full.size > 1) notices.mapNotNull { it.message(short = true) } else full
+        screen?.showNotice(visible, full)
         val next = notices.filter { it.expiresAt > now }.minOfOrNull { it.expiresAt } ?: return
         postDelayed(expireNotices, next - now)
     }

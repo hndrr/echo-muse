@@ -274,6 +274,9 @@
     <string name="youtube_invalid_url">Check the YouTube share link.</string>
     <string name="youtube_invalid_name">Enter a name.</string>
     <string name="youtube_duplicate">This name is already in use.</string>
+    <string name="youtube_end_pending">Call end unconfirmed · Wake word paused</string>
+    <string name="youtube_call_failed">Call failed</string>
+    <string name="youtube_chat_failed">Web chat failed</string>
     <string name="youtube_volume">Volume</string>
     <string name="youtube_position">Playback position</string>
     <string name="youtube_play">Play</string>
