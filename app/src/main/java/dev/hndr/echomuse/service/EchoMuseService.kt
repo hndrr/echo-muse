@@ -11,7 +11,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
-import android.media.AudioRecord
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -61,6 +60,10 @@ import dev.hndr.echomuse.alarm.DeviceAlarms
 import dev.hndr.echomuse.alarm.nextAutoStop
 import dev.hndr.echomuse.alarm.ringId
 import dev.hndr.echomuse.audio.AndroidMic24kCapture
+import dev.hndr.echomuse.audio.AndroidMicrophone
+import dev.hndr.echomuse.audio.MicInput
+import dev.hndr.echomuse.audio.MicNotice
+import dev.hndr.echomuse.audio.MicStatus
 import dev.hndr.echomuse.audio.EarconPlayer
 import dev.hndr.echomuse.ui.MainActivity
 import jp.nuits.muse.audio.AndroidPcm24kTrack
@@ -168,6 +171,9 @@ data class EchoMuseUiState(
     // Opaque generation only. A delayed confirmation must not resume a newer pause.
     internal val wakePauseId: Long? = null,
     val hardwareMicMuted: Boolean = false,
+    val automaticMic: Boolean = false,
+    internal val checkingHeadset: Boolean = false,
+    val micStatus: MicStatus = MicStatus(),
     val micRms: Int = 0,
     val lastWakeScore: Float = 0f,
     val callPhase: CallPhase = CallPhase.IDLE,
@@ -285,6 +291,7 @@ data class EchoMuseUiState(
 
 internal class CallInput(
     private val buffer: PreRollFrameBuffer,
+    private val muted: () -> Boolean = { false },
     private val active: () -> Boolean,
 ) : VoicePcmSource {
     override val realtime = true
@@ -294,7 +301,7 @@ internal class CallInput(
 
     override suspend fun nextFrame(): ByteArray? {
         while (active()) {
-            buffer.pollTriggeredFrame()?.let { return it }
+            buffer.pollTriggeredFrame()?.let { if (!muted()) return it }
             delay(10L)
         }
         return null
@@ -406,6 +413,11 @@ object EchoMuseRuntime {
     private var avatarSyncOwnerKey: String = ""
     private var tokenRotateJob: Job? = null
     private var audioLoopJob: Job? = null
+    private val audioOwner = Mutex()
+    private val micNotice = MicNotice()
+    internal val micMessages = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    @Volatile internal var inputLevel: Int = 0
+        private set
 
     private val callLock = Any()
     private var nextCallGen: Long = 0L
@@ -501,9 +513,9 @@ object EchoMuseRuntime {
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
 
-    private const val DEVICE_GUIDE_MD = """# Amazon Echo Show 5 (2nd Gen)
+    private fun deviceGuide(name: String, resolution: String) = """# Amazon $name (2nd Gen)
 
-A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
+A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $resolution touchscreen, microphone array, speaker, and local Hey Muse wake-word detection.
 
 - Supports hands-free realtime voice conversations and live captions on screen.
 - Echo Muse can start realtime voice and video calls in side chats (サイドチャット). The first text message creates the chat. Echo Muse then targets it by thread ID when starting a call. Users do not need to supply IDs. Never speak IDs.
@@ -537,6 +549,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 _state.update { it.copy(
                     wakeWordEnabled = prefs.getBoolean("enabled", true),
                     wakeSensitivity = sensitivity,
+                    automaticMic = prefs.getBoolean("automaticMic", false),
                     videoCallEnabled = prefs.getBoolean("video", false),
                 ) }
                 loadedAccounts = PairingAccounts(ctx.filesDir) { owner -> clearHousehold(ctx, owner) }
@@ -590,9 +603,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) state.value.webChat?.participate(false)
         _state.update { it.copy(hasMicPermission = hasMic) }
-        if (hasMic) {
-            ensureAudioLoop()
-        }
+        if (hasMic) ensureAudioLoop() else stopMicrophone()
     }
 
     fun attachVideoSurface(surface: Surface?) {
@@ -990,6 +1001,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update { it.copy(setupOverrideStep = step, addingAccount = accounts.adding != null) }
     }
 
+    // A temporary diagnostic never changes the saved microphone or initiates a conversation.
+    internal fun checkHeadset(enabled: Boolean) {
+        detectorResetRequested.set(true)
+        _state.update { it.copy(
+            checkingHeadset = enabled,
+            wakeListeningActive = it.wakeListeningActive && !enabled,
+        ) }
+    }
+
+    fun setAutomaticMic(enabled: Boolean) {
+        appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
+            ?.putBoolean("automaticMic", enabled)?.apply()
+        _state.update { it.copy(automaticMic = enabled) }
+    }
+
     fun setWakeWordEnabled(enabled: Boolean) {
         appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
             ?.putBoolean("enabled", enabled)?.apply()
@@ -1007,7 +1033,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()
             ?.putString("sensitivity", value)?.apply()
         _state.update { it.copy(wakeSensitivity = next) }
-        restartAudioLoop()
+        ensureAudioLoop()
     }
 
     fun toggleNightDim() {
@@ -1744,7 +1770,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     track = createdTrack
                 }
 
-                val pcmSource = CallInput(preRollBuffer) { isCallGenActive(callGen) }
+                val pcmSource = CallInput(
+                    preRollBuffer,
+                    muted = { _state.value.let { it.hardwareMicMuted || !it.hasMicPermission } },
+                ) { isCallGenActive(callGen) }
 
                 val silenceTimer = CallSilenceTimer { seconds ->
                     if (isCallGenActive(callGen)) {
@@ -2841,15 +2870,18 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     internal fun levelForPercent(percent: Int, max: Int): Int = (percent * max / 100.0).roundToInt()
 
-    internal fun buildDeviceDescription(nodeId: String): DeviceDescription =
-        DeviceDescription(
+    internal fun buildDeviceDescription(nodeId: String, device: String? = Build.DEVICE): DeviceDescription {
+        val show8 = device == "athena"
+        val name = if (show8) "Echo Show 8" else "Echo Show 5"
+        return DeviceDescription(
             nodeId = nodeId,
-            displayName = "Echo Show 5",
+            displayName = name,
             version = MuseApi.APP_VERSION,
-            modelId = "echo-show-5-cronos",
-            modelName = "Amazon Echo Show 5 2nd Gen",
-            guide = DEVICE_GUIDE_MD,
+            modelId = if (show8) "echo-show-8-athena" else "echo-show-5-cronos",
+            modelName = "Amazon $name 2nd Gen",
+            guide = deviceGuide(name, if (show8) "1280x800" else "960x480"),
         )
+    }
 
     internal fun acceptVoiceNotice(session: LinkSession, ownerKey: String, params: JSONObject): JSONObject {
         val link = activeControlLink.get()
@@ -3042,11 +3074,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ) { params -> acceptVoiceNotice(session, ownerKey, params) },
             Command(
                 name = "echomuse.health",
-                description = "Report muse-gadget-android sdk_version, uptime, JVM memory usage, and Hey Muse wake-word status on Echo Show 5.",
+                description = "Report muse-gadget-android sdk_version, uptime, JVM memory usage, and Hey Muse wake-word status on Echo Show.",
             ) { params -> invokeGuarded("echomuse.health", params) },
             Command(
                 name = "display.card",
-                description = "Show or clear a short text note on the Echo Show 5 ambient standby display.",
+                description = "Show or clear a short text note on the Echo Show ambient standby display.",
                 required = mapOf(
                     "text" to Parameter(JsonType.STRING, "Note text to pin on screen, or empty string to clear."),
                 ),
@@ -3175,149 +3207,118 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private fun restartAudioLoop() {
-        val prev = audioLoopJob
-        audioLoopJob = null
-        ensureAudioLoop(waitForPrevious = prev)
+    private fun setMicStatus(status: MicStatus) {
+        val previous = state.value
+        if (status.muted || status.input == MicInput.NONE) inputLevel = 0
+        _state.update {
+            it.copy(
+                micStatus = status,
+                hardwareMicMuted = status.muted,
+                wakeListeningActive = it.wakeListeningActive && !status.muted && status.input != MicInput.NONE,
+            )
+        }
+        if (status.muted && !previous.hardwareMicMuted) {
+            detectorResetRequested.set(true)
+            previous.webChat?.let {
+                if (it.duo != null || it.household) it.participate(false) else it.discardRecording()
+            }
+            // Keep an established call alive, but drop audio queued before the mute.
+            synchronized(preRollBuffer) {
+                while (preRollBuffer.pollTriggeredFrame() != null) Unit
+            }
+        }
+        micNotice.update(previous.automaticMic && !previous.checkingHeadset, status)?.let { micMessages.tryEmit(it) }
     }
 
-    private fun ensureAudioLoop(waitForPrevious: Job? = null) {
+    @Synchronized
+    internal fun stopMicrophone() {
+        audioLoopJob?.cancel()
+        audioLoopJob = null
+    }
+
+    @Synchronized
+    private fun ensureAudioLoop() {
         if (audioLoopJob?.isActive == true) return
-        val alarms = DeviceAlarms.get(appContext ?: return)
+        val context = appContext ?: return
         audioLoopJob = scope.launch {
-            if (waitForPrevious != null) {
+            // A replacement cannot acquire a recorder until the old one releases its SCO request.
+            audioOwner.withLock {
                 try {
-                    waitForPrevious.cancelAndJoin()
-                } catch (_: Exception) {
+                    while (isActive && state.value.hasMicPermission) {
+                        try {
+                            AndroidMicrophone(context, ::setMicStatus).use { mic ->
+                                captureAudio(context, mic)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Audio capture loop restarting after error: ${e.message}")
+                            setMicStatus(MicStatus(muted = state.value.hardwareMicMuted))
+                            delay(1500L)
+                        }
+                    }
+                } finally {
+                    setMicStatus(MicStatus(muted = state.value.hardwareMicMuted))
                 }
             }
-            while (isActive) {
-                if (!_state.value.hasMicPermission) {
-                    _state.update { it.copy(wakeListeningActive = false) }
-                    delay(2000L)
-                    continue
-                }
-                var record: AudioRecord? = null
-                var detector: WakeWordDetector? = null
-                try {
-                    val sensitivity = _state.value.wakeSensitivity
-                    detector = WakeWordDetector(sensitivity)
-                    record = AndroidMic24kCapture().openRecord()
-                    record.startRecording()
+        }
+    }
 
-                    val frameShorts = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES) // 960 samples @ 24 kHz = 40 ms
-                    var zeroFrames = 0
-                    var consecutiveReadErrors = 0
-
-                    while (isActive && _state.value.hasMicPermission) {
-                        var readTotal = 0
-                        var readErr = 0
-                        while (readTotal < frameShorts.size && isActive) {
-                            val n = record.read(frameShorts, readTotal, frameShorts.size - readTotal)
-                            if (n < 0) {
-                                readErr = n
-                                break
-                            }
-                            if (n == 0) {
-                                delay(10L)
-                                break
-                            }
-                            readTotal += n
-                        }
-                        if (readErr < 0) {
-                            consecutiveReadErrors += 1
-                            if (consecutiveReadErrors >= 5 || readErr == AudioRecord.ERROR_DEAD_OBJECT) {
-                                throw IllegalStateException("AudioRecord read failed ($readErr)")
-                            }
-                            delay(20L)
+    private suspend fun captureAudio(context: Context, mic: AndroidMicrophone) {
+        val alarms = DeviceAlarms.get(context)
+        val frame = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
+        while (currentCoroutineContext().isActive && state.value.hasMicPermission) {
+            val sensitivity = state.value.wakeSensitivity
+            val detector = WakeWordDetector(sensitivity)
+            try {
+                var generation = mic.generation
+                while (state.value.wakeSensitivity == sensitivity && state.value.hasMicPermission) {
+                    currentCoroutineContext().ensureActive()
+                    val before = state.value
+                    val checking = before.checkingHeadset && !before.effectiveStage.isConversation
+                    if (!mic.read(before.automaticMic || checking, frame, checking)) continue
+                    val current = state.value
+                    if (!current.hasMicPermission || current.hardwareMicMuted) continue
+                    if (detectorResetRequested.compareAndSet(true, false) || generation != mic.generation) {
+                        detector.reset()
+                        generation = mic.generation
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    inputLevel = AndroidMic24kCapture.shortRms(frame, frame.size)
+                    if (checking || current.checkingHeadset) continue
+                    val callActive = isCallActive
+                    if (callActive) {
+                        try {
+                            preRollBuffer.pushFrame(AndroidMic24kCapture.shortsToLittleEndianBytes(frame, frame.size), now)
+                        } catch (_: WakeWordBacklogException) {
+                            hangupCall("input_overflow")
+                            updateStatus { it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING,
+                                errorMessage = "通話の接続を待つ間に録音の上限を超えました") }
                             continue
                         }
-                        consecutiveReadErrors = 0
-                        if (readTotal <= 0) continue
-
-                        val nowElapsed = SystemClock.elapsedRealtime()
-                        if (AndroidMic24kCapture.isPureDigitalSilence(frameShorts, readTotal)) {
-                            zeroFrames = (zeroFrames + 1).coerceAtMost(1000)
-                        } else {
-                            zeroFrames = 0
-                        }
-                        val hwMuted = zeroFrames >= 15 // >= 0.6s pure zero samples from privacy FPGA gate
-
-                        val callActive = isCallActive
-                        if (callActive) {
-                            val pcmBytes = AndroidMic24kCapture.shortsToLittleEndianBytes(frameShorts, readTotal)
-                            try {
-                                preRollBuffer.pushFrame(pcmBytes, nowElapsed)
-                            } catch (_: WakeWordBacklogException) {
-                                hangupCall("input_overflow")
-                                updateStatus { it.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING,
-                                    errorMessage = "通話の接続を待つ間に録音の上限を超えました") }
-                                continue
-                            }
-                        }
-
-                        if (detectorResetRequested.compareAndSet(true, false)) {
-                            detector.reset()
-                        }
-
-                        val inCooldown = nowElapsed < _state.value.postHangupGuardUntilElapsedMs
-                        val curState = _state.value
-                        if (zeroFrames == 0 && readTotal == frameShorts.size) {
-                            curState.webChat?.takeIf { nowElapsed >= it.muteUntilMs }?.offer(frameShorts)
-                        }
-                        val shouldDetect = !callActive && curState.webChat == null && closingCallJob?.isCompleted != false &&
-                            curState.wakePauseId == null &&
-                            !inCooldown &&
-                            curState.wakeWordEnabled &&
-                            curState.suspendedVmId == null &&
-                            curState.isPaired &&
-                            (curState.effectiveStage == ScreenStage.STANDBY ||
-                                alarms.alarms.value.any { it.ringingSince != null }) &&
-                            !hwMuted
-
-                        var woke = false
-                        if (shouldDetect) {
-                            woke = detector.feed24k(frameShorts, readTotal)
-                        }
-
-                        val cur = _state.value
-                        if (woke || cur.wakeListeningActive != shouldDetect || cur.hardwareMicMuted != hwMuted) {
-                            if (hwMuted && !cur.hardwareMicMuted) cur.webChat?.participate(false)
-                            val score = if (woke) detector.takePeakScore() else 0f
-                            _state.update { s ->
-                                s.copy(
-                                    wakeListeningActive = shouldDetect && s.wakePauseId == null,
-                                    hardwareMicMuted = hwMuted,
-                                    lastWakeScore = if (score > 0f) score else s.lastWakeScore,
-                                )
-                            }
-                        }
-
-                        if (woke && !isCallActive) {
-                            detector.reset()
-                            handleWake()
-                        }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Audio capture loop restarting after error: ${e.message}")
-                    _state.update { it.copy(wakeListeningActive = false) }
-                    delay(1500L)
-                } finally {
-                    try {
-                        record?.stop()
-                    } catch (_: Exception) {
+
+                    // A switch does not end the listening turn. Feed the same note on both sides.
+                    current.webChat?.takeIf { now >= it.muteUntilMs }?.offer(frame)
+                    val shouldDetect = !callActive && current.webChat == null && closingCallJob?.isCompleted != false &&
+                        current.wakePauseId == null && now >= current.postHangupGuardUntilElapsedMs &&
+                        current.wakeWordEnabled && current.suspendedVmId == null && current.isPaired &&
+                        (current.effectiveStage == ScreenStage.STANDBY || alarms.alarms.value.any { it.ringingSince != null })
+                    val woke = shouldDetect && detector.feed24k(frame, frame.size)
+                    if (woke || current.wakeListeningActive != shouldDetect) {
+                        val score = if (woke) detector.takePeakScore() else 0f
+                        _state.update { it.copy(
+                            wakeListeningActive = shouldDetect && it.wakePauseId == null && !it.hardwareMicMuted,
+                            lastWakeScore = if (score > 0f) score else it.lastWakeScore,
+                        ) }
                     }
-                    try {
-                        record?.release()
-                    } catch (_: Exception) {
-                    }
-                    try {
-                        detector?.close()
-                    } catch (_: Exception) {
+                    if (woke && !isCallActive && !state.value.checkingHeadset) {
+                        detector.reset()
+                        handleWake()
                     }
                 }
+            } finally {
+                detector.close()
             }
         }
     }
@@ -3364,6 +3365,7 @@ class EchoMuseService : Service() {
     }
 
     override fun onDestroy() {
+        EchoMuseRuntime.stopMicrophone()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()
     }
@@ -3435,6 +3437,12 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 }
             }
             ACTION_START_PAIRING -> {
+                if (!EchoMuseRuntime.state.value.hasSdkToken) {
+                    EchoMuseRuntime.openSetupStep(1)
+                    resultCode = 1
+                    resultData = "SDKトークンを先に登録してください"
+                    return
+                }
                 EchoMuseRuntime.openSetupStep(2)
                 EchoMuseRuntime.startBlePairing(force = intent.getBooleanExtra("force", false))
                 val state = EchoMuseRuntime.state.value
@@ -3475,13 +3483,14 @@ class AdminCommandReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            // On Android 14+ the visible activity starts the microphone service after permission.
-            if (Build.VERSION.SDK_INT < 34) EchoMuseService.start(context)
+            // Even Android 11 denies recording to a microphone service launched
+            // from BOOT_COMPLETED. Let the visible activity start the service.
             try {
                 context.startActivity(
                     Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            } catch (_: Exception) {
+            } catch (e: RuntimeException) {
+                Log.w("EchoMuse", "Could not open Echo Muse at boot", e)
             }
         }
     }

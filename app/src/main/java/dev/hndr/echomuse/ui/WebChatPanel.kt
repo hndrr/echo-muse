@@ -222,11 +222,14 @@ internal class WebChatPanel(
 
     // Only count frames that actually reached this listening turn toward the idle prompt.
     private fun inputFrames() {
+        val epoch = session.recordingEpoch
         val source = session.listen() ?: return
         val currentTurn = turn
         val idleFrames = if (session.canNudge) session.options.nudgeSeconds * 25 else 0
         fun listening() = ready && turn == currentTurn && phase == "listening" &&
-            EchoMuseRuntime.state.value.webChat === session && !EchoMuseRuntime.state.value.hardwareMicMuted
+            session.recordingEpoch == epoch && EchoMuseRuntime.state.value.let {
+                it.webChat === session && it.hasMicPermission && !it.hardwareMicMuted
+            }
         monitor = scope.launch(Dispatchers.Default) {
             val note = MuseVoiceNote()
             val resampler = MicResampler()

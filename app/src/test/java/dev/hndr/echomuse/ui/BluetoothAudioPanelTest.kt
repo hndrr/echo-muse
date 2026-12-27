@@ -1,11 +1,37 @@
 package dev.hndr.echomuse.ui
 
 import android.bluetooth.BluetoothAdapter
+import android.media.AudioDeviceInfo
+import dev.hndr.echomuse.audio.MicInput
+import dev.hndr.echomuse.audio.MicStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BluetoothAudioPanelTest {
+    @Test fun micStatusReflectsActualCaptureAndMuteOverridesAnyRoute() {
+        val connecting = MicStatus(MicInput.BUILT_IN, connecting = true)
+        assertTrue(microphoneLabel(true, connecting).contains("接続待ち"))
+        val headset = MicStatus(MicInput.HEADSET)
+        assertEquals("ヘッドフォンマイクを使用中", microphoneLabel(true, headset))
+        assertEquals("ミュート中", microphoneLabel(true, headset.copy(muted = true)))
+        assertTrue(microphoneLabel(false, headset).contains("権限"))
+        assertTrue(microphoneLabel(true, MicStatus(MicInput.BUILT_IN, unavailable = true)).contains("本体"))
+    }
+
+    @Test fun outputTestUsesTheActualPlaybackRoute() {
+        val bose = "Bose QC Ultra Headphones"
+        assertEquals(bose, outputLabel(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, bose))
+        assertEquals("本体スピーカー", outputLabel(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, bose))
+        assertTrue(outputLabel(null, bose).contains("確認できません"))
+    }
+
+    @Test fun aSilentScoDeviceIsDistinguishedFromMissingBluetooth() {
+        val silent = MicStatus(MicInput.BUILT_IN, unavailable = true, silentHeadset = true)
+        assertTrue(microphoneLabel(true, silent).contains("無音"))
+        assertEquals("ミュート中", microphoneLabel(true, silent.copy(muted = true)))
+    }
+
     @Test fun echoShowProfilesFollowTheSelectedDirection() {
         assertEquals(BluetoothAudioMode.SEND, bluetoothAudioMode(6144L))
         assertEquals(BluetoothAudioMode.RECEIVE, bluetoothAudioMode(8196L))

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib import error
 
-from deploy import choose_device
+from deploy import choose_device, verify_device
 
 WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/distribute.yml").read_text()
 MERGE = dedent(WORKFLOW.split("run: |\n", 1)[1].split("\n  build:", 1)[0])
@@ -19,6 +19,22 @@ DELIVER = dedent(WORKFLOW.split("shell: python\n        run: |\n", 1)[1])
 
 
 class DeviceTest(unittest.TestCase):
+    def test_show8_and_show5_require_android_11_and_a_physical_device(self):
+        props = {"ro.kernel.qemu": "", "ro.build.version.sdk": "30"}
+        def adb(*args):
+            return props[args[-1]]
+        for name in ("athena", "cronos"):
+            props["ro.product.device"] = name
+            verify_device(adb, False)
+            with self.assertRaises(RuntimeError):
+                verify_device(adb, True)
+        props["ro.product.device"] = "other"
+        with self.assertRaises(RuntimeError):
+            verify_device(adb, False)
+        props.update({"ro.product.device": "athena", "ro.build.version.sdk": "31"})
+        with self.assertRaises(RuntimeError):
+            verify_device(adb, False)
+
     def test_only_one_explicit_target(self):
         devices = "List of devices attached\none\tdevice\ntwo\tdevice\nold\toffline"
         for serial in (None, "old", "unknown"):

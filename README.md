@@ -2,21 +2,35 @@
 
 [Echo Muse](https://echo-muse.dev/) · [開発ノート・AI 用プロンプト](https://echo-muse.dev/notes) · [RSS](https://echo-muse.dev/rss.xml) · [更新情報（JSON・プロンプトなし）](https://echo-muse.dev/updates.json)
 
-Amazon Echo Show 5（第2世代 / `C76N8S` / コードネーム `cronos`、LineageOS 18.1）上で Meta の [muse-gadget-sdk](https://github.com/meta/muse-gadget-sdk) プロトコルおよび「Hey Muse」ウェイクワードエンジンをネイティブ動作させ、Alexa のようにハンズフリー音声対話とリアルタイム字幕・公式アバター表示を行う Android スマートディスプレイ実装です。
+LineageOS 18.1 を搭載した Amazon Echo Show 5（第2世代 / `C76N8S` / `cronos`）と Echo Show 8（第2世代 / `athena`）で Meta の [muse-gadget-sdk](https://github.com/meta/muse-gadget-sdk) プロトコルおよび「Hey Muse」ウェイクワードエンジンをネイティブ動作させ、Alexa のようにハンズフリー音声対話とリアルタイム字幕・公式アバター表示を行う Android スマートディスプレイ実装です。
 
 > このリポジトリは [`nuitsjp/echo-muse`](https://github.com/nuitsjp/echo-muse) のフォークです。フォーク独自の機能やクラウド仮想端末での動作確認手順は [docs/fork.md](docs/fork.md) を参照してください。
 
 ## 2台で Muse と暮らす
 
-同じ Wi-Fi の Echo Show 5 に別々の Muse を登録し、「設定」→「[Muse同居モード](docs/fork.md#muse同居モード)」から接続できます。2人の対談を聞いたり、片方の画面に遊びに来てもらったり、別の部屋へ伝言を送ったりできます。
+同じ Wi-Fi に接続した2台の Echo Show に別々の Muse を登録し、「設定」→「[Muse同居モード](docs/fork.md#muse同居モード)」から接続できます。2人の対談を聞いたり、片方の画面に遊びに来てもらったり、別の部屋へ伝言を送ったりできます。
 
 ## Bluetooth ヘッドフォンで聴く
 
-「設定」→「Bluetooth 音声」で接続状況とメディア音量を確認できます。「通話設定」の右上にある「Bluetooth 音声」からも開けます。
+「設定」→「Bluetooth 音声」で、接続先、音量、使用中のマイクを確認できます。「通話設定」や初期設定の「Bluetooth 音声」からも開けます。
 
-1. Echo Show が受信モードなら「モードを変更」→「Mode」→「Source」を選びます。「Speaker」は別の機器の音を Echo Show で再生するモードです。
+1. 受信モードで「モード変更」が表示される端末では「モード変更」→「Mode」→「Source」を選びます。「Speaker」は別の機器の音を Echo Show で再生するモードです。モード選択画面がない端末では右上の「音の設定」から Android の音量設定が開きます。検証した Show 8 では送信モードへの変更に ADB を使いました。
 2. アプリに戻り、Bluetooth がオフなら「オンにする」を押します。「接続先を選ぶ」で Android の設定を開き、初回は「新しいデバイスとペア設定する」からヘッドフォンを選びます。
-3. アプリに戻ると、接続した機器の名前とメディア音量を確認できます。「Muse のペアリング」はアカウント連携用です。ヘッドフォンの接続には使いません。
+3. 「機器の設定」で「メディアの音声」を確認します。ヘッドフォンマイクも使う場合は「電話」を確認します。機器の詳細を直接開けない場合は Bluetooth の接続先一覧が開きます。「Muse のペアリング」はアカウント連携用です。
+
+### 音声をテストする
+
+「通話音テスト」と「Webチャット音」は、それぞれの再生設定で短い確認音を2回鳴らし、再生中に Android が選んだ出力先を画面下に表示します。接続先が変わると本体から音が出ることがあります。実際に通話を始める必要はありません。
+
+「マイクテスト」を押してヘッドフォンに話しかけると、マイクを検出できるか、音声が届くかを確認できます。テスト音声は保存も送信もせず、終了時に元のマイク設定に戻ります。
+
+### マイクを選ぶ
+
+「Bluetooth 音声」の「マイク入力」で、初期値の「本体マイク」と「自動切り替え」を選べます。「自動切り替え」では、通話用の Bluetooth 接続（HFP/SCO）でマイク入力を確認できると、待ち受けとすべての会話でヘッドフォンを使います。「Hey Muse」の待ち受け中も再生音質が下がる場合があります。
+
+切断時や入力が確認できないときは、本体マイクに戻って画面下部に通知します。録音中に切り替わった場合は、前後に録れた音声を一つの発話として扱います。切り替え中に拾えなかった声は復元できません。本体のミュートは両方のマイクに適用します。
+
+**Echo Show 8 第2世代の検証状況**　検証機の LineageOS 18.1 では HFP の有効化と音声経路の修正が必要です。修正後、Bose QuietComfort Ultra Headphones でマイク入力と通話用の再生が同時に動作しました。起動設定を追加すると、再起動のたびに OS が修正を適用します。Echo Muse の自動起動に必要な権限は[設定手順と実機の記録](docs/bluetooth-microphone.md)を参照してください。
 
 ## Webチャットを使う
 
@@ -38,7 +52,7 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 | --- | --- |
 | `app/src/main/java/dev/hndr/echomuse/audio/` | Echo Muse 固有の 24kHz モノラル `AudioRecord` マイク入力（`AndroidMic24kCapture`）、24kHz PCM 合成チャイム（`EarconPlayer`：検知・接続完了・終了） |
 | `app/src/main/java/dev/hndr/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・会話先（`chat.*`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
-| `app/src/main/java/dev/hndr/echomuse/ui/` | Echo Show 5 の 960×480 横長タッチ画面向け UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
+| `app/src/main/java/dev/hndr/echomuse/ui/` | Echo Show 5（960×480）と Echo Show 8（1280×800）の画面に合わせた UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
 | `scripts/set-sdk-token.ps1` | PC から ADB 経由で SDK トークン（`mgst_...`）の登録と BLE ペアリング受付開始を行う補助スクリプト |
 | `scripts/gpio-privacy-button.kl` | 本体上部マイクミュートボタン（`gpio-privacy-button` / `key 116`）が `Generic.kl` で `POWER`（画面消灯・ロック）に割り当てられるのを防ぎ、`WAKEUP` に分離するためのキーレイアウト定義（`/system/usr/keylayout/gpio-privacy-button.kl`） |
 
@@ -62,7 +76,7 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 
 このフォークのアプリ ID は `dev.hndr.echomuse`、表示名は「Echo Muse (hndr)」です。フォーク元のアプリと併存でき、ペアリングやアラームはアプリごとに管理されます。
 
-本人用の Echo Show 5 には、初期設定後に `./scripts/deploy.sh` で上書きできます。本人用の端末には次のデバッグ APK をインストールしないでください。署名が異なります。
+本人用の Echo Show 5 と Echo Show 8 には、初期設定後に `./scripts/deploy.sh --serial <対象端末>` で上書きできます。本人用の端末には次のデバッグ APK をインストールしないでください。署名が異なります。
 
 `app/build.gradle.kts` で JitPack 上の `com.github.nuitsjp.muse-gadget-android:media-rtc` および `wakeword`（`arm64-v8a` / `armeabi-v7a` 両 ABI 同梱）を参照しているため、Android NDK によるローカルネイティブビルドなしで単体テストと APK ビルドを実行できます。
 
@@ -84,14 +98,14 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 ## 初回セットアップ（Muse アプリとのペアリング）
 
 1. [gadgets.muse.ai/settings/sdk-tokens](https://gadgets.muse.ai/settings/sdk-tokens) で SDK トークン（`mgst_...`、48文字）を発行します。
-2. Echo Show 5 を USB（または同一 LAN のワイヤレス ADB）で接続し、以下を実行してトークン登録と BLE ペアリング受付（10分間）を開始します（本体画面から直接入力することも可能です）。
+2. 対象の Echo Show を USB（または同一 LAN のワイヤレス ADB）で接続し、以下を実行してトークン登録と BLE ペアリング受付（10分間）を開始します（本体画面から直接入力することも可能です）。
 
 ```powershell
 pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -OpenPairing
 ```
 
 3. スマートフォンの **Muse** アプリを開き、**Settings > Devices > Developer mode** で **Allow community devices** を有効にします。
-4. **Settings > Devices > ＋ (Add Device)** から、Echo Show 5 の画面に表示されている **`MuseGadgetXXXXXX`** を選択し、案内される現在の Wi-Fi 接続を選んで完了します。
+4. **Settings > Devices > ＋ (Add Device)** から、対象の Echo Show の画面に表示されている **`MuseGadgetXXXXXX`** を選択し、案内される現在の Wi-Fi 接続を選んで完了します。
 
 更新後に「保存した登録情報を読み込めません」と表示された場合は、画面の「再ペアリングを開始」を押し、手順4で登録し直してください。新しい登録が完了するまで以前の登録情報は残ります。Wi-Fi 候補が出ないときは、Echo Show の接続と画面のエラーを確認し、少し待ってから現在の接続を再検索してください。
 

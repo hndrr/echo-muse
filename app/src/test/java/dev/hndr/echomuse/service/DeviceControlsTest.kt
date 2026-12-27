@@ -45,6 +45,16 @@ class DeviceControlsTest {
         throw AssertionError()
     }
 
+    @Test fun reportsTheActualDisplayWhileKeepingTheSamePairedNode() {
+        val show8 = EchoMuseRuntime.buildDeviceDescription("test", "athena")
+        val show5 = EchoMuseRuntime.buildDeviceDescription("test", "cronos")
+        assertEquals("Echo Show 8", show8.displayName)
+        assertTrue(requireNotNull(show8.guide).contains("1280x800"))
+        assertEquals("Echo Show 5", show5.displayName)
+        assertTrue(requireNotNull(show5.guide).contains("960x480"))
+        assertEquals(show5.nodeId, show8.nodeId)
+    }
+
     @Test fun registersExpectedCommandsAndGuide() {
         val description = EchoMuseRuntime.buildDeviceDescription("test")
         val guide = requireNotNull(description.guide)

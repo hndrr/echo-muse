@@ -39,6 +39,13 @@ def choose_device(devices, serial, emulator):
     return online[0]
 
 
+def verify_device(adb, emulator):
+    virtual = adb("shell", "getprop", "ro.kernel.qemu") == "1"
+    if (virtual != emulator or adb("shell", "getprop", "ro.build.version.sdk") != "30"
+            or (not virtual and adb("shell", "getprop", "ro.product.device") not in ("cronos", "athena"))):
+        raise RuntimeError("対象は Android 11 の Echo Show 5 / 8 第2世代です")
+
+
 def verify_apk(tools, apk, pin):
     output = run(tools / "apksigner", "verify", "--min-sdk-version", "30",
                  "--max-sdk-version", "30", "--print-certs", apk, stage="署名の検証")
@@ -106,10 +113,7 @@ def deploy(options):
     def adb(*args):
         return run(binary, "-s", serial, *args, timeout=120, stage="ADB " + args[0])
 
-    virtual = adb("shell", "getprop", "ro.kernel.qemu") == "1"
-    if (virtual != options.emulator or adb("shell", "getprop", "ro.build.version.sdk") != "30"
-            or (not virtual and adb("shell", "getprop", "ro.product.device") != "cronos")):
-        raise RuntimeError("対象は Android 11 の Echo Show 5 第2世代です")
+    verify_device(adb, options.emulator)
     pin = os.getenv("ECHO_CERT_SHA256", "").replace(":", "").lower()
     home = Path.home() / ".config" / "echo-muse"
     keystore = Path(os.getenv("ECHO_KEYSTORE", home / "owner.p12")).expanduser().resolve()
