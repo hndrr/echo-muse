@@ -376,6 +376,7 @@ class MainActivity : Activity() {
     private lateinit var callSummary: TextView
     private var greetingButtons = emptyMap<Boolean, TextView>()
     private var nudgeButtons = emptyMap<Int, TextView>()
+    private var shortVoiceButtons = emptyMap<Boolean, TextView>()
     private lateinit var modeButtons: Map<TalkMode, TextView>
     private var destinationButtons = emptyMap<Boolean, TextView>()
     private var sideOptions: LinearLayout? = null
@@ -1432,6 +1433,10 @@ class MainActivity : Activity() {
             nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
                 silence.option(if (seconds == 0) "オフ" else "${seconds}秒", padding = 16) { chatSettings.nudge(seconds) }
             }
+            val shortVoice = chatRow("短い日本語の聞き取りを補助")
+            shortVoiceButtons = listOf(false, true).associateWith { on ->
+                shortVoice.option(if (on) "オン" else "オフ") { chatSettings.shortVoiceHint(on) }
+            }
         }
         buttonHeight = 48
         rows = callPages.controls
@@ -2012,6 +2017,7 @@ class MainActivity : Activity() {
         }
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
         nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
+        shortVoiceButtons.forEach { (on, button) -> button.selectSetting(on == options.shortVoiceHint) }
         callSummary.text = if (active != TalkMode.WEB) active.title + " ・ " + chatButton.text else
             getString(R.string.web_call_summary, if (sideChat) "サイドチャット" else "メインチャット")
         tapAreaButtons.forEachIndexed { i, button -> button.selectSetting((i == 0) == talkButtonOnly) }

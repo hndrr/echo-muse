@@ -7,6 +7,7 @@ import dev.hndr.echomuse.service.CallPreferences.Companion.ENABLED
 import dev.hndr.echomuse.service.ChatInput.Invitation
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.OpeningMode
+import dev.hndr.echomuse.service.SHORT_VOICE_HINT
 
 internal enum class TalkMode(val title: String) {
     VOICE("音声"), VIDEO("映像"), WEB("Webチャット");
@@ -102,6 +103,14 @@ internal class WebChatSettings(
         choose("沈黙が続いたら Muse から話しかける", if (seconds == 0) null else
             "あなたへの返信後、${seconds}秒間発話がないと次の文を一度だけ自動送信します。履歴に残ります。\n\n「${Invitation.IDLE.message}」") { key ->
             preferences.edit().putInt("nudge.$key", seconds).apply()
+        }
+    }
+
+    fun shortVoiceHint(enabled: Boolean) {
+        if (enabled == optionsFor(owner).shortVoiceHint) return
+        choose("短い日本語の聞き取りを補助する", if (!enabled) null else
+            "1.5秒以内の発話に次の文を添えます。音声と一緒に Muse の履歴に残ります。\n\n$SHORT_VOICE_HINT") { key ->
+            preferences.edit().putBoolean("shortVoiceHint.$key", enabled).apply()
         }
     }
 

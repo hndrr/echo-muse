@@ -54,4 +54,59 @@ class MuseVoiceNoteTest {
         repeat(435) { assertNull(note.push(frame, true)) }
         assertThrows(MuseVoiceNote.TooLong::class.java) { note.push(frame, true) }
     }
+
+    @Test fun aClickWithSteadyNoiseDuringVadHangoverDoesNotBecomeSpeech() {
+        val note = MuseVoiceNote(webChat = true)
+        val noise = ShortArray(640) { 42 }
+        repeat(16) { note.push(noise, false) }
+        note.push(ShortArray(640) { 1900 }, true)
+        repeat(6) { note.push(noise, true) }
+        repeat(31) { assertNull(note.push(noise, false)) }
+        assertFalse(note.recording)
+        repeat(3) { note.push(ShortArray(640) { 66 }, true) }
+        assertTrue(note.recording)
+        repeat(29) { note.push(noise, false) }
+        assertNotNull(note.push(noise, false))
+        assertTrue(note.shortUtterance)
+    }
+
+    @Test fun shortTurnIncludesInternalPauseButNotPadding() {
+        for (padding in listOf(0, 9)) for (length in listOf(37, 38)) {
+            val turn = MuseVoiceNote()
+            repeat(padding) { turn.push(silent, false) }
+            repeat(5) { turn.push(frame, true) }
+            repeat(5) { turn.push(silent, false) }
+            repeat(length - 10) { turn.push(frame, true) }
+            repeat(11) { turn.push(silent, false) }
+            assertNotNull(turn.push(silent, false))
+            assertEquals(length == 37, turn.shortUtterance)
+        }
+    }
+
+    @Test fun webChatJoinsTwoPhrasesAndKeepsOnlyOneShortTail() {
+        val turn = MuseVoiceNote(webChat = true)
+        repeat(10) { turn.push(frame, true) }
+        repeat(29) { assertNull(turn.push(silent, false)) }
+        val next = ShortArray(640) { -32 }
+        repeat(6) { assertNull(turn.push(next, true)) }
+        repeat(29) { assertNull(turn.push(silent, false)) }
+        val wav = checkNotNull(turn.push(silent, false))
+        assertFalse(turn.shortUtterance)
+        assertEquals(44 + (10 + 29 + 6 + 3) * 1280, wav.size)
+        val pcm = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(256, pcm.getShort(44).toInt())
+        assertEquals(0, pcm.getShort(44 + 10 * 1280).toInt())
+        assertEquals(-256, pcm.getShort(44 + 39 * 1280).toInt())
+    }
+
+    @Test fun endDetectionDoesNotCutIntoTheWebChatDurationLimit() {
+        val turn = MuseVoiceNote(webChat = true)
+        repeat(445) { turn.push(frame, true) }
+        repeat(29) { assertNull(turn.push(silent, false)) }
+        assertNotNull(turn.push(silent, false))
+        val longer = MuseVoiceNote(webChat = true)
+        repeat(444) { longer.push(frame, true) }
+        repeat(10) { longer.push(silent, false) }
+        assertThrows(MuseVoiceNote.TooLong::class.java) { longer.push(frame, true) }
+    }
 }

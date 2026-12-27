@@ -32,6 +32,7 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
             greet = owner.isNotBlank() && prefs.getBoolean("greet.$key", false),
             nudgeSeconds = prefs.getInt("nudge.$key", 0).takeIf { it in NUDGE_SECONDS } ?: 0,
             topics = topics(key),
+            shortVoiceHint = owner.isNotBlank() && prefs.getBoolean("shortVoiceHint.$key", false),
         )
     }
 

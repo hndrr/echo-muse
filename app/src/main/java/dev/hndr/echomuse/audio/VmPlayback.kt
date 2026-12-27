@@ -3,12 +3,14 @@ package dev.hndr.echomuse.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -104,7 +106,7 @@ internal suspend fun streamVmAudio(
 }
 
 private class VmTrack(
-    rate: Int = RATE, channels: Int = 1, private val onStarted: () -> Unit,
+    private val scope: CoroutineScope, rate: Int = RATE, channels: Int = 1, private val onStarted: () -> Unit,
 ) : AutoCloseable {
     private val frameBytes = channels * 2
     private val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
@@ -128,7 +130,12 @@ private class VmTrack(
             if (n == 0) delay(8) else {
                 if (frames == 0) {
                     track.play()
-                    onStarted()
+                    // play() can still be waiting for a full streaming buffer.
+                    // Keep filling it while we wait for actual output to advance.
+                    scope.launch {
+                        while (track.playbackHeadPosition == 0) delay(8)
+                        onStarted()
+                    }
                 }
                 pos += n
                 frames += n / frameBytes
@@ -159,12 +166,13 @@ internal suspend fun playVmVoice(source: Flow<ByteArray>, onStarted: () -> Unit 
     var decoder: Mp3Decoder? = null
     try {
         withTimeoutOrNull(75_000L) {
+            val playback = this
             streamVmAudio(source.buffer(VM_VOICE_BUFFER), { bytes, start, count ->
-                val sink = track ?: VmTrack(onStarted = onStarted).also { track = it }
+                val sink = track ?: VmTrack(playback, onStarted = onStarted).also { track = it }
                 sink.write(bytes, start, count)
             }, { playEncodedWav(it, onStarted) }) { frame ->
                 val active = decoder ?: Mp3Decoder(frame) { data, size ->
-                    val sink = track ?: VmTrack(frame.rate, frame.channels, onStarted).also { track = it }
+                    val sink = track ?: VmTrack(playback, frame.rate, frame.channels, onStarted).also { track = it }
                     sink.write(data, 0, size)
                 }.also { decoder = it }
                 active.queue(frame)

@@ -329,6 +329,9 @@ class ControlLinkTest {
         values["nudge.$owner.true"] = 3
         assertEquals(0, settings.optionsFor(owner).nudgeSeconds)
         values["nudge.$owner.true"] = 15
+        assertFalse(settings.optionsFor(owner).shortVoiceHint)
+        values["shortVoiceHint.$owner.true"] = true
+        assertFalse(settings.optionsFor(owner, side = false).shortVoiceHint)
         val topics = OpeningTopics().toggle("映画や音楽").toggle(OpeningTopics.NIGHT_TOPIC)
         values["openingTopics.$owner.true"] = topics.encode()
         assertFalse(runtime.startSelectedCall(wake = true, settings = settings))
@@ -351,7 +354,7 @@ class ControlLinkTest {
             val chat = state.webChat!!
             assertNotEquals(side, chat.sideSessionId)
             assertTrue(opened.add(checkNotNull(chat.sideSessionId)))
-            assertEquals(WebChatOptions(true, 15, topics), chat.options)
+            assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true), chat.options)
             assertEquals(wake, chat.muteUntilMs > 0)
             runtime.endWebChat(chat)
         }
@@ -432,6 +435,38 @@ class ControlLinkTest {
         assertEquals("audio/wav", file.getString("mime_type"))
         assertArrayEquals(wav, java.util.Base64.getDecoder().decode(file.getString("data_base64")))
         runtime.endWebChat(chat)
+        close(link)
+    }
+
+    @Test fun shortHintIsOptInAndTravelsWithTheSingleUnchangedRecording() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        muse.answer = {
+            when (muse.requests.last().substringBefore(' ')) {
+                "/chat/subscribe" -> 200 to
+                    """{"type":"event","event":"message.assistant","payload":{"message_id":"a","reply_to_message_id":"mine","display_text":"はい"}}"""
+                "/chat/stream" -> 200 to """{"message_id":"mine","session_id":"main"}"""
+                else -> 404 to ""
+            }
+        }
+        val audio = note().wav
+        for (enabled in listOf(false, true)) {
+            assertTrue(runtime.startWebChat(optionsFor = { WebChatOptions(shortVoiceHint = enabled) }))
+            val chat = state.webChat!!
+            for (short in listOf(true, false)) {
+                withTimeout(5000) { runtime.chatWithMuse(chat, ChatInput.Voice(audio, short)) {} }
+            }
+            runtime.endWebChat(chat)
+        }
+        val posts = muse.requests.filter { it.startsWith("/chat/stream ") }.map { JSONObject(it.substringAfter(" ")) }
+        assertEquals(listOf("", "", SHORT_VOICE_HINT, ""), posts.map { it.getString("message") })
+        for (post in posts) {
+            val items = post.getJSONArray("items")
+            val file = (0 until items.length()).map(items::getJSONObject)
+                .single { it.optString("mime_type") == "audio/wav" }
+            assertArrayEquals(audio, java.util.Base64.getDecoder().decode(file.getString("data_base64")))
+        }
         close(link)
     }
 

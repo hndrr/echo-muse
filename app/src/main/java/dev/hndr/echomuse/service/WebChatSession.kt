@@ -24,10 +24,11 @@ internal data class WebChatOptions(
     val greet: Boolean = false,
     val nudgeSeconds: Int = 0,
     val topics: OpeningTopics = OpeningTopics(),
+    val shortVoiceHint: Boolean = false,
 )
 
 internal sealed interface ChatInput {
-    class Voice(val wav: ByteArray) : ChatInput
+    class Voice(val wav: ByteArray, val shortUtterance: Boolean = false) : ChatInput
     class Relay(
         val prompt: String,
         val wav: ByteArray?,
