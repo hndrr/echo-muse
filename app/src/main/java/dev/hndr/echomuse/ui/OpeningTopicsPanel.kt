@@ -393,16 +393,18 @@ internal class OpeningTopicsPanel(
                 40, y, 140, 54)
         }
         caption("表示名", 93)
-        sheet.place(name, 186, 93, 734, 54)
+        sheet.place(name, 186, 93, 512, 54)
+        // Keep this action above the landscape IME, including while adjustPan
+        // scrolls the last line of the message into view.
+        sheet.place(button("キーボードを閉じる") {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            sheet.requestFocus()
+        }, 712, 93, 208, 54)
         caption("送信文", 164)
         sheet.place(context.label("任意", 17).apply {
             setTextColor(SettingsColors.muted)
             gravity = Gravity.START
         }, 40, 205, 130, 32)
-        sheet.place(button("キーを閉じる") {
-            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
-            sheet.requestFocus()
-        }, 40, 237, 136, 46)
         sheet.place(message, 186, 164, 734, 116)
         sheet.place(context.label("この話題で始めると入力した文をそのまま送信し、履歴に残します。", 18).apply {
             setTextColor(SettingsColors.muted)
