@@ -72,6 +72,7 @@ import kotlinx.coroutines.withContext
 import dev.hndr.echomuse.service.AccountReach
 import dev.hndr.echomuse.service.CallPhase
 import dev.hndr.echomuse.service.CallPreferences
+import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.CommandPermissions
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.EchoMuseService
@@ -372,6 +373,7 @@ class MainActivity : Activity() {
     private lateinit var callPages: CallSettingsPages
     private lateinit var recordingTest: TextView
     private lateinit var bluetoothAudio: BluetoothAudioPanel
+    private val topicDrafts by lazy { InterruptedTopicDrafts.restore(lastNonConfigurationInstance) }
     private var openingTopics: OpeningTopicsPanel? = null
     private var topicsButton: TextView? = null
     private lateinit var callSummary: TextView
@@ -639,6 +641,12 @@ class MainActivity : Activity() {
         super.onPause()
         walk.stop()
         releaseClip()
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any {
+        // Retain only draft values, never the panel, its callbacks or a saved-state copy of the text.
+        openingTopics?.interrupt()
+        return topicDrafts
     }
 
     override fun onDestroy() {
@@ -1345,7 +1353,7 @@ class MainActivity : Activity() {
         val modeHeight = 60
         callPages = CallSettingsPages(context)
         callSettings.place(callPages, 0, modeTop + modeHeight, 960, 480 - modeTop - modeHeight)
-        var buttonHeight = 48
+        val buttonHeight = 48
         var rows = callSettings
         var rowHeight = modeHeight
         var nextY = modeTop
@@ -1395,8 +1403,10 @@ class MainActivity : Activity() {
             fun chatRow(title: String) = line(title).also {
                 callPages.conversation.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
-            buttonHeight = 40
-            val destination = chatRow("Webチャットのスレッド")
+            fun invitationRow(title: String) = line(title).also {
+                callPages.invitations.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            }
+            val destination = chatRow("使用するスレッド")
             destinationButtons = mapOf(
                 false to destination.option("メインチャット") { chatSettings.selectSideChat(false) },
                 true to destination.option("サイドチャット") { chatSettings.selectSideChat(true) },
@@ -1407,34 +1417,6 @@ class MainActivity : Activity() {
                 true to policy.option("毎回新規") { chatSettings.selectNewSideChat(true) },
                 false to policy.option("前回の続き") { chatSettings.selectNewSideChat(false) },
             )
-            val greeting = chatRow("開始時に Muse から話しかける")
-            val topics = OpeningTopicsPanel(context)
-            openingTopics = topics
-            callSettings.place(topics, 0, 0, 960, 480)
-            greeting.addView(label("話題", 19).apply {
-                setTextColor(SettingsColors.muted)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
-            val picker = label("", 19, true).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPaddingRelative(14, 0, 10, 0)
-                background = roundedBg(0xFF0C1226.toInt(), 8f, SettingsColors.navigation, 2)
-                val arrow = requireNotNull(context.getDrawable(R.drawable.ic_expand_more)).mutate()
-                arrow.setTint(SettingsColors.navigation)
-                arrow.setBounds(0, 0, 24, 24)
-                setCompoundDrawablesRelative(null, null, arrow, null)
-                compoundDrawablePadding = 8
-                setOnClickListener { chatSettings.editTopics(topics) }
-            }
-            greeting.addView(picker, LinearLayout.LayoutParams(212, buttonHeight).apply { marginStart = 12 })
-            topicsButton = picker
-            greetingButtons = listOf(false, true).associateWith { on ->
-                greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
-            }
-            val silence = chatRow("沈黙後に Muse から話しかける")
-            nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
-                silence.option(if (seconds == 0) "オフ" else "${seconds}秒", padding = 16) { chatSettings.nudge(seconds) }
-            }
             val sendPause = chatRow("話し終わってから送信まで")
             sendPauseButtons = WebChatPause.choicesMs.associateWith { ms ->
                 val seconds = (ms / 1000.0).toString().removeSuffix(".0")
@@ -1444,8 +1426,42 @@ class MainActivity : Activity() {
             shortVoiceButtons = listOf(false, true).associateWith { on ->
                 shortVoice.option(if (on) "オン" else "オフ") { chatSettings.shortVoiceHint(on) }
             }
+
+            callPages.invitations.addView(label("メインチャットとサイドチャットで共通です", 17).apply {
+                setTextColor(SettingsColors.muted)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }, MATCH_PARENT, 36)
+            val greeting = invitationRow("開始時に話しかける")
+            greetingButtons = listOf(false, true).associateWith { on ->
+                greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
+            }
+            val selection = invitationRow("開始時の話題")
+            val topics = OpeningTopicsPanel(context, topicDrafts)
+            openingTopics = topics
+            callSettings.place(topics, 0, 0, 960, 480)
+            val picker = label("", 19, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPaddingRelative(14, 0, 10, 0)
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                background = roundedBg(0xFF0C1226.toInt(), 8f, SettingsColors.navigation, 2)
+                val arrow = requireNotNull(context.getDrawable(R.drawable.ic_expand_more)).mutate()
+                arrow.setTint(SettingsColors.navigation)
+                arrow.setBounds(0, 0, 24, 24)
+                setCompoundDrawablesRelative(null, null, arrow, null)
+                compoundDrawablePadding = 8
+                setOnClickListener { chatSettings.editTopics(topics, manage = false) }
+            }
+            selection.addView(picker, LinearLayout.LayoutParams(260, buttonHeight).apply { marginStart = 12 })
+            topicsButton = picker
+            val silence = invitationRow("沈黙後に話しかける")
+            nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
+                silence.option(if (seconds == 0) "オフ" else "${seconds}秒", padding = 16) { chatSettings.nudge(seconds) }
+            }
+            invitationRow("表示名・送信文・抽選の時間帯").option("話題の管理", role = SettingsButton.NAVIGATE) {
+                chatSettings.editTopics(topics, manage = true)
+            }
         }
-        buttonHeight = 48
         rows = callPages.controls
         rowHeight = 72
         nextY = 0
@@ -1663,7 +1679,7 @@ class MainActivity : Activity() {
             lastRenderedStage = stage
             applyImmersiveFullscreen()
             if (stage.isConversation) {
-                openingTopics?.close()
+                openingTopics?.interrupt()
                 updates?.interrupt()
                 alarmPanel.onCallStarted()
                 accountOverlay.visibility = View.GONE
@@ -2019,7 +2035,13 @@ class MainActivity : Activity() {
         sideButtons.forEach { (fresh, button) -> button.selectSetting(fresh == chatSettings.newSideChat(st.pairedOwnerKey)) }
         val options = chatSettings.optionsFor(st.pairedOwnerKey)
         topicsButton?.apply {
-            text = options.topics.mode.label
+            text = with(options.topics) {
+                when (mode) {
+                    OpeningMode.FREE -> mode.label
+                    OpeningMode.RANDOM -> "カスタム抽選（${pool.size}件）"
+                    OpeningMode.FIXED -> "固定　$fixed"
+                }
+            }
             contentDescription = getString(R.string.opening_topic_button, text)
         }
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }

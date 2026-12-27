@@ -55,6 +55,7 @@ android {
         buildConfigField("String", "EXTRA_TOPIC", "\"最近ハマった話\"")
         buildConfigField("String", "NIGHT_TOPIC", "\"おやすみ前の話\"")
         buildConfigField("String", "NIGHT_MESSAGE", "\"\"")
+        buildConfigField("String", "TOPIC_IMPORT", "\"\"")
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
     }
 
@@ -75,13 +76,19 @@ android {
             signingConfig = null
             matchingFallbacks += "release"
             // Local-only topic overrides are opt-in. Distribution builds use the public presets.
-            if (providers.gradleProperty("echoLocalTopics").orNull == "true") {
+            val localTopics = providers.gradleProperty("echoLocalTopics").orNull == "true"
+            val importTopics = providers.gradleProperty("echoImportTopics").orNull == "true"
+            require(!(localTopics && importTopics)) { "話題の差し替えと取り込みは同時に指定できません" }
+            if (localTopics || importTopics) {
                 val topics = JsonSlurper().parse(rootProject.file(".echo-muse/opening-topics.json")) as Map<*, *>
+                val selected = mutableMapOf<String, String>()
                 for ((key, field) in mapOf("extra" to "EXTRA_TOPIC", "night" to "NIGHT_TOPIC", "nightMessage" to "NIGHT_MESSAGE")) {
                     val value = topics[key] as? String ?: continue
                     require(value.isNotBlank() && (key == "nightMessage" || value.length <= 32))
-                    buildConfigField("String", field, JsonOutput.toJson(value))
+                    if (localTopics) buildConfigField("String", field, JsonOutput.toJson(value))
+                    else selected[key] = value
                 }
+                if (importTopics) buildConfigField("String", "TOPIC_IMPORT", JsonOutput.toJson(JsonOutput.toJson(selected)))
             }
             firebaseValues.forEach { (key, value) -> resValue("string", key, value) }
         }

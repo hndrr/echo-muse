@@ -1,0 +1,254 @@
+package dev.hndr.echomuse.service
+
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
+import org.junit.Assert.*
+import org.junit.Test
+
+class CallPreferencesTest {
+    private val source = """{"extra":"空の旅","night":"星の旅","nightMessage":"星を探そう。"}"""
+    private val previous = OpeningTopics(OpeningMode.FIXED, pool = listOf("空の旅"), fixed = "星の旅").encode()
+    private val values = mutableMapOf<String, Any>("openingTopics.a.false" to previous)
+
+    private fun newCalls(topicImport: String = source, beforeApply: () -> Unit = {}): CallPreferences {
+        val type = SharedPreferences::class.java
+        val changes = mutableMapOf<String, Any?>()
+        val prefs = Proxy.newProxyInstance(type.classLoader, arrayOf(type, SharedPreferences.Editor::class.java)) {
+                proxy, method, args ->
+            when (method.name) {
+                "getBoolean", "getString", "getInt" -> values[args[0] as String] ?: args[1]
+                "contains" -> values.containsKey(args[0] as String)
+                "edit" -> proxy
+                "putBoolean", "putString", "putInt" -> { changes[args[0] as String] = args[1]; proxy }
+                "remove" -> { changes[args[0] as String] = null; proxy }
+                "apply" -> {
+                    beforeApply()
+                    changes.forEach { (key, value) -> if (value == null) values.remove(key) else values[key] = value }
+                    changes.clear()
+                }
+                else -> error("Unexpected preference call: ${method.name}")
+            }
+        } as SharedPreferences
+        return CallPreferences(prefs, available = true, topicImport = topicImport)
+    }
+
+    @Test fun onlySuccessfulImportOrSaveReplacesLegacySources() {
+        newCalls("").optionsFor("a")
+        newCalls("invalid").optionsFor("a")
+        assertEquals(mapOf("openingTopics.a.false" to previous), values)
+        values["openingTopics.a.true"] = previous
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        val imported = newCalls().optionsFor("a").topics
+        assertEquals("星を探そう。", imported.messages["星の旅"])
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertEquals(true, values["chat.a.greet"])
+        assertEquals(imported, newCalls("").optionsFor("a").topics)
+        val edited = imported.remove("空の旅")
+        newCalls().saveTopics("a", edited)
+        assertEquals(edited, newCalls().optionsFor("a").topics)
+        assertEquals(edited, newCalls("").optionsFor("a").topics)
+    }
+
+    @Test fun savingRemovesBothOldCopiesAndPreservesConsentInOneEdit() {
+        val main = OpeningTopics().editCustom(null, "雲の森", "雲の森を歩こう。", TopicHours.MORNING)
+        val side = OpeningTopics().editCustom(null, "月の丘", "月の丘を登ろう。", TopicHours.NIGHT)
+        values["openingTopics.a.false"] = main.encode()
+        values["openingTopics.a.true"] = side.encode()
+        values["openingTopics.b.true"] = previous
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        val initial = newCalls("").optionsFor("a")
+        assertFalse(initial.greet)
+        assertEquals(listOf("雲の森", "月の丘"), initial.topics.custom)
+        val edited = initial.topics.remove("月の丘")
+        val before = values.toMap()
+        val interrupted = newCalls("") { error("Interrupted before applying the edit") }
+        assertThrows(IllegalStateException::class.java) { interrupted.saveTopics("a", edited) }
+        assertEquals(before, values)
+        assertEquals(initial, newCalls("").optionsFor("a"))
+
+        var writes = 0
+        newCalls("") { writes++ }.saveTopics("a", edited)
+        assertEquals(1, writes)
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertEquals(previous, values["openingTopics.b.true"])
+        assertEquals(false, values["chat.a.greet"])
+        assertEquals(initial.copy(topics = main), newCalls().optionsFor("a"))
+    }
+
+    @Test fun legacyImportMarkerSkipsOnlyTheMarkedThread() {
+        for (markedSide in listOf(false, true)) {
+            val owner = if (markedSide) "b" else "a"
+            values["openingTopics.$owner.false"] = previous
+            values["openingTopics.$owner.true"] = previous
+            values["useSideChat.$owner"] = markedSide
+            values["importedTopics.$owner.$markedSide"] = true
+            val topics = newCalls().optionsFor(owner).topics
+            // Only the other library is imported. It must not restore the marked thread's selection.
+            assertEquals(OpeningMode.FREE, topics.mode)
+            assertNull(topics.fixed)
+            assertEquals(listOf("空の旅", "星の旅"), topics.custom)
+            assertEquals("星を探そう。", topics.messages["星の旅"])
+            assertEquals(topics, newCalls("").optionsFor(owner).topics)
+        }
+    }
+
+    @Test fun importReadsBothLibrariesButNeverAnotherAccount() {
+        values["openingTopics.a.true"] = OpeningTopics().toggle("映画や音楽").encode()
+        values["useSideChat.a"] = true
+        values["openingTopics.b.false"] = previous
+        val calls = newCalls()
+        val topics = calls.optionsFor("a").topics
+        assertEquals(listOf("空の旅", "星の旅"), topics.custom)
+        assertEquals(listOf("映画や音楽"), topics.pool)
+        calls.selectSideChat("a", false)
+        assertEquals(topics, newCalls("").optionsFor("a").topics)
+        assertTrue(newCalls("").optionsFor("b").topics.custom.isEmpty())
+        assertEquals("星の旅", calls.optionsFor("b").topics.fixed)
+    }
+
+    @Test fun savingInAnOrdinaryBuildRemovesTheSelectionNeededForImport() {
+        val ordinary = newCalls("")
+        ordinary.saveTopics("a", ordinary.optionsFor("a").topics)
+        assertTrue(newCalls().optionsFor("a").topics.custom.isEmpty())
+    }
+
+    @Test fun switchingBeforeFirstRenderKeepsBothVersionsOfANameWithoutChangingSelection() {
+        val main = OpeningTopics().editCustom(null, "旅", "朝の旅", TopicHours.MORNING).toggle("旅")
+        val side = OpeningTopics().editCustom(null, "旅", "夜の旅", TopicHours.NIGHT).toggle("旅")
+            .editCustom(null, "旅 (2)", "", TopicHours.ALL)
+        values["openingTopics.a.false"] = main.encode()
+        values["openingTopics.a.true"] = side.encode()
+        newCalls("").selectSideChat("a", true)
+        val calls = newCalls("")
+        val merged = calls.optionsFor("a").topics
+        assertEquals(main.pool, merged.pool)
+        assertEquals("朝の旅", merged.messages["旅"])
+        assertEquals("夜の旅", merged.messages["旅 (3)"])
+        assertEquals(TopicHours.NIGHT, merged.hoursFor("旅 (3)"))
+        assertEquals(3, merged.custom.size)
+        calls.selectSideChat("a", false)
+        assertEquals(merged, calls.optionsFor("a").topics)
+        calls.saveTopics("a", merged.remove("旅 (3)"))
+        assertFalse(newCalls("").optionsFor("a").topics.custom.contains("旅 (3)"))
+    }
+
+    private fun legacyGreet(main: String?, side: String?): Boolean {
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        if (main == null) values.remove("openingTopics.a.false") else values["openingTopics.a.false"] = main
+        if (side == null) values.remove("openingTopics.a.true") else values["openingTopics.a.true"] = side
+        return newCalls("").optionsFor("a").greet
+    }
+
+    @Test fun legacyGreetingIgnoresSelectionAndLibraryOrderAndExplicitDefaultHours() {
+        val night = OpeningTopics.NIGHT_TOPIC
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf(night, "映画や音楽"),
+            custom = listOf("雲の森", "月の丘"), messages = mapOf("月の丘" to "丘まで歩こう。"))
+        val hours = mapOf(night to TopicHours.NIGHT, "映画や音楽" to TopicHours.ALL, "月の丘" to TopicHours.ALL)
+        assertTrue(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
+        assertTrue(legacyGreet(main.encode(), main.copy(custom = main.custom.reversed()).encode()))
+        assertTrue(legacyGreet(main.encode(), main.copy(hours = hours).encode()))
+        newCalls("").saveTopics("a", main)
+        assertEquals(true, values["chat.a.greet"])
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
+    @Test fun legacyGreetingAcceptsEquivalentJsonAndRetainsUnimportedNames() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("空の旅", "星の旅"),
+            hours = mapOf("空の旅" to TopicHours.MORNING))
+        val side = """{ "hours": {"空の旅":["05:00:00","11:00"]}, "custom": [],
+            "pool": ["空の旅","星の旅"], "mode":"RANDOM" }"""
+        assertTrue(legacyGreet(main.encode(), side))
+        assertTrue(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
+        assertTrue(newCalls().optionsFor("a").greet)
+        assertEquals(true, values["chat.a.greet"])
+        assertEquals("星を探そう。", newCalls("").optionsFor("a").topics.messages["星の旅"])
+    }
+
+    @Test fun legacyGreetingRejectsDifferentSettingsEvenForUnknownPresets() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("空の旅", "映画や音楽"), fixed = "星の旅",
+            custom = listOf("月の丘"), messages = mapOf("月の丘" to "丘まで歩こう。"))
+        for (other in listOf(
+            main.copy(mode = OpeningMode.FIXED),
+            main.copy(pool = listOf("雲の旅", "映画や音楽")),
+            main.copy(fixed = "雲の旅"),
+            main.copy(custom = main.custom + "空の森"),
+            main.copy(messages = mapOf("月の丘" to "空を見よう。")),
+            main.copy(hours = mapOf("空の旅" to TopicHours.MORNING)),
+            main.copy(hours = mapOf("空の旅" to TopicHours.ALL)),
+        )) assertFalse(legacyGreet(main.encode(), other.encode()))
+    }
+
+    @Test fun importedNightPresetUsesItsOriginalDefaultWhenComparingHours() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("星の旅", "空の旅"))
+        for ((owner, hours) in listOf("a" to TopicHours.ALL, "b" to TopicHours.NIGHT)) {
+            values["greet.$owner.false"] = true
+            values["greet.$owner.true"] = true
+            values["openingTopics.$owner.false"] = main.encode()
+            values["openingTopics.$owner.true"] = main.copy(hours = mapOf(
+                "星の旅" to hours, "空の旅" to TopicHours.ALL,
+            )).encode()
+            assertEquals(hours == TopicHours.NIGHT, newCalls().optionsFor(owner).greet)
+            assertEquals(hours == TopicHours.NIGHT, newCalls("").optionsFor(owner).greet)
+        }
+    }
+
+    @Test fun missingOrUnreadableLegacySettingsKeepTheOldEqualityRule() {
+        val defaults = OpeningTopics().encode()
+        assertTrue(legacyGreet(null, null))
+        assertFalse(legacyGreet(null, defaults))
+        assertFalse(legacyGreet(defaults, null))
+        assertTrue(legacyGreet("bad", "bad"))
+        assertFalse(legacyGreet("bad", "broken"))
+        assertFalse(legacyGreet(defaults, "{}"))
+        assertFalse(legacyGreet(defaults, OpeningTopics(OpeningMode.FIXED).encode()))
+        assertFalse(legacyGreet(defaults, org.json.JSONObject(defaults).put("messages", 1).toString()))
+    }
+
+    @Test fun conflictingLegacyConsentNeverExpandsAutomaticPosts() {
+        values["greet.a.true"] = true
+        values["shortVoiceHint.a.false"] = true
+        values["nudge.a.false"] = 10
+        values["nudge.a.true"] = 15
+        val calls = newCalls("")
+        val initial = calls.optionsFor("a")
+        assertFalse(initial.greet)
+        assertFalse(initial.shortVoiceHint)
+        assertEquals(0, initial.nudgeSeconds)
+        values["greet.a.false"] = true
+        assertFalse(calls.optionsFor("a").greet) // Different opening topics.
+        values["openingTopics.a.true"] = previous
+        values["shortVoiceHint.a.true"] = true
+        values["nudge.a.true"] = 10
+        val options = calls.optionsFor("a")
+        assertTrue(options.greet)
+        assertTrue(options.shortVoiceHint)
+        assertEquals(10, options.nudgeSeconds)
+        calls.selectSideChat("a", true)
+        assertEquals(options, calls.optionsFor("a"))
+        assertEquals(WebChatOptions(), calls.optionsFor("b"))
+    }
+
+    @Test fun accountSettingsOverrideLegacyDefaultsOnBothThreads() {
+        values["chat.a.greet"] = true
+        values["chat.a.nudge"] = 5
+        values["chat.a.shortVoiceHint"] = true
+        values["sendPauseMs"] = 1600
+        val calls = newCalls("")
+        calls.setSendPause("a", 2000)
+        val topics = OpeningTopics().toggle("映画や音楽")
+        calls.saveTopics("a", topics)
+        val expected = WebChatOptions(true, 5, topics, shortVoiceHint = true, sendPauseMs = 2000)
+        assertEquals(expected, calls.optionsFor("a"))
+        calls.selectSideChat("a", true)
+        assertEquals(expected, newCalls("").optionsFor("a"))
+        assertEquals(WebChatOptions(sendPauseMs = 1600), calls.optionsFor("b"))
+        assertEquals(WebChatOptions(), calls.optionsFor(""))
+    }
+}

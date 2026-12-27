@@ -1,7 +1,10 @@
 package dev.hndr.echomuse.ui
 
+import android.app.AlertDialog
 import android.content.ContextWrapper
+import android.content.DialogInterface
 import android.view.View
+import android.view.Window
 import dev.hndr.echomuse.audio.MicInput
 import dev.hndr.echomuse.audio.MicStatus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +21,28 @@ class HeadsetTouchSoundsTest {
         override fun isClickable() = true
         override fun isSoundEffectsEnabled() = sound
         override fun setSoundEffectsEnabled(enabled: Boolean) { sound = enabled }
+    }
+
+    @Test fun topicDiscardConfirmationLooksUpItsOwnWindowForTouchSoundsAfterShowing() {
+        val context = ContextWrapper(null)
+        val dialog = object : AlertDialog(context) {
+            var shown = false
+            var windowChecked = false
+            override fun show() { shown = true }
+            override fun getWindow(): Window? {
+                windowChecked = shown
+                return null
+            }
+        }
+        val builder = object : AlertDialog.Builder(context) {
+            override fun setTitle(title: CharSequence) = this
+            override fun setNegativeButton(text: CharSequence, listener: DialogInterface.OnClickListener?) = this
+            override fun setPositiveButton(text: CharSequence, listener: DialogInterface.OnClickListener?) = this
+            override fun create() = dialog
+            override fun show(): AlertDialog = error("Plain Builder.show() bypasses headset touch sounds")
+        }
+        builder.showTopicDiscardDialog {}
+        assertTrue(dialog.windowChecked)
     }
 
     @Test fun dialogTracksTheCurrentRouteAndRestoresOnlyTheSoundsItDisabled() = runTest {

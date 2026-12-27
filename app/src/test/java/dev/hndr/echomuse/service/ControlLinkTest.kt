@@ -311,7 +311,7 @@ class ControlLinkTest {
         runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
         val values = mutableMapOf<String, Any>(
             "webChat" to true, "useSideChat.$owner" to true, "sideSession.$owner" to side,
-            "greet.$owner.true" to true, "nudge.$owner.true" to 15,
+            "chat.$owner.greet" to true, "chat.$owner.nudge" to 15,
         )
         val type = android.content.SharedPreferences::class.java
         val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
@@ -331,18 +331,18 @@ class ControlLinkTest {
         assertEquals(2000, state.webChat!!.options.sendPauseMs)
         runtime.endWebChat(state.webChat!!)
         for (seconds in listOf(0, 5, 10, 15, 30, 60)) {
-            values["nudge.$owner.true"] = seconds
+            values["chat.$owner.nudge"] = seconds
             assertEquals(seconds, settings.optionsFor(owner).nudgeSeconds)
-            assertEquals(0, settings.optionsFor(owner, side = false).nudgeSeconds)
+            assertEquals(0, settings.optionsFor("other").nudgeSeconds)
         }
-        values["nudge.$owner.true"] = 3
+        values["chat.$owner.nudge"] = 3
         assertEquals(0, settings.optionsFor(owner).nudgeSeconds)
-        values["nudge.$owner.true"] = 15
+        values["chat.$owner.nudge"] = 15
         assertFalse(settings.optionsFor(owner).shortVoiceHint)
-        values["shortVoiceHint.$owner.true"] = true
-        assertFalse(settings.optionsFor(owner, side = false).shortVoiceHint)
+        values["chat.$owner.shortVoiceHint"] = true
+        assertFalse(settings.optionsFor("other").shortVoiceHint)
         val topics = OpeningTopics().toggle("映画や音楽").toggle(OpeningTopics.NIGHT_TOPIC)
-        values["openingTopics.$owner.true"] = topics.encode()
+        values["chat.$owner.topics"] = topics.encode()
         assertFalse(runtime.startSelectedCall(wake = true, settings = settings))
         assertEquals(CallPhase.IDLE, state.callPhase)
         assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
@@ -375,7 +375,7 @@ class ControlLinkTest {
         assertTrue(runtime.startSelectedCall(true, settings))
         val main = state.webChat!!
         assertNull(main.sideSessionId)
-        assertEquals(WebChatOptions(sendPauseMs = 2000), main.options)
+        assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true, sendPauseMs = 2000), main.options)
         assertTrue(muse.requests.isEmpty())
         runtime.endWebChat(main)
         close(link)
