@@ -124,10 +124,13 @@ internal data class OpeningTopics(
             val hours = json.getJSONObject("hours")
             val messages = json.optJSONObject("messages") ?: JSONObject()
             val extra = data.optString("extra")
-            val night = data.optString("night")
+            // A message-only override used the built-in night name in the old Personal build.
+            val night = data.optString("night", NIGHT_TOPIC)
+            val nightMessage = (data.opt("nightMessage") as? String).orEmpty()
             val existing = custom.strings()
             val names = listOf(extra, night).distinct().filter {
-                it.isNotBlank() && it.length <= MAX_LENGTH && it !in presets && it !in existing
+                it.isNotBlank() && it.length <= MAX_LENGTH && it !in existing &&
+                    (it !in presets || (it == night && nightMessage.isNotBlank()))
             }
             val previous = json.getJSONArray("pool").strings() + json.optString("fixed")
             if (names.none { it in previous }) return@runCatching null
@@ -138,8 +141,7 @@ internal data class OpeningTopics(
                         val window = TopicHours.NIGHT
                         hours.put(name, JSONArray(listOf(window.start.toString(), window.end.toString())))
                     }
-                    val message = data.optString("nightMessage")
-                    if (message.isNotBlank()) messages.put(name, message)
+                    if (nightMessage.isNotBlank()) messages.put(name, nightMessage)
                 }
             }
             json.put("messages", messages)

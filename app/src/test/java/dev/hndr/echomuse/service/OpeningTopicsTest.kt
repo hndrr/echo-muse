@@ -223,6 +223,31 @@ class OpeningTopicsTest {
         assertNull(OpeningTopics.importPresets("bad", local))
     }
 
+    @Test fun importKeepsTheOldNightMessageEvenWhenBothNamesArePublicPresets() {
+        val message = "月の裏側の旅について聞いて。"
+        val source = org.json.JSONObject().put("extra", extra).put("night", night).put("nightMessage", message)
+        val previous = OpeningTopics(OpeningMode.FIXED, fixed = night, hours = mapOf(night to TopicHours.MORNING))
+        val imported = requireNotNull(OpeningTopics.importPresets(previous.encode(), source.toString()))
+        val restored = OpeningTopics.decode(imported.encode())
+        assertEquals(listOf(night), restored.custom)
+        assertEquals(1, restored.choices.count { it == night })
+        assertEquals(TopicHours.MORNING, restored.hoursFor(night))
+        assertEquals(message, restored.messageAt(LocalTime.NOON))
+        assertNull(OpeningTopics.importPresets(OpeningTopics().toggle(general).encode(), source.toString()))
+        assertNull(OpeningTopics.importPresets(previous.encode(), source.put("nightMessage", " ").toString()))
+    }
+
+    @Test fun importHonorsTheDefaultNightNameAndNeverReplacesAnExistingCustomTopic() {
+        val source = """{"nightMessage":"月の砂漠を歩こう。"}"""
+        val previous = OpeningTopics().toggle(night)
+        val imported = requireNotNull(OpeningTopics.importPresets(previous.encode(), source))
+        assertEquals("月の砂漠を歩こう。", imported.messageAt(LocalTime.MIDNIGHT))
+        for (messages in listOf(emptyMap(), mapOf(night to "手入力の文"))) {
+            val manual = previous.copy(custom = listOf(night), messages = messages)
+            assertNull(OpeningTopics.importPresets(manual.encode(), source))
+        }
+    }
+
     @Test fun importDoesNotOverwriteAUserDefinedMessageOrWindow() {
         val local = """{"extra":"昼の散歩","night":"星空","nightMessage":"設定ファイルの文"}"""
         val previous = OpeningTopics().editCustom(null, "星空", "手入力の文", TopicHours.MORNING)

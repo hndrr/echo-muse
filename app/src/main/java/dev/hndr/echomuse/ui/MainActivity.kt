@@ -372,6 +372,7 @@ class MainActivity : Activity() {
     private lateinit var callPages: CallSettingsPages
     private lateinit var recordingTest: TextView
     private lateinit var bluetoothAudio: BluetoothAudioPanel
+    private val topicDrafts by lazy { InterruptedTopicDrafts.restore(lastNonConfigurationInstance) }
     private var openingTopics: OpeningTopicsPanel? = null
     private var topicsButton: TextView? = null
     private lateinit var callSummary: TextView
@@ -639,6 +640,12 @@ class MainActivity : Activity() {
         super.onPause()
         walk.stop()
         releaseClip()
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any {
+        // Retain only draft values, never the panel, its callbacks or a saved-state copy of the text.
+        openingTopics?.interrupt()
+        return topicDrafts
     }
 
     override fun onDestroy() {
@@ -1408,7 +1415,7 @@ class MainActivity : Activity() {
                 false to policy.option("前回の続き") { chatSettings.selectNewSideChat(false) },
             )
             val greeting = chatRow("開始時に Muse から話しかける")
-            val topics = OpeningTopicsPanel(context)
+            val topics = OpeningTopicsPanel(context, topicDrafts)
             openingTopics = topics
             callSettings.place(topics, 0, 0, 960, 480)
             greeting.addView(label("話題", 19).apply {

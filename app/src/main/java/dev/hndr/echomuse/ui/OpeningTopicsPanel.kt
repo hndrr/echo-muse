@@ -59,6 +59,10 @@ internal class InterruptedTopicDrafts {
     }
 
     fun resume(key: String) = pending.remove(key)
+
+    companion object {
+        fun restore(retained: Any?) = retained as? InterruptedTopicDrafts ?: InterruptedTopicDrafts()
+    }
 }
 
 internal fun AlertDialog.Builder.showTopicDiscardDialog(discard: () -> Unit) =
@@ -67,8 +71,10 @@ internal fun AlertDialog.Builder.showTopicDiscardDialog(discard: () -> Unit) =
         .setPositiveButton("破棄") { _, _ -> discard() }.showWithTouchSounds()
 
 /** Edits a draft for one account and destination. Saving never turns automatic posts on. */
-internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
-    private val interrupted = InterruptedTopicDrafts()
+internal class OpeningTopicsPanel(
+    context: Context,
+    private val interrupted: InterruptedTopicDrafts,
+) : FrameLayout(context) {
     private var destination: String? = null
     private var saved = OpeningTopics()
     private var draft = OpeningTopics()

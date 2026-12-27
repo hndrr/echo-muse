@@ -3,6 +3,11 @@ package dev.hndr.echomuse.ui
 import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.TopicHours
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -81,6 +86,27 @@ class OpeningTopicsPanelTest {
         assertEquals(draft, pending.resume("a.false"))
         assertNull(pending.resume("a.false"))
         assertFalse(saved.encode().contains("未完成"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun interruptedDraftsSurviveConfigurationChangesButAreConsumedOnlyOnce() {
+        Dispatchers.setMain(StandardTestDispatcher())
+        val activity = try { MainActivity() } finally { Dispatchers.resetMain() }
+        val drafts = activity.onRetainNonConfigurationInstance() as InterruptedTopicDrafts
+        val main = TopicDraft(saved, TopicEdit(saved, null).copy(message = "月への旅を続けよう。"))
+        val side = TopicDraft(saved, hours = HoursEdit("空の旅", TopicHours.NIGHT))
+        drafts.keep("a.false", saved, main)
+        drafts.keep("a.true", saved, side)
+
+        val recreated = InterruptedTopicDrafts.restore(activity.onRetainNonConfigurationInstance())
+        assertNull(recreated.resume("b.false"))
+        assertNull(InterruptedTopicDrafts.restore(null).resume("a.false"))
+        assertEquals(main, recreated.resume("a.false"))
+        // Once reopened, saving, discarding or deleting must not bring back the old snapshot.
+        val next = InterruptedTopicDrafts.restore(recreated)
+        assertNull(next.resume("a.false"))
+        assertEquals(side, next.resume("a.true"))
+        assertNull(InterruptedTopicDrafts.restore(next).resume("a.true"))
     }
 
     @Test fun callKeepsChangesToTheListOrHoursWithoutKeepingAnUnchangedDraft() {
