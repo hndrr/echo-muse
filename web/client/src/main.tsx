@@ -30,7 +30,7 @@ type Chat = {
 }
 type Action = 'exit' | 'interrupt' | 'resume'
 type Duo = {
-  duo: { names: [string, string]; speaker: number; paused: boolean; joined: boolean; canJoin: boolean }
+  duo: { names: [string, string]; speaker: number; paused: boolean; joined: boolean; canJoin: boolean; preparingNext?: boolean }
   phase: Phase | 'reading'; recording: boolean; error: string
   messages: { speaker: number; text: string }[]
 }
@@ -109,7 +109,7 @@ function ChatScreen({ chat, act }: { chat: Chat; act: (action: Action) => void }
 }
 
 function DuoScreen({ chat, act }: { chat: Duo; act: (action: DuoAction) => void }) {
-  const { names, paused, joined, canJoin, speaker } = chat.duo
+  const { names, paused, joined, canJoin, speaker, preparingNext } = chat.duo
   const { phase, messages, error } = chat
   const log = useRef<HTMLDivElement>(null)
   const [follow, setFollow] = useState(true)
@@ -120,14 +120,14 @@ function DuoScreen({ chat, act }: { chat: Duo; act: (action: DuoAction) => void 
   const status = paused ? '一時停止中' : phase === 'listening' ? (chat.recording ? '録音中' : '話せます')
     : phase === 'reading' ? '字幕でお届け' : phases[phase]
   return <main className={'scene duo ' + phase}>
-    <header>ふたりトーク<span>{joined ? '参加中' : '聞くだけ'}</span></header>
+    <header>キャラトーク<span>{!joined ? '聞くだけ' : preparingNext ? '次の発言後に参加' : '参加中'}</span></header>
     {names.map((name, i) => <div key={i} className={'guest guest-' + i +
       (speaker === i && !paused && phase !== 'listening' ? ' active' : '')}>
       <div className="face">{!embedded && <img src={fox} alt=""/>}</div>
       <strong>{name}</strong>
     </div>)}
     <div className="duo-state" role="status">
-      {!paused && <Wave/>}{status}
+      {!paused && <Wave/>}<span>{status}</span>
     </div>
     <div className="history" role="log" ref={log} onScroll={event => {
       const el = event.currentTarget
@@ -144,7 +144,7 @@ function DuoScreen({ chat, act }: { chat: Duo; act: (action: DuoAction) => void 
       <button className="interrupt" disabled={!canJoin || !!error} onClick={() => act(joined ? 'leave' : 'join')}>
         {!canJoin ? 'マイクOFF' : joined ? '聞くだけに戻る' : '参加する'}
       </button>
-      {joined && phase === 'speaking' && !paused &&
+      {joined && !preparingNext && phase === 'speaking' && !paused &&
         <button className="skip" onClick={() => act('interrupt')}>割り込む</button>}
       <button onClick={() => act(paused ? 'resume' : 'pause')}>{paused ? '再開' : '一時停止'}</button>
       <button className="exit" onClick={() => act('exit')}>終了</button>
@@ -189,7 +189,7 @@ function Preview() {
   }
   return <div className="preview">
     <nav aria-label="プレビュー"><b>Echo Muse</b>プレビュー
-      <button aria-pressed={!!duo} onClick={talk}>ふたりトーク</button>
+      <button aria-pressed={!!duo} onClick={talk}>キャラトーク</button>
       {(Object.keys(phases) as Phase[]).map(p => <button key={p} aria-pressed={!duo && p === chat?.phase}
         onClick={() => show(p)}>{phases[p]}</button>)}
     </nav>

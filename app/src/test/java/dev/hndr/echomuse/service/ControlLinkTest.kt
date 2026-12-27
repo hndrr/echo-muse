@@ -511,7 +511,7 @@ class ControlLinkTest {
             assertEquals("", householdResumeKey(saved, 1 - speaker))
             val marker = JSONObject(posts().single().substringAfter(' ')).getString("message").substringAfterLast('\n')
             assertEquals(duoMarker(checkNotNull(PendingHouseholdTurn.load(saved, speaker)).request), marker)
-            assertFalse(saved.toString().contains("ふたりトークです。"))
+            assertFalse(saved.toString().contains("キャラトークです。"))
             muse.holdChatOpen = false
             var displayed = "unrelated"
             muse.answer = {

@@ -11,6 +11,7 @@ import dev.hndr.echomuse.audio.vmVoiceChunks
 import dev.hndr.echomuse.service.DuoProblem
 import dev.hndr.echomuse.service.DuoReply
 import dev.hndr.echomuse.service.RecordingDiscarded
+import dev.hndr.echomuse.service.SkipEarlyTurn
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.EchoMuseUiState
 import dev.hndr.echomuse.service.WebChatSession
@@ -24,6 +25,12 @@ import org.json.JSONObject
 
 internal data class DuoRecording(val wav: ByteArray, val epoch: Long)
 
+internal fun WebChatSession.interruptDuoPlayback(
+    phase: String, paused: Boolean, preparingNext: Boolean, interrupt: () -> Unit,
+) {
+    if (phase == "speaking" && !paused && participating && !preparingNext) interrupt()
+}
+
 // A discarded upload and a played reply both lead to the same opt-in listening window.
 internal suspend fun WebChatSession.nextDuoRecording(
     paused: StateFlow<Boolean>, canJoin: () -> Boolean, listen: suspend () -> ByteArray?,
@@ -34,6 +41,41 @@ internal suspend fun WebChatSession.nextDuoRecording(
     return listen()?.let { DuoRecording(it, epoch) }
 }
 
+/** A single confirmed reply may be prepared while its predecessor is audible.
+ * The playback job remains independently interruptible. A failed request is
+ * reported after playback, and never retried by falling through to a new turn. */
+internal suspend fun WebChatSession.finishDuoPlayback(
+    playback: Job, started: CompletableDeferred<Boolean>, paused: StateFlow<Boolean>,
+    links: List<LinkSession>, current: () -> Boolean,
+    onPreparing: (Boolean) -> Unit, onWaiting: () -> Unit,
+): Boolean = supervisorScope {
+    val talk = checkNotNull(duo)
+    val epoch = recordingEpoch
+    fun allowed() = !paused.value && !participating && recordingEpoch == epoch
+    // No signal for a subtitle-only reply, an interrupted download or a decoder failure.
+    playback.invokeOnCompletion { started.complete(false) }
+    if (!started.await() || !playback.isActive || !allowed()) {
+        playback.join()
+        return@supervisorScope false
+    }
+    onPreparing(true)
+    // Keep UI callbacks on the caller's dispatcher and within this playback's lifetime.
+    val following = async {
+        try {
+            withContext(Dispatchers.IO) {
+                talk.turn(links, null, mayStartEarly = ::allowed, current = current)
+            }
+            true // The next iteration consumes talk.unpresented, including after a pause.
+        } catch (_: SkipEarlyTurn) {
+            onPreparing(false)
+            false // Revoked before the POST. No request to recover.
+        }
+    }
+    playback.join()
+    if (!following.isCompleted) onWaiting()
+    following.await()
+}
+
 /** All controls run on Main. Only playback and the optional microphone window are interruptible.
  * Pausing an in-flight post waits for its receipt instead of creating a second send on resume. */
 @android.annotation.SuppressLint("ViewConstructor")
@@ -42,6 +84,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
     private val scope = CoroutineScope(Dispatchers.Main.immediate + duo.lifetime)
     private val messages = JSONArray()
     private val paused = MutableStateFlow(false)
+    private val portraits = duo.accounts.map { AccountAvatar(context, 124, animated = true) }
     private var browser: ChatBrowser? = null
     private var ready = false
     private var runner: Job? = null
@@ -54,6 +97,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
     private var recording = false
     private var canJoin = false
     private var interrupted = false
+    private var preparingNext = false
 
     fun start() {
         setBackgroundColor(0xFF11172E.toInt())
@@ -61,7 +105,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
         browser = page
         addView(page.view, MATCH_PARENT, MATCH_PARENT)
         duo.accounts.forEachIndexed { i, account ->
-            val avatar = AccountAvatar(context, 124)
+            val avatar = portraits[i]
             avatar.makeRound(Color.TRANSPARENT, 0)
             avatar.show(account, scope)
             place(avatar, 222 + 392 * i, 38, 124, 124)
@@ -126,7 +170,7 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             "exit" -> return EchoMuseRuntime.endWebChat(session)
             "join" -> if (canJoin && phase != "error") session.participate(true)
             "leave" -> leave()
-            "interrupt" -> if (phase == "speaking" && !paused.value && joined) {
+            "interrupt" -> session.interruptDuoPlayback(phase, paused.value, preparingNext) {
                 interrupted = true
                 sound?.cancel()
                 if (session.preview) phase = "listening"
@@ -144,9 +188,11 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
 
     private fun render() {
         if (!ready || !scope.isActive) return
+        portraits.forEach { it.motionPaused = paused.value }
         browser?.state(JSONObject().put("type", "state").put("phase", phase).put("error", error)
             .put("messages", messages).put("recording", recording)
             .put("duo", JSONObject().put("names", JSONArray(duo.names)).put("speaker", speaker)
+                .put("preparingNext", preparingNext)
                 .put("joined", joined).put("canJoin", canJoin).put("paused", paused.value)))
     }
 
@@ -193,7 +239,10 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
                         if (reply != null) {
                             paused.first { !it }
                             if (duo.threads.voice) append(-1, reply.transcript ?: "音声メモ")
-                            present(reply, links[speaker], current)
+                            if (present(reply, links, current)) {
+                                pendingNote = null
+                                continue
+                            }
                         }
                         pendingNote = session.nextDuoRecording(paused, { canJoin }) {
                             listen(if (interrupted) 7 else 3)
@@ -215,7 +264,9 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
         }
     }
 
-    private suspend fun present(reply: DuoReply, link: LinkSession, current: () -> Boolean) = coroutineScope {
+    private suspend fun present(reply: DuoReply, links: List<LinkSession>, current: () -> Boolean) = coroutineScope {
+        val link = links[reply.speaker]
+        val started = CompletableDeferred<Boolean>()
         append(reply.speaker, reply.text)
         interrupted = false
         val target = launch {
@@ -227,13 +278,18 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
                     for (file in reply.files) {
                         ensureActive()
                         check(current())
-                        playVmVoice(link.vmVoiceChunks(file))
+                        val format = file.substringAfterLast('.').lowercase()
+                        android.util.Log.i("EchoMuse", "Duo playbackRequest format=$format")
+                        playVmVoice(link.vmVoiceChunks(file)) { started.complete(true) }
                     }
                     spoken = true
                 } catch (e: Exception) {
                     ensureActive()
                     check(current())
+                    android.util.Log.w("EchoMuse", "Duo playback failed: ${e.javaClass.simpleName}")
                 }
+            } else {
+                android.util.Log.i("EchoMuse", "Duo reply without audio link")
             }
             if (!spoken) {
                 phase = "reading"
@@ -242,11 +298,26 @@ internal class DuoChatPanel(context: Context, val session: WebChatSession) : Fra
             }
         }
         sound = target
+        // Commit this caption before the next turn is allowed to replace its receipt.
         withContext(Dispatchers.IO) { duo.markPresented() }
-        target.join()
-        sound = null
+        val prepared = try {
+            session.finishDuoPlayback(target, started, paused, links, current, onPreparing = { preparing ->
+                if (sound !== target) return@finishDuoPlayback
+                preparingNext = preparing
+                if (preparing) android.util.Log.i("EchoMuse", "Duo preparing next turn during playback")
+                else render()
+            }, onWaiting = {
+                speaker = 1 - reply.speaker
+                phase = "thinking"
+                render()
+            })
+        } finally {
+            preparingNext = false
+            sound = null
+        }
         // Let buffered speaker output die away before creating a new capture.
-        delay(300)
+        if (!prepared) delay(300)
+        prepared
     }
 
     private suspend fun listen(seconds: Int): ByteArray? = coroutineScope {
