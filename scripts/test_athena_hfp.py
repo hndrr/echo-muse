@@ -363,7 +363,7 @@ stop() { echo stopped; }
 setprop() { echo property; }
 start() { echo started; }
 """.replace("RESPONSE", response)
-                        result = subprocess.run(["sh", "-c", stubs + args[-1]], text=True, capture_output=True,
+                        result = subprocess.run(["/bin/sh", "-c", stubs + args[-1]], text=True, capture_output=True,
                                                 check=True, env={"PATH": "/nonexistent"})
                         output.extend(result.stdout.splitlines())
                         return result.stdout.strip()
