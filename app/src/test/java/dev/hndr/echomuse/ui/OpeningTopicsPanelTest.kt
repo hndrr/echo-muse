@@ -45,12 +45,13 @@ class OpeningTopicsPanelTest {
 
     @Test fun reselectingACandidateOrConfirmingDefaultHoursDoesNotCreateChanges() {
         val night = OpeningTopics.NIGHT_TOPIC
-        val initial = saved.toggle(night)
+        val initial = saved.toggle(night).editCustom(null, "月の丘", "", TopicHours.ALL)
         val reordered = initial.toggle("空の旅").toggle("空の旅")
         assertNotEquals(initial.pool, reordered.pool)
         val explicit = initial.copy(hours = initial.hours + (night to TopicHours.NIGHT) +
             ("映画や音楽" to TopicHours.ALL))
-        for (topics in listOf(reordered, explicit, reordered.copy(hours = explicit.hours))) {
+        val reversed = initial.copy(custom = initial.custom.reversed())
+        for (topics in listOf(reordered, reversed, explicit, reordered.copy(hours = explicit.hours))) {
             val draft = TopicDraft(topics)
             assertFalse(draft.confirmBack(initial))
             assertFalse(draft.hasChanges(initial))

@@ -53,6 +53,15 @@ internal data class OpeningTopics(
 
     fun hoursFor(topic: String) = hours[topic] ?: if (topic == NIGHT_TOPIC) TopicHours.NIGHT else TopicHours.ALL
 
+    fun sameSettings(other: OpeningTopics) =
+        mode == other.mode && fixed == other.fixed && messages == other.messages &&
+            pool.toSet() == other.pool.toSet() && custom.toSet() == other.custom.toSet() &&
+            (hours.keys + other.hours.keys).all { topic ->
+                // An unavailable preset could have been the old night preset. Don't guess its default.
+                if (topic in presets || topic in custom) hoursFor(topic) == other.hoursFor(topic)
+                else hours[topic] == other.hours[topic]
+            }
+
     fun selected(topic: String) = when (mode) {
         OpeningMode.RANDOM -> topic in pool
         OpeningMode.FIXED -> topic == fixed
@@ -141,6 +150,43 @@ internal data class OpeningTopics(
 
         private fun JSONArray.strings() = List(length()) { getString(it) }.distinct()
 
+        private fun JSONArray.window() = TopicHours(LocalTime.parse(getString(0)), LocalTime.parse(getString(1)))
+
+        fun sameLegacySettings(main: String?, side: String?, source: String): Boolean {
+            if (main == side) return true
+            if (main == null || side == null) return false
+            val old = if (source.isEmpty()) null else runCatching { JSONObject(source) }.getOrNull()
+            val defaults = buildMap {
+                (old?.opt("extra") as? String)?.takeUnless { it in presets }?.let { put(it, TopicHours.ALL) }
+                (old?.opt("night") as? String)?.let { put(it, TopicHours.NIGHT) }
+            }
+            // Compare before decode drops unavailable presets or falls back to an empty selection.
+            return runCatching {
+                readLegacy(main, defaults).sameSettings(readLegacy(side, defaults))
+            }.getOrDefault(false)
+        }
+
+        private fun readLegacy(raw: String, defaults: Map<String, TopicHours>): OpeningTopics {
+            val json = JSONObject(raw)
+            val times = json.getJSONObject("hours")
+            val messages = if (json.has("messages")) json.getJSONObject("messages") else JSONObject()
+            fun name(value: Any) = (value as String).also { require(it.isNotBlank() && it.length <= MAX_LENGTH) }
+            fun names(key: String) = json.getJSONArray(key).let { array ->
+                List(array.length()) { name(array.get(it)) }
+            }
+            val custom = names("custom")
+            return OpeningTopics(
+                mode = OpeningMode.valueOf(json.getString("mode")),
+                pool = names("pool"),
+                fixed = if (json.isNull("fixed")) null else name(json.get("fixed")),
+                custom = custom,
+                hours = (defaults - custom.toSet()) + times.keys().asSequence().associateWith { topic ->
+                    times.getJSONArray(topic).also { require(it.length() == 2) }.window()
+                },
+                messages = messages.keys().asSequence().associateWith { messages.get(it) as String },
+            ).also { require(it.valid) }
+        }
+
         // Run before decode filters out names missing from the public presets. Only migrate
         // destinations that used an old preset, and never replace a user's custom message.
         fun importPresets(raw: String, source: String): OpeningTopics? = runCatching {
@@ -189,10 +235,7 @@ internal data class OpeningTopics(
                 val fixed = (json.opt("fixed") as? String)?.takeIf { it in choices }
                 val pool = json.getJSONArray("pool").strings().filter { it in choices }
                 val times = json.getJSONObject("hours")
-                val hours = choices.filter { times.has(it) }.associateWith { topic ->
-                    val pair = times.getJSONArray(topic)
-                    TopicHours(LocalTime.parse(pair.getString(0)), LocalTime.parse(pair.getString(1)))
-                }
+                val hours = choices.filter { times.has(it) }.associateWith { times.getJSONArray(it).window() }
                 val saved = OpeningTopics(OpeningMode.valueOf(json.getString("mode")), pool, fixed, custom, hours, prompts)
                 if (saved.valid) saved else saved.copy(mode = OpeningMode.FREE)
             }.getOrElse { OpeningTopics() }

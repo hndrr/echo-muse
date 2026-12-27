@@ -136,6 +136,81 @@ class CallPreferencesTest {
         assertFalse(newCalls("").optionsFor("a").topics.custom.contains("旅 (3)"))
     }
 
+    private fun legacyGreet(main: String?, side: String?): Boolean {
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        if (main == null) values.remove("openingTopics.a.false") else values["openingTopics.a.false"] = main
+        if (side == null) values.remove("openingTopics.a.true") else values["openingTopics.a.true"] = side
+        return newCalls("").optionsFor("a").greet
+    }
+
+    @Test fun legacyGreetingIgnoresSelectionAndLibraryOrderAndExplicitDefaultHours() {
+        val night = OpeningTopics.NIGHT_TOPIC
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf(night, "映画や音楽"),
+            custom = listOf("雲の森", "月の丘"), messages = mapOf("月の丘" to "丘まで歩こう。"))
+        val hours = mapOf(night to TopicHours.NIGHT, "映画や音楽" to TopicHours.ALL, "月の丘" to TopicHours.ALL)
+        assertTrue(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
+        assertTrue(legacyGreet(main.encode(), main.copy(custom = main.custom.reversed()).encode()))
+        assertTrue(legacyGreet(main.encode(), main.copy(hours = hours).encode()))
+        newCalls("").saveTopics("a", main)
+        assertEquals(true, values["chat.a.greet"])
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
+    @Test fun legacyGreetingAcceptsEquivalentJsonAndRetainsUnimportedNames() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("空の旅", "星の旅"),
+            hours = mapOf("空の旅" to TopicHours.MORNING))
+        val side = """{ "hours": {"空の旅":["05:00:00","11:00"]}, "custom": [],
+            "pool": ["空の旅","星の旅"], "mode":"RANDOM" }"""
+        assertTrue(legacyGreet(main.encode(), side))
+        assertTrue(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
+        assertTrue(newCalls().optionsFor("a").greet)
+        assertEquals(true, values["chat.a.greet"])
+        assertEquals("星を探そう。", newCalls("").optionsFor("a").topics.messages["星の旅"])
+    }
+
+    @Test fun legacyGreetingRejectsDifferentSettingsEvenForUnknownPresets() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("空の旅", "映画や音楽"), fixed = "星の旅",
+            custom = listOf("月の丘"), messages = mapOf("月の丘" to "丘まで歩こう。"))
+        for (other in listOf(
+            main.copy(mode = OpeningMode.FIXED),
+            main.copy(pool = listOf("雲の旅", "映画や音楽")),
+            main.copy(fixed = "雲の旅"),
+            main.copy(custom = main.custom + "空の森"),
+            main.copy(messages = mapOf("月の丘" to "空を見よう。")),
+            main.copy(hours = mapOf("空の旅" to TopicHours.MORNING)),
+            main.copy(hours = mapOf("空の旅" to TopicHours.ALL)),
+        )) assertFalse(legacyGreet(main.encode(), other.encode()))
+    }
+
+    @Test fun importedNightPresetUsesItsOriginalDefaultWhenComparingHours() {
+        val main = OpeningTopics(OpeningMode.RANDOM, pool = listOf("星の旅", "空の旅"))
+        for ((owner, hours) in listOf("a" to TopicHours.ALL, "b" to TopicHours.NIGHT)) {
+            values["greet.$owner.false"] = true
+            values["greet.$owner.true"] = true
+            values["openingTopics.$owner.false"] = main.encode()
+            values["openingTopics.$owner.true"] = main.copy(hours = mapOf(
+                "星の旅" to hours, "空の旅" to TopicHours.ALL,
+            )).encode()
+            assertEquals(hours == TopicHours.NIGHT, newCalls().optionsFor(owner).greet)
+            assertEquals(hours == TopicHours.NIGHT, newCalls("").optionsFor(owner).greet)
+        }
+    }
+
+    @Test fun missingOrUnreadableLegacySettingsKeepTheOldEqualityRule() {
+        val defaults = OpeningTopics().encode()
+        assertTrue(legacyGreet(null, null))
+        assertFalse(legacyGreet(null, defaults))
+        assertFalse(legacyGreet(defaults, null))
+        assertTrue(legacyGreet("bad", "bad"))
+        assertFalse(legacyGreet("bad", "broken"))
+        assertFalse(legacyGreet(defaults, "{}"))
+        assertFalse(legacyGreet(defaults, OpeningTopics(OpeningMode.FIXED).encode()))
+        assertFalse(legacyGreet(defaults, org.json.JSONObject(defaults).put("messages", 1).toString()))
+    }
+
     @Test fun conflictingLegacyConsentNeverExpandsAutomaticPosts() {
         values["greet.a.true"] = true
         values["shortVoiceHint.a.false"] = true

@@ -29,7 +29,10 @@ internal class CallPreferences(
 
     // Never expand automatic greetings to a thread that had different prompts or no consent.
     private fun legacyGreet(owner: String) = enabledOnBoth(owner, "greet") &&
-        prefs.getString("openingTopics.$owner.false", null) == prefs.getString("openingTopics.$owner.true", null)
+        OpeningTopics.sameLegacySettings(
+            prefs.getString("openingTopics.$owner.false", null), prefs.getString("openingTopics.$owner.true", null),
+            topicImport,
+        )
 
     fun saveTopics(owner: String, topics: OpeningTopics) = synchronized(prefs) {
         require(owner.isNotBlank() && topics.valid)
