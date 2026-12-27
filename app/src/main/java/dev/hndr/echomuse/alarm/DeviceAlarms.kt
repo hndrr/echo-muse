@@ -15,6 +15,7 @@ import android.os.Build
 import android.util.Log
 import dev.hndr.echomuse.BuildConfig
 import dev.hndr.echomuse.R
+import dev.hndr.echomuse.audio.AlarmAudioRoute
 import dev.hndr.echomuse.service.EchoMuseService
 import dev.hndr.echomuse.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ internal class DeviceAlarms private constructor(context: Context) : AlarmActions
     )
     private val entries = MutableStateFlow(load())
     val alarms = entries.asStateFlow()
+    val audioRoute = AlarmAudioRoute()
     private var sound: Ringtone? = null
     private var quiet = false
     var volumePercent = AlarmVolume.clamp(preferences.getInt("volume", AlarmVolume.DEFAULT))

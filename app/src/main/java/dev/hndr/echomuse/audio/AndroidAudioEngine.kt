@@ -2,11 +2,15 @@ package dev.hndr.echomuse.audio
 
 import android.annotation.SuppressLint
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import jp.nuits.muse.protocol.RealtimeVoiceCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -106,27 +110,45 @@ object EarconPlayer {
         return bytes
     }
 
+    private fun staticTrack(bytes: Int, usage: Int, content: Int): AudioTrack =
+        AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(content).build())
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(bytes)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+
+    // Let Android pick the same route as the corresponding call. A connected device alone
+    // cannot tell us where audio actually plays. Reuse the local chime, without a server call.
+    internal suspend fun testOutput(usage: Int): AudioDeviceInfo? = withContext(Dispatchers.IO) {
+        val pcm = wakeChimePcm + ByteArray(SAMPLE_RATE / 2) + wakeChimePcm
+        val track = staticTrack(pcm.size, usage, AudioAttributes.CONTENT_TYPE_SPEECH)
+        try {
+            check(track.write(pcm, 0, pcm.size) == pcm.size)
+            track.setVolume(0.3f)
+            track.play()
+            delay(580)
+            val destination = track.routedDevice
+            delay(450)
+            destination
+        } finally {
+            track.release()
+        }
+    }
+
     private fun playPcmAsync(pcm: ByteArray) {
         executor.execute {
             var track: AudioTrack? = null
             try {
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(pcm.size)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
+                track = staticTrack(
+                    pcm.size, AudioAttributes.USAGE_ASSISTANT, AudioAttributes.CONTENT_TYPE_SONIFICATION,
+                )
                 track.write(pcm, 0, pcm.size)
                 track.play()
                 val durationMs = (pcm.size / 2L) * 1000L / SAMPLE_RATE

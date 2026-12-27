@@ -1,6 +1,6 @@
 # echo-muse
 
-Echo Show 5（第2世代）専用の Android アプリ。実機は LineageOS 18.1（Android 11、API 30）、画面は 960×480 の横長だけ。
+Echo Show 5（第2世代、960×480）と Echo Show 8（第2世代、1280×800）向けの Android アプリ。どちらも LineageOS 18.1（Android 11、API 30）で、画面は横向き。
 
 - 既定ブランチは `develop`。PR も `develop` に向ける。
 - 画面や動作に関わる変更は、テストに加えて、仮想端末で実際の画面を見て確かめる。手順は `android-device` スキルにある。

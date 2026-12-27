@@ -39,6 +39,17 @@ class CallRoutingTest {
         assertNull(CallInput(buffer) { false }.nextFrame())
     }
 
+    @Test fun aMutedCallDiscardsQueuedPcmWithoutClosingTheCall() = runBlocking {
+        val buffer = PreRollFrameBuffer()
+        buffer.startCapture(includePreRoll = false)
+        buffer.pushFrame(byteArrayOf(1, 2), 1)
+        buffer.pushFrame(byteArrayOf(3, 4), 2)
+        var muted = true
+        val source = CallInput(buffer, muted = { muted.also { muted = false } }) { true }
+        assertArrayEquals(byteArrayOf(3, 4), kotlinx.coroutines.withTimeout(1000) { source.nextFrame() })
+        assertEquals(0, source.backlogBytes())
+    }
+
     @Test fun commandDiagnosticsExcludeArbitraryNamesAndValues() {
         assertNull(CallDiagnostics.message("private.name", "received"))
         assertEquals("chat.create other", CallDiagnostics.message("chat.create", "private detail"))

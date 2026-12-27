@@ -31,6 +31,31 @@ class WebChatRepliesTest {
         assertEquals("やあ", feed("message.assistant", "a", "やあ")?.text)
     }
 
+    @Test fun dictionaryIsRestrictedToOurShortVoiceNoteAndWholeWords() {
+        replies = WebChatReplies(ChatReceipt("mine", "main"), voiceNote = true, shortUtterance = true)
+        for (text in listOf("Ummm.", "UMM!", "ummmm…")) {
+            assertEquals("うん", feed("message.user", "mine", text)?.userTranscript)
+        }
+        for (text in listOf("Bye!", "Thankyou", "Thank you.", "THANK YOU。")) {
+            assertNull(feed("message.user", "mine", text))
+        }
+        for (text in listOf("バイバイ", "OK!", "Thank you, Muse", "Bye って何？", "Umm, no", "はい")) {
+            assertEquals(text, feed("message.user", "mine", text)?.userTranscript)
+        }
+        assertEquals("Bye!", feed("message.assistant", "a", "Bye!")?.text)
+        replies = WebChatReplies(ChatReceipt("mine", "main"), voiceNote = true)
+        assertEquals("Bye!", feed("message.user", "mine", "Bye!")?.userTranscript)
+    }
+
+    @Test fun hintIsNotDisplayedAsSpeech() {
+        replies = WebChatReplies(ChatReceipt("mine", "main"), voiceNote = true, shortUtterance = true,
+            voiceHint = SHORT_VOICE_HINT)
+        assertNull(feed("message.user", "mine", SHORT_VOICE_HINT))
+        assertNull(feed("message.user", "mine", SHORT_VOICE_HINT.take(26)))
+        assertNull(feed("message.user", "mine", "$SHORT_VOICE_HINT\nBye!"))
+        assertEquals("うん", feed("message.user", "mine", "$SHORT_VOICE_HINT\nUmmm.\n[file:voice.wav]")?.userTranscript)
+    }
+
     @Test fun onlyPlaysCompletedRepliesToOurMessageOnce() {
         assertNull(feed("message.assistant", "old", "前回"))
         assertNull(feed("message.assistant", "wrong", "別の会話", "mine", "side"))

@@ -102,6 +102,6 @@ internal class UpdatePanel(
                     dialog = null
                     check.cancelPrompt()
                 }
-            }.show()
+            }.showWithTouchSounds()
     }
 }
