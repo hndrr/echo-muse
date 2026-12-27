@@ -71,6 +71,11 @@ internal class Playback(val selection: Selection) {
 
     /** While detached there will be no poll to acknowledge a pending play/pause request. */
     fun detached() {
+        // A new iframe must cue a finished track at the beginning, even when play comes later.
+        if (state == "ended") {
+            seconds = 0
+            state = "paused"
+        }
         if (!play && (state == "playing" || state == "buffering")) state = "paused"
         if (play && state != "playing") state = "buffering"
     }

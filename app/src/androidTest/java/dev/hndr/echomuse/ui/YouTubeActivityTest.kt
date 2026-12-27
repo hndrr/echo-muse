@@ -5,7 +5,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -251,13 +253,73 @@ class YouTubeActivityTest {
         }
     }
 
+    @Test fun interruptedDragDoesNotFreezeTheSeekBarOnTheNextTrack() = onMain {
+        val item = Playback(Selection(Kind.PLAYLIST, "PL123", "Test"))
+        fun screen() = YouTubeScreen(activity, item, TextureView(activity), 480) {}
+        var player = screen()
+        fun slider() = player.tree().filterIsInstance<SeekBar>().single {
+            it.contentDescription == activity.getString(R.string.youtube_position)
+        }.apply { layout(0, 0, 824, 40) }
+        fun tick(index: Int, seconds: Int, duration: Int = 120) {
+            item.snapshot(JSONObject("""{"state":1,"index":$index,"count":3,"duration":$duration,"seconds":$seconds}"""))
+            player.update(0)
+        }
+        fun touch(action: Int, x: Float = 412f) {
+            val now = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(now, now, action, x, 20f, 0)
+            try { slider().dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        for (reason in listOf("error", "restart", "unknown duration", "track", "recreate")) {
+            tick(0, 10)
+            touch(MotionEvent.ACTION_DOWN, 220f)
+            touch(MotionEvent.ACTION_MOVE)
+            tick(0, 11)
+            assertEquals(reason, 60, slider().progress)
+            when (reason) {
+                "error" -> {
+                    player.update(101)
+                    assertFalse(slider().isEnabled)
+                    touch(MotionEvent.ACTION_UP)
+                    player.control(requireNotNull(item.control("media.next", attached = true)))
+                }
+                "restart" -> {
+                    player.start()
+                    touch(MotionEvent.ACTION_UP)
+                }
+                "unknown duration" -> {
+                    tick(0, 0, 0)
+                    assertFalse(slider().isEnabled)
+                    touch(MotionEvent.ACTION_UP)
+                }
+                "track" -> tick(1, 1)
+                "recreate" -> {
+                    player.release()
+                    player = screen()
+                }
+            }
+            tick(1, 2)
+            assertTrue(reason, slider().isEnabled)
+            assertEquals(reason, 2, slider().progress)
+            if (reason == "track") {
+                touch(MotionEvent.ACTION_UP)
+                assertEquals(reason, 2, item.seconds)
+            }
+            tick(1, 3)
+            assertEquals(reason, 3, slider().progress)
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(reason, 60, item.seconds)
+        }
+        player.release()
+    }
+
     // Keep the view tree detached here so no network request or real iframe poll can race
     // the input snapshots. The Activity tests above exercise actual WebView destruction.
     @Test fun interruptionMatrix() = onMain {
         val standby = runtime.state.value
         val panel = YouTubePanel(activity, 480) {}
         val operations = listOf("", "media.pause", "media.play", "media.next", "media.previous", "youtube.play", "youtube.close")
-        val states = listOf("playing", "paused", "buffering", "error", "playlist")
+        val states = listOf("playing", "paused", "buffering", "ended", "error", "playlist")
         suspend fun command(name: String, link: String = "https://youtu.be/J7DzL2_Na80") =
             panel.command(name, JSONObject().put("query", link), "demo") { true }
         fun bind(mode: String, resumed: Boolean = true) =
@@ -271,6 +333,7 @@ class YouTubeActivityTest {
                 val old = requireNotNull(bind("standby")).item
                 old.snapshot(JSONObject("""{"state":1,"count":3,"index":1,"seconds":42,"duration":120}"""))
                 when (state) {
+                    "ended" -> old.snapshot(JSONObject("""{"state":0,"seconds":120,"duration":120}"""))
                     "error" -> old.failed(100)
                     "paused" -> old.snapshot(JSONObject("""{"state":2,"seconds":42,"duration":120}"""))
                     "buffering" -> old.snapshot(JSONObject("""{"state":3}"""))
@@ -291,12 +354,13 @@ class YouTubeActivityTest {
                 val replaced = op == "youtube.play"
                 assertEquals(label, if (replaced) "J7DzL2_Na80" else old.selection.id, item.selection.id)
                 assertEquals(label, if (list && !replaced) 1 + delta else 0, item.index)
-                assertEquals(label, if (replaced || delta != 0) 0 else 42, item.seconds)
+                assertEquals(label, if (replaced || delta != 0 || state == "ended") 0 else 42, item.seconds)
                 val expected = when {
                     replaced || delta != 0 -> "buffering"
                     op == "media.pause" -> "paused"
                     state == "playlist" || state == "playing" -> "playing"
                     op == "media.play" -> "buffering"
+                    state == "ended" -> "paused"
                     else -> state
                 }
                 assertEquals(label, expected, response?.getString("state"))

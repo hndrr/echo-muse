@@ -8,11 +8,12 @@ import org.junit.Test
 class PlaybackTest {
     private val playlist = Selection(Kind.PLAYLIST, "PL123", "List")
     private val video = Selection(Kind.VIDEO, "J7DzL2_Na80", "Lecture")
-    private val states = mapOf(1 to "playing", 2 to "paused", 3 to "buffering", -1 to "error")
+    private val states = mapOf(0 to "ended", 1 to "playing", 2 to "paused", 3 to "buffering", -1 to "error")
 
     private fun playback(selection: Selection, state: Int) = Playback(selection).apply {
         snapshot(JSONObject("""{"index":1,"count":3,"seconds":42,"duration":120,"state":1}"""))
-        snapshot(JSONObject("""{"index":1,"count":3,"seconds":42,"duration":120,"state":$state,"error":${if (state == -1) 101 else 0}}"""))
+        val seconds = if (state == 0) 120 else 42
+        snapshot(JSONObject("""{"index":1,"count":3,"seconds":$seconds,"duration":120,"state":$state,"error":${if (state == -1) 101 else 0}}"""))
     }
 
     // The conversation rows in docs/youtube-interruptions.md all use the same detached player.
@@ -20,6 +21,7 @@ class PlaybackTest {
         for ((code, state) in states) for (selection in listOf(playlist, video)) {
             for (command in listOf(null, "media.pause", "media.play", "media.next", "media.previous")) {
                 val item = playback(selection, code)
+                item.detached()
                 val label = "$selection / $state / $command"
                 val delta = when (command) { "media.next" -> 1; "media.previous" -> -1; else -> 0 }
                 val skip = delta != 0 && selection == playlist
@@ -34,13 +36,36 @@ class PlaybackTest {
                     skip -> "buffering"
                     command == "media.pause" -> "paused"
                     command == "media.play" && state != "playing" -> "buffering"
+                    state == "ended" -> "paused"
                     else -> state
                 }
                 assertEquals(label, expected, item.state)
                 assertEquals(label, expected == "playing" || expected == "buffering", item.play)
-                assertEquals(label, if (skip) 0 else 42, item.seconds)
+                assertEquals(label, if (skip || state == "ended") 0 else 42, item.config().getInt("seconds"))
                 if (selection == playlist) assertEquals(label, 1 + delta, item.index)
                 assertEquals(label, if (expected == "error") 101 else 0, item.error)
+            }
+        }
+    }
+
+    @Test fun replayAfterDetachingAtTheEndKeepsTheFinalTrackAndStartsAtZero() {
+        for (selection in listOf(video, playlist)) for (replay in listOf(false, true)) {
+            val item = Playback(selection)
+            item.snapshot(JSONObject("""{"index":2,"count":3,"seconds":12,"duration":12,"state":0}"""))
+            assertEquals("ended", item.state)
+            assertEquals(12, item.seconds)
+            item.detached()
+            if (replay) item.control("media.play", attached = false)
+            val config = item.config()
+            assertEquals(0, config.getInt("seconds"))
+            assertEquals(if (selection == playlist) 2 else 0, config.getInt("index"))
+            assertFalse(item.canSkip(1))
+            assertEquals(replay, config.getBoolean("play"))
+            if (!replay) {
+                item.snapshot(JSONObject("""{"state":5,"seconds":0,"duration":0}"""))
+                assertEquals("paused", item.state)
+                assertEquals(PlayerAction.PLAY, item.control("media.play", attached = true))
+                assertEquals(0, item.seconds)
             }
         }
     }

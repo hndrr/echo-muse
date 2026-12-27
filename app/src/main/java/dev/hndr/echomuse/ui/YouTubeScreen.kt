@@ -64,20 +64,26 @@ internal class YouTubeScreen(
     private val detail = line("", 16).apply { setTextColor(0xFFB5C3DA.toInt()) }
     private val elapsed = context.label("", 16)
     private val duration = context.label("", 16)
-    private var dragging = false
+    private var dragIndex: Int? = null
     private val seek = slider(context.getString(R.string.youtube_position), mint).apply {
         setOnSeekBarChangeListener(object : Changes() {
-            override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
+            override fun onStartTrackingTouch(bar: SeekBar) { dragIndex = item.index }
             override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
                 if (!user) return
                 elapsed.text = format(value)
-                if (!dragging) seekTo(value)
+                if (dragIndex == null && !bar.isPressed) seekTo(value)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
-                dragging = false
-                seekTo(bar.progress)
+                if (dragIndex == item.index) seekTo(bar.progress)
+                dragIndex = null
             }
         })
+    }
+
+    private fun setSeekEnabled(enabled: Boolean) {
+        // A disabled SeekBar can miss onStopTrackingTouch. A drag belongs to just one track.
+        if (!enabled || dragIndex != item.index) dragIndex = null
+        seek.isEnabled = enabled
     }
 
     private fun seekTo(seconds: Int) {
@@ -164,7 +170,7 @@ internal class YouTubeScreen(
         toggle.enabled(false)
         previous.enabled(false)
         next.enabled(false)
-        seek.isEnabled = false
+        setSeekEnabled(false)
         frame.post { if (isShown) frame.open(item, ::update) }
     }
 
@@ -189,12 +195,12 @@ internal class YouTubeScreen(
         alpha = if (value) 1f else 0.36f
     }
 
-    private fun update(error: Int) {
+    fun update(error: Int) {
         title.text = item.title
         updateSkipButtons()
         if (error != 0) {
             item.failed(error)
-            seek.isEnabled = false
+            setSeekEnabled(false)
             toggle.enabled(true)
             toggle.contentDescription = context.getString(R.string.youtube_retry)
             toggle.setImageResource(R.drawable.ic_player_replay)
@@ -224,8 +230,8 @@ internal class YouTubeScreen(
         toggle.enabled(true)
         toggle.contentDescription = context.getString(if (item.play) R.string.youtube_pause else R.string.youtube_play)
         toggle.setImageResource(if (item.play) R.drawable.ic_player_pause else R.drawable.ic_player_play)
-        if (!dragging) {
-            seek.isEnabled = item.duration > 0
+        setSeekEnabled(item.duration > 0)
+        if (dragIndex == null) {
             seek.max = item.duration
             seek.progress = item.seconds
             elapsed.text = format(item.seconds)
