@@ -675,7 +675,7 @@ class MainActivity : Activity() {
                         handoff.webReady(now, panel?.phase, panel?.recording == true, panel?.lastSpeech ?: 0L)
                     } else {
                         val current = runtime.state.value
-                        handoff.ready(now, resumed && current.callPhase == CallPhase.LISTENING,
+                        handoff.ready(now, resumed && current.canCountCallSilence,
                             lastSpeech = maxOf(runtime.lastCallSpeech, current.voiceTurnEndMs),
                             videoReplyEndMs = current.videoReplyEndMs)
                     }

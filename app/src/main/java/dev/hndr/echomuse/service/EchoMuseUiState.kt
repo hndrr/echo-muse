@@ -87,6 +87,8 @@ data class EchoMuseUiState(
     val videoTransport: String = "",
     // Null outside video calls, zero until the first spoken reply finishes.
     internal val videoReplyEndMs: Long? = null,
+    // Barge-in stops audio and invites speech even while VoiceTurns is still working.
+    internal val voiceWorking: Boolean = false,
     internal val voiceTurnEndMs: Long = 0L,
     val errorSeverity: ErrorSeverity = ErrorSeverity.NONE,
     val errorMessage: String = "",
@@ -94,6 +96,8 @@ data class EchoMuseUiState(
     val setupOverrideStep: Int? = null, // null = automatic, 1 = Token step, 2 = BLE Pairing step
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
+    internal val canCountCallSilence get() = callPhase == CallPhase.LISTENING && !voiceWorking
+
     internal fun callFailed(message: String) = copy(
         errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = message,
         conversationFailure = ConversationFailure(message),
@@ -116,6 +120,7 @@ data class EchoMuseUiState(
         pairingRemainingSec = 0,
         pairingStatusText = "",
         callPhase = CallPhase.IDLE,
+        voiceWorking = false,
         conversationFailure = null,
         transcriptText = "",
         hangupSeconds = 0,

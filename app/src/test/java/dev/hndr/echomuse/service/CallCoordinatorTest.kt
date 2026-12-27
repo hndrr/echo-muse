@@ -29,7 +29,7 @@ class CallCoordinatorTest {
     private fun PlaybackHandoff.readyAt(time: Long, lastSpeech: Long = 0L): Boolean {
         now = time
         val current = state.value
-        return ready(now, current.callPhase == CallPhase.LISTENING, lastSpeech = maxOf(lastSpeech, current.voiceTurnEndMs),
+        return ready(now, current.canCountCallSilence, lastSpeech = maxOf(lastSpeech, current.voiceTurnEndMs),
             videoReplyEndMs = current.videoReplyEndMs)
     }
 
@@ -150,19 +150,71 @@ class CallCoordinatorTest {
         }
     }
 
-    @Test fun voiceWorkMayBeginDuringSpeechAndSurvivesAFlush() {
+    @Test fun bargeInListensImmediatelyButWaitsForWorkToFinish() {
         events.onVoice(VoiceCallEvent.Ready)
-        events.onVoice(VoiceCallEvent.AudioLevel(0, true))
         events.onVoice(VoiceCallEvent.WorkingChanged(true))
-        assertEquals(CallPhase.SPEAKING, state.value.callPhase)
-        events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("preface")))
-        assertEquals(CallPhase.THINKING, state.value.callPhase)
+        events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+        events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("reply")))
+        assertEquals(CallPhase.LISTENING, state.value.callPhase)
+        events.onVoice(VoiceCallEvent.AudioLevel(1200, false))
+        assertEquals(CallPhase.LISTENING, state.value.callPhase)
+
         val timer = handoff()
         assertFalse(timer.readyAt(0))
-        assertFalse(timer.readyAt(15000))
+        assertFalse(timer.readyAt(10000))
         events.onVoice(VoiceCallEvent.WorkingChanged(false))
-        assertFalse(timer.readyAt(16000))
-        assertTrue(timer.readyAt(17500))
+        assertEquals(CallPhase.LISTENING, state.value.callPhase)
+        assertFalse(timer.readyAt(10000))
+        assertFalse(timer.readyAt(11499))
+        assertTrue(timer.readyAt(11500))
+    }
+
+    @Test fun anotherReplyAfterBargeInCanFinishNaturallyOrBeInterruptedAgain() {
+        events.onVoice(VoiceCallEvent.Ready)
+        for (interruptAgain in listOf(false, true)) {
+            val timer = handoff()
+            val start = now
+            // Work can also begin after speech starts.
+            events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+            events.onVoice(VoiceCallEvent.WorkingChanged(true))
+            assertEquals(CallPhase.SPEAKING, state.value.callPhase)
+            events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("first")))
+            assertEquals(CallPhase.LISTENING, state.value.callPhase)
+            assertFalse(timer.readyAt(start))
+            assertFalse(timer.readyAt(start + 3000))
+            events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+            assertEquals(CallPhase.SPEAKING, state.value.callPhase)
+            if (interruptAgain) events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("second")))
+            events.onVoice(VoiceCallEvent.AudioLevel(0, false))
+            assertEquals(if (interruptAgain) CallPhase.LISTENING else CallPhase.THINKING, state.value.callPhase)
+            assertFalse(timer.readyAt(start + 6000))
+            events.onVoice(VoiceCallEvent.WorkingChanged(false))
+            assertFalse(timer.readyAt(start + 6000))
+            assertFalse(timer.readyAt(start + 7500, lastSpeech = start + 7400))
+            assertTrue(timer.readyAt(start + 8900, lastSpeech = start + 7400))
+        }
+    }
+
+    @Test fun workAndBargeInBetweenPollsRestartQuietTimeInEitherOrder() {
+        events.onVoice(VoiceCallEvent.Ready)
+        for (workFirst in listOf(true, false)) {
+            val timer = handoff()
+            val start = now
+            assertFalse(timer.readyAt(start))
+            events.onVoice(VoiceCallEvent.WorkingChanged(true))
+            events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+            fun done() = events.onVoice(VoiceCallEvent.WorkingChanged(false))
+            fun interrupt() = events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("reply")))
+            now = start + 1300
+            if (workFirst) done() else interrupt()
+            assertEquals(if (workFirst) CallPhase.SPEAKING else CallPhase.LISTENING, state.value.callPhase)
+            now = start + 1450
+            if (workFirst) interrupt() else done()
+            assertEquals(CallPhase.LISTENING, state.value.callPhase)
+            assertFalse(timer.readyAt(start + 1500))
+            assertFalse(timer.readyAt(start + 2949))
+            assertTrue(timer.readyAt(start + 2950))
+        }
     }
 
     @Test fun voiceStillUsesWorkingAndSpeakingEventsOrTheNormalQuietTimeout() {

@@ -1806,6 +1806,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                 liveVideoActive = false,
                 videoTransport = "",
                 videoReplyEndMs = null,
+                voiceWorking = false,
                 voiceTurnEndMs = 0L,
                 postHangupGuardUntilElapsedMs = guardUntil,
             )

@@ -15,17 +15,17 @@ internal class CallCoordinator(
     private val playReady: () -> Unit,
 ) {
     private val transcript = CallTranscript()
-    // VoiceTurns only emits changes. An acknowledgement can finish while work continues.
-    @Volatile private var working = false
-    private val afterSpeech get() = if (working) CallPhase.THINKING else CallPhase.LISTENING
+
+    private fun afterSpeech(working: Boolean) = if (working) CallPhase.THINKING else CallPhase.LISTENING
 
     private inline fun updateCall(change: (EchoMuseUiState) -> EchoMuseUiState) {
         _state.update { state ->
             if (!active() || state.callPhase == CallPhase.IDLE) return@update state
             val next = change(state)
             // Even a complete short turn between two Activity polls interrupts silence.
-            val wasBusy = state.callPhase == CallPhase.SPEAKING || state.callPhase == CallPhase.THINKING
-            if (wasBusy && next.callPhase == CallPhase.LISTENING) {
+            val wasBusy = state.voiceWorking || state.callPhase == CallPhase.SPEAKING ||
+                state.callPhase == CallPhase.THINKING
+            if (wasBusy && next.canCountCallSilence) {
                 val now = elapsedMs()
                 if (next.videoReplyEndMs != null) next.copy(videoReplyEndMs = now)
                 else next.copy(voiceTurnEndMs = now)
@@ -45,7 +45,7 @@ internal class CallCoordinator(
     private fun audioLevel(rms: Int, speaking: Boolean) = updateCall { state ->
         val phase = when {
             speaking -> CallPhase.SPEAKING
-            state.callPhase == CallPhase.SPEAKING -> afterSpeech
+            state.callPhase == CallPhase.SPEAKING -> afterSpeech(state.voiceWorking)
             else -> state.callPhase
         }
         if (state.micRms == rms && state.callPhase == phase) state
@@ -56,11 +56,9 @@ internal class CallCoordinator(
         if (!active() || _state.value.callPhase == CallPhase.IDLE) return
         when (ev) {
             is VoiceCallEvent.Ready -> ready()
-            is VoiceCallEvent.WorkingChanged -> {
-                working = ev.working
-                updateCall { state ->
-                    if (state.callPhase == CallPhase.SPEAKING) state else state.copy(callPhase = afterSpeech)
-                }
+            is VoiceCallEvent.WorkingChanged -> updateCall { state ->
+                val phase = if (state.callPhase == CallPhase.SPEAKING) CallPhase.SPEAKING else afterSpeech(ev.working)
+                state.copy(voiceWorking = ev.working, callPhase = phase)
             }
             is VoiceCallEvent.TranscriptDelta -> {
                 val text = transcript.update(ev.responseId, sanitizeDisplayText(ev.text), final = false)
@@ -76,7 +74,7 @@ internal class CallCoordinator(
                 }
             }
             is VoiceCallEvent.AudioLevel -> audioLevel(ev.micRms, ev.speaking)
-            is VoiceCallEvent.PlaybackFlushed -> updateCall { it.copy(callPhase = afterSpeech) }
+            is VoiceCallEvent.PlaybackFlushed -> updateCall { it.copy(callPhase = CallPhase.LISTENING) }
             is VoiceCallEvent.ResponseStarted,
             is VoiceCallEvent.ResponseDone,
             is VoiceCallEvent.AudioChunk,
