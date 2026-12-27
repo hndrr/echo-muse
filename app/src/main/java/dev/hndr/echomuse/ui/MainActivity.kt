@@ -734,7 +734,9 @@ class MainActivity : Activity() {
         rootFrame.addView(calendarPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        duoSetup = DuoSetup(this, uiScope)
+        duoSetup = DuoSetup(this, uiScope) { open ->
+            standbyAccounts.visibility = if (open) View.INVISIBLE else View.VISIBLE
+        }
         rootFrame.addView(duoSetup, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(household, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -906,7 +908,7 @@ class MainActivity : Activity() {
         household.attachPortrait(standbyPrimaryCard)
         val actions = FrameLayout(context)
         actions.place(talk, 0, 0, 438, 74)
-        duoButton = label("ふたりトーク", 21, true).apply {
+        duoButton = label("キャラトーク", 21, true).apply {
             background = roundedBg(0xDD27355C.toInt(), 37f, 0x88C7D5FF.toInt(), 2)
             setOnClickListener {
                 if (otherAccounts.isEmpty()) return@setOnClickListener
@@ -1190,7 +1192,7 @@ class MainActivity : Activity() {
         standbyAccounts.removeAllViews()
         fun badge(account: PairingAccount, y: Int) {
             val name = account.label()
-            val avatar = AccountAvatar(this, 116).apply {
+            val avatar = AccountAvatar(this, 116, animated = true).apply {
                 show(account, uiScope)
                 setOnClickListener {
                     standbyPrimaryCard.cancelSwipe() // The last choice wins.

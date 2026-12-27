@@ -67,6 +67,14 @@ class VmVoiceNoticeTest {
         assertNull(turn.match(JSONObject().put("version", 2)))
     }
 
+    @Test fun acceptsMp3OnlyForTheBoundTurnAndLocalFile() {
+        val turn = bind(row())!!
+        val ready = notice().put("file", "reply_voice129.mp3")
+        assertEquals("reply_voice129.mp3", turn.match(ready)?.file)
+        assertNull(turn.match(ready.put("file", "../reply_voice129.mp3")))
+        assertNull(turn.match(ready.put("file", "a.mp3").put("device_id", "other")))
+    }
+
     @Test fun textDoesNotRequireOrAuthorizeAWav() {
         val turn = bind(row())!!
         val early = notice().apply { remove("file") }.put("text", "おはよう。\n[voice](sandbox://irodori/1.wav)")

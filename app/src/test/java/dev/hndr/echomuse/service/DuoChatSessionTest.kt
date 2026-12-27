@@ -2,6 +2,8 @@ package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.household.PendingHouseholdTurn
 import dev.hndr.echomuse.household.TestHome
+import dev.hndr.echomuse.ui.finishDuoPlayback
+import dev.hndr.echomuse.ui.interruptDuoPlayback
 import dev.hndr.echomuse.ui.loadDuoThreads
 import dev.hndr.echomuse.ui.nextDuoRecording
 import jp.nuits.muse.protocol.ChatReceipt
@@ -115,6 +117,24 @@ class DuoChatSessionTest {
         }
     }
 
+    @Test fun bothSpeakersCanUseMp3WithoutANotification() = links { pair ->
+        for (server in servers) {
+            val original = server.answer
+            server.answer = { body ->
+                val (code, data) = checkNotNull(original(body))
+                code to data.replace("irodori/a.wav", "irodori/a.mp3")
+            }
+        }
+        for (speaker in 0..1) {
+            val reply = duo.turn(pair, null) { true }
+            assertEquals(listOf("a.mp3"), reply.files)
+            assertEquals("返信${speaker}-1", reply.text)
+            val message = posts(speaker).single().getString("message")
+            assertTrue(message.contains("MP3"))
+            assertFalse(message.contains("sandbox:"))
+        }
+    }
+
     @Test fun alternatesWithoutLeakingAttachmentsOrReplayingRecordings() = links { pair ->
         repeat(102) { n ->
             val reply = duo.turn(pair, if (n == 1) byteArrayOf(1, 2, 3) else null) { true }
@@ -126,6 +146,10 @@ class DuoChatSessionTest {
         for (i in 0..1) {
             val sent = posts(i)
             assertEquals(51, sent.size)
+            val prompts = sent.map { it.getString("message") }
+            assertTrue(prompts.first().startsWith("キャラトークです。"))
+            assertTrue(prompts.drop(1).all { it.startsWith(DUO_CONTINUATION) && !it.contains("話者名") })
+            assertTrue(prompts.none { it.contains("読み上げ不要") })
             assertTrue(sent.all { it.getString("session_id") == duo.threads.ids[i] })
             assertTrue(sent.none { it.toString().contains("sandbox") || it.toString().contains("先行字幕") ||
                 it.toString().contains("関係ない会話") })
@@ -676,6 +700,22 @@ class DuoChatSessionTest {
         assertTrue(posts(1).isEmpty())
     }
 
+    @Test fun shortAndLegacyPromptsKeepTheMarkerOutOfTranscripts() {
+        val id = "example"
+        val legacy = "（読み上げ不要の送信識別子 $id）"
+        for (text in listOf("ふたりトークです。長い説明\n$legacy", "キャラトークです。説明\n${duoMarker(id)}",
+                "$DUO_CONTINUATION\n相手の発言「例」\n${duoMarker(id)}")) {
+            assertNull(duoTranscript(text))
+            assertEquals("賛成です", duoTranscript("$text 賛成です"))
+            val row = JSONObject().put("role", "user").put("session_id", "s").put("is_thread", true)
+                .put("chat_context", JSONObject().put("device_id", "d")).put("message_id", "m")
+                .put("display_text", "$text 賛成です")
+            val history = JSONObject().put("chat_events", org.json.JSONArray().put(row))
+            assertEquals("賛成です", findDuoUser(history, "d", "s", id, null)?.transcript)
+            assertNull(findDuoUser(history, "d", "s", "different", null))
+        }
+    }
+
     @Test fun strippedPromptNeverForwardsAnInternalMarkerAsSpeech() = links { pair ->
         val server = servers[0]
         val original = server.answer
@@ -867,6 +907,109 @@ class DuoChatSessionTest {
         assertEquals(fresh.pending, saved.pending)
         assertEquals("u-a-2", saved.earlier?.last?.messageId)
         assertFalse(checkNotNull(saved.earlier).presented)
+    }
+
+    @Test fun listenOnlyStartsOneTurnAfterAudioStartsAndWaitsForPlaybackToFinish() = links { pair ->
+        val chat = WebChatSession(duo.threads.owners[0], duo = duo)
+        val paused = MutableStateFlow(false)
+        val playback = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Boolean>()
+        duo.turn(pair, null) { true }
+        duo.markPresented()
+        coroutineScope {
+            val prepared = async(start = CoroutineStart.UNDISPATCHED) {
+                chat.finishDuoPlayback(playback, started, paused, pair, { true }, { assertTrue(it) }, {})
+            }
+            assertTrue(posts(1).isEmpty())
+            started.complete(true)
+            started.complete(true) // A second file must not trigger another POST.
+            withTimeout(5_000) { while (posts(1).isEmpty()) delay(5) }
+            chat.participate(true)
+            paused.value = true
+            assertFalse(prepared.isCompleted)
+            playback.complete(Unit)
+            assertTrue(prepared.await())
+        }
+        assertEquals(1, posts(0).size)
+        assertEquals(1, posts(1).size)
+        assertEquals("返信1-1", duo.unpresented?.text)
+        val retry = restored()
+        retry.prepare(pair)
+        assertEquals(duo.unpresented, retry.unpresented)
+        assertEquals(1, posts(1).size)
+    }
+
+    @Test fun joiningBeforeEarlyPostRestoresInterruptDuringPlayback() = links { pair ->
+        val chat = WebChatSession(duo.threads.owners[0], duo = duo)
+        val paused = MutableStateFlow(false)
+        val playback = CompletableDeferred<Unit>()
+        val started = CompletableDeferred(true)
+        val skipped = CompletableDeferred<Unit>()
+        var preparingNext = false
+        fun interrupt() = chat.interruptDuoPlayback("speaking", paused.value, preparingNext) { playback.cancel() }
+        duo.turn(pair, null) { true }
+        duo.markPresented()
+        coroutineScope {
+            val caller = Thread.currentThread()
+            val prepared = async(start = CoroutineStart.UNDISPATCHED) {
+                chat.finishDuoPlayback(playback, started, paused, pair, { true }, onPreparing = { preparing ->
+                    assertSame(caller, Thread.currentThread())
+                    preparingNext = preparing
+                    if (preparing) {
+                        chat.participate(true)
+                        interrupt()
+                        assertTrue(playback.isActive)
+                    } else skipped.complete(Unit)
+                }, onWaiting = { fail() })
+            }
+            withTimeout(5_000) { skipped.await() }
+            assertFalse(preparingNext)
+            assertTrue(playback.isActive)
+            assertFalse(prepared.isCompleted)
+            interrupt()
+            assertTrue(playback.isCancelled)
+            assertFalse(prepared.await())
+        }
+        assertTrue(posts(1).isEmpty())
+        assertNull(duo.threads.pending)
+    }
+
+    @Test fun noEarlyPostWithoutAudioOrWhenPausedOrParticipating() = links { pair ->
+        val chat = WebChatSession(duo.threads.owners[0], duo = duo)
+        val paused = MutableStateFlow(false)
+        suspend fun checkSkipped(audio: Boolean) = coroutineScope {
+            val playback = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Boolean>()
+            if (audio) started.complete(true)
+            val result = async(start = CoroutineStart.UNDISPATCHED) {
+                chat.finishDuoPlayback(playback, started, paused, pair, { true }, { fail() }, { fail() })
+            }
+            playback.complete(Unit)
+            assertFalse(result.await())
+        }
+        checkSkipped(false)
+        paused.value = true
+        checkSkipped(true)
+        paused.value = false
+        chat.participate(true)
+        checkSkipped(true)
+        assertTrue(posts(0).isEmpty())
+    }
+
+    @Test fun joiningWhileAnEarlyTurnIsStagedPreservesThePreviousReceipt() = links { pair ->
+        repeat(2) { duo.turn(pair, null) { true } }
+        duo.markPresented()
+        val last = restored().threads.last
+        val error = runCatching {
+            duo.turn(pair, null, mayStartEarly = { restored().threads.pending == null }) { true }
+        }.exceptionOrNull()
+        assertTrue(error is SkipEarlyTurn)
+        assertEquals(1, posts(0).size)
+        assertEquals(last, restored().threads.last)
+        assertTrue(duo.threads.presented)
+        assertNull(duo.threads.pending)
+        duo.turn(pair, null) { true }
+        assertTrue(posts(0).last().getString("message").contains("返信1-1"))
     }
 
     @Test fun anOptedInListenerGetsAFreshRecordingOnlyAfterResume() = runBlocking {

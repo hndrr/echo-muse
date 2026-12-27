@@ -286,7 +286,7 @@ internal class HouseholdPanel(
         button("配置・交流", 42, 379, 172) { go("options") }
         button("生活リズム", 232, 379, 172) { go("life") }
         fun online(action: () -> Unit) { if (home.online) action() else toast("相手の接続を確認してください。") }
-        button("ふたりトーク", 452, 112, 223, mint) { online { go("topics") } }
+        button("キャラトーク", 452, 112, 223, mint) { online { go("topics") } }
         button("お出かけ", 693, 112, 224) { online { choose("お出かけ", listOf("遊びに行く", "遊びに来てもらう")) {
             home.start("お出かけ", "お互いの部屋に遊びに来たよ", 6, if (it == 0) home.me else 1-home.me)
         } } }
@@ -377,19 +377,19 @@ internal class HouseholdPanel(
     }
 
     private fun topics() {
-        page("ふたりトーク")
+        page("キャラトーク")
         face(true, 95, 121, 194, true)
         face(false, 275, 121, 194, true)
         label(home.myName + "　＋　" + home.otherName, 49, 328, 460, 55, 23, mint, true, true).oneLine()
-        button("Museにおまかせ", 529, 108, 385, mint) { home.start("ふたりトーク") }
+        button("Museにおまかせ", 529, 108, 385, mint) { home.start("キャラトーク") }
         button("話題を選ぶ", 529, 182, 385) {
             val titles = OpeningTopics.presets
-            choose("話題を選ぶ", titles) { home.start("ふたりトーク", titles[it]) }
+            choose("話題を選ぶ", titles) { home.start("キャラトーク", titles[it]) }
         }
         button("話題を入力", 529, 256, 385) {
-            input("話題を入力", "", 32) { home.start("ふたりトーク", it, privateSession = true) }
+            input("話題を入力", "", 32) { home.start("キャラトーク", it, privateSession = true) }
         }
-        button("前回の続き", 529, 330, 385) { home.start("ふたりトーク", resume = true) }
+        button("前回の続き", 529, 330, 385) { home.start("キャラトーク", resume = true) }
             .apply { isEnabled = home.canResume; alpha = if (isEnabled) 1f else .45f }
         label("「聞くだけ」で開始します。参加時の録音は次の話者、文字起こしは両方のMuseに届きます。",
             23, 401, 914, 60, 17, SettingsColors.muted, center = true)
@@ -444,7 +444,7 @@ internal class HouseholdPanel(
                     true
                 }
                 if (ready == true && owner == home.owner && activity.hasWindowFocus()) home.start("3人の会話", privateSession = true)
-                else toast("通話終了後にふたりトークを開いてください。")
+                else toast("通話終了後にキャラトークを開いてください。")
             }
         }
     }

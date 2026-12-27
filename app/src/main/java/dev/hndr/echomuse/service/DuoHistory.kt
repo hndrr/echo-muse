@@ -11,8 +11,11 @@ import java.util.UUID
 
 // The SDK assigns message IDs on the server. Match an interrupted POST by its unique
 // caption marker, never by recency, speaker order, or the existence of a side chat.
-internal fun duoMarker(id: String) = "（読み上げ不要の送信識別子 $id）"
+internal fun duoMarker(id: String) = "（送信識別子 $id）"
+private fun legacyMarker(id: String) = "（読み上げ不要の送信識別子 $id）"
 internal data class DuoUserRow(val receipt: ChatReceipt, val transcript: String?)
+
+private val duoPromptPrefixes = listOf("キャラトークです。", "ふたりトークです。", DUO_CONTINUATION)
 
 // Both the live event and history may include the attachment caption or only a
 // fragment of it. Never relay a prompt or correlation marker as participant speech.
@@ -20,12 +23,12 @@ internal fun duoTranscript(display: String, prompt: String? = null): String? {
     val raw = display.substringBefore("[file:").trim()
     val text = when {
         prompt != null && raw.startsWith(prompt) -> raw.removePrefix(prompt)
-        raw.startsWith("ふたりトークです。") ->
-            raw.substringAfter("（読み上げ不要の送信識別子 ", "").substringAfter("）", "")
+        duoPromptPrefixes.any { raw.startsWith(it) } ->
+            raw.substringAfterLast("送信識別子 ", "").substringAfter("）", "")
         else -> raw
     }
     return visibleReply(text).takeIf {
-        hasSpeech(it) && !it.contains("ふたりトークです。") && !it.contains("送信識別子")
+        hasSpeech(it) && !it.contains("送信識別子") && duoPromptPrefixes.none { prefix -> it.contains(prefix) }
     }
 }
 
@@ -48,8 +51,11 @@ internal fun findDuoUser(
         if (id.isBlank()) continue
         val display = row.opt("display_text") as? String ?: ""
         if (pending != null) {
-            val marker = duoMarker(pending)
-            if (!display.contains(marker) && !(row.opt("message") as? String).orEmpty().endsWith(marker)) continue
+            // A pending send can predate the update that removed the speech suppression wording.
+            val message = (row.opt("message") as? String).orEmpty()
+            if (listOf(duoMarker(pending), legacyMarker(pending)).none {
+                    display.contains(it) || message.endsWith(it)
+                }) continue
         } else if (id != receipt?.messageId && id != receipt?.replyToMessageId) continue
         if (found != null) return null
         val transcript = if (row.opt("display_text_ready") != false) duoTranscript(display) else null

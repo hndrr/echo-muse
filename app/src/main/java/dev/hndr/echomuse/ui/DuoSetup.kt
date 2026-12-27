@@ -48,7 +48,9 @@ internal fun DuoThreads.pickerLabel(zone: ZoneId = ZoneId.systemDefault()): Stri
 
 /** A one-shot choice. Does not modify the standby account or single-chat settings. */
 @android.annotation.SuppressLint("ViewConstructor")
-internal class DuoSetup(context: Context, private val scope: CoroutineScope) : FrameLayout(context) {
+internal class DuoSetup(
+    context: Context, private val scope: CoroutineScope, private val onOpenChange: (Boolean) -> Unit,
+) : FrameLayout(context) {
     private var dialog: AlertDialog? = null
     private var owner = ""
     private var topic: String? = null
@@ -56,7 +58,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     private var pair = emptyList<PairingAccount>()
     private var ids = emptyList<String>()
     private var previous: DuoThreads? = null
-    private val portraits = List(2) { AccountAvatar(context, 134) }
+    private val portraits = List(2) { AccountAvatar(context, 134, animated = true) }
     private val labels = List(2) { context.label("", 23, true) }
     private val startButton = button("対談を始める") { start() }
     private val fresh = button("新しく始める") { select(false) }
@@ -73,7 +75,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         isClickable = true
         visibility = GONE
         setBackgroundColor(0xFF11172E.toInt())
-        place(context.label("ふたりトーク", 30, true), 30, 20, 206, 54)
+        place(context.label("キャラトーク", 30, true), 30, 20, 206, 54)
         place(button("閉じる") { close() }, 804, 20, 120, 54)
         place(context.label("＋", 30).apply { setTextColor(SettingsColors.muted) }, 201, 140, 48, 54)
         for (i in 0..1) {
@@ -113,6 +115,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
     fun open(current: PairingAccount, others: List<PairingAccount>) {
         owner = EchoMuseRuntime.state.value.pairedOwnerKey
         topic = null
+        onOpenChange(true)
         visibility = VISIBLE
         setPair(current, others.first())
     }
@@ -124,6 +127,7 @@ internal class DuoSetup(context: Context, private val scope: CoroutineScope) : F
         dialog = null
         visibility = GONE
         pair = emptyList()
+        onOpenChange(false)
     }
 
     private fun setPair(a: PairingAccount, b: PairingAccount) {
