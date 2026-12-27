@@ -302,3 +302,19 @@ mount() {
             self.assertNotIn(PROFILE.target, script)
             for sha in BOOT_FILES.values():
                 self.assertIn(sha, script)
+
+    def test_disable_init_before_replacing_or_removing_a_live_bind_source(self):
+        info = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
+        for install, sha in ((True, PREVIOUS_HAL), (False, AUDIO.changed)):
+            found = {**BOOT_FILES, HAL_COPY: sha}
+            remaining = {HAL_COPY: sha, SYSCONFIG: found[SYSCONFIG]}
+            device = Mock(spec=Device)
+            responses = ["disabled"] + ([VENDOR] if install else []) + [info]
+            device.shell.side_effect = responses + ['data="listening"', "", ""]
+            with patch("athena_hfp.boot_files", return_value=remaining), self.assertRaisesRegex(ValueError, "再起動"):
+                configure_boot(device, install, found)
+            self.assertEqual(device.shell.call_args_list[-2], call("sh", "-c", system_transaction([INIT], False)))
+            device.shell.side_effect = responses
+            with self.assertRaisesRegex(ValueError, "再起動"):
+                configure_boot(device, install, remaining)
+            device.adb.assert_not_called()

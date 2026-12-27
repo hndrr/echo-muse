@@ -280,6 +280,19 @@ def configure_boot(device, install, found, leftovers=()):
     if not pending and not leftovers:
         print("起動設定の変更は不要です")
         return
+    # Unlinking an active bind source (including via rename) leaves an open
+    # deleted inode. This kernel then refuses to remount ext4 read-only.
+    if HAL_COPY in pending and HAL_COPY in found:
+        info = device.shell("cat", "/proc/self/mountinfo")
+        if any(row.split()[3:4] == [HAL_COPY] for row in info.splitlines()):
+            if INIT in found:
+                require_idle(device)
+                device.shell("sh", "-c", system_transaction([INIT], False))
+                device.shell("grep", "-q", "^/dev/root / ext4 ro,", "/proc/mounts")
+                if boot_files(device) != {k: v for k, v in found.items() if k != INIT}:
+                    raise ValueError("起動設定の停止を確認できませんでした")
+            action = "install" if install else "uninstall"
+            raise ValueError(f"音声経路は使用中です。端末を再起動し、root ADB で {action} を再実行してください")
     if install and pending:
         device.state(PROFILE)
         data = {SYSCONFIG: PROFILE_XML, INIT: INIT_RC}
