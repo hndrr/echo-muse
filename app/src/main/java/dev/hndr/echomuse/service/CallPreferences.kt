@@ -16,20 +16,48 @@ internal class CallPreferences(
     val webSelected get() = available && prefs.getBoolean(ENABLED, false)
 
     fun usesSideChat(owner: String) = owner.isNotBlank() && prefs.getBoolean("useSideChat.$owner", false)
-    fun destination(owner: String) = "$owner.${usesSideChat(owner)}"
 
-    fun topics(key: String): OpeningTopics {
-        val storage = "openingTopics.$key"
-        val raw = prefs.getString(storage, null)
-        // Only an explicitly built migration APK contains data for this one-time import.
-        if (topicImport.isNotEmpty() && raw != null && !prefs.getBoolean("importedTopics.$key", false)) {
-            val migrated = OpeningTopics.importPresets(raw, topicImport)
-            if (migrated != null) {
-                prefs.edit().putString(storage, migrated.encode()).putBoolean("importedTopics.$key", true).apply()
-                return migrated
-            }
+    fun selectSideChat(owner: String, side: Boolean) {
+        if (owner.isBlank()) return
+        // Pin the previous topic selection before changing the route, even without a UI render.
+        optionsFor(owner)
+        prefs.edit().putBoolean("useSideChat.$owner", side).apply()
+    }
+
+    fun saveTopics(owner: String, topics: OpeningTopics) {
+        require(owner.isNotBlank() && topics.valid)
+        prefs.edit().putString("chat.$owner.topics", topics.encode()).apply()
+    }
+
+    // Keep old JSON intact until an explicit save or a successful import. Normal builds
+    // filter unknown preset names on decode, but a subsequent import still needs them.
+    private fun topics(owner: String): OpeningTopics {
+        prefs.getString("chat.$owner.topics", null)?.let { return OpeningTopics.decode(it) }
+        val main = prefs.getString("openingTopics.$owner.false", null)
+        val side = prefs.getString("openingTopics.$owner.true", null)
+        if (main == null && side == null) return OpeningTopics()
+        val key = "chat.$owner.legacySide"
+        val preferSide = when {
+            main == null -> true
+            side == null -> false
+            prefs.contains(key) -> prefs.getBoolean(key, false)
+            else -> usesSideChat(owner).also { prefs.edit().putBoolean(key, it).apply() }
         }
-        return OpeningTopics.decode(raw)
+        var imported = false
+        fun read(raw: String?, wasSide: Boolean): OpeningTopics {
+            if (raw != null && topicImport.isNotEmpty() && !prefs.getBoolean("importedTopics.$owner.$wasSide", false)) {
+                OpeningTopics.importPresets(raw, topicImport)?.let {
+                    imported = true
+                    return it
+                }
+            }
+            return OpeningTopics.decode(raw)
+        }
+        val first = read(main, false)
+        val second = read(side, true)
+        val combined = if (preferSide) second.includeCustomTopics(first) else first.includeCustomTopics(second)
+        if (imported) saveTopics(owner, combined)
+        return combined
     }
 
     fun newSideChat(owner: String) = prefs.getBoolean("newSideChat.$owner", true)
@@ -44,19 +72,26 @@ internal class CallPreferences(
         if (prefs.getString(key, null) != session) prefs.edit().putString(key, session).apply()
     }
 
-    // The speaker's pace is shared across destinations and the offline recording test.
-    var sendPauseMs: Int
-        get() = WebChatPause.validMs(prefs.getInt(SEND_PAUSE, WebChatPause.DEFAULT_MS))
-        set(value) { prefs.edit().putInt(SEND_PAUSE, WebChatPause.validMs(value)).apply() }
+    fun setSendPause(owner: String, ms: Int) {
+        if (owner.isNotBlank()) prefs.edit().putInt("chat.$owner.sendPauseMs", WebChatPause.validMs(ms)).apply()
+    }
 
-    fun optionsFor(owner: String, side: Boolean = usesSideChat(owner)): WebChatOptions {
-        val key = "$owner.$side"
-        return WebChatOptions(
-            greet = owner.isNotBlank() && prefs.getBoolean("greet.$key", false),
-            nudgeSeconds = prefs.getInt("nudge.$key", 0).takeIf { it in NUDGE_SECONDS } ?: 0,
-            topics = topics(key),
-            shortVoiceHint = owner.isNotBlank() && prefs.getBoolean("shortVoiceHint.$key", false),
-            sendPauseMs = sendPauseMs,
+    fun optionsFor(owner: String): WebChatOptions = synchronized(prefs) {
+        if (owner.isBlank()) return WebChatOptions()
+        // Do not expand legacy consent to a thread that didn't have it. Start prompts
+        // may also differ even when both threads had automatic greetings enabled.
+        fun both(name: String) = prefs.getBoolean("$name.$owner.false", false) &&
+            prefs.getBoolean("$name.$owner.true", false)
+        val greet = both("greet") && prefs.getString("openingTopics.$owner.false", null) ==
+            prefs.getString("openingTopics.$owner.true", null)
+        val nudge = prefs.getInt("nudge.$owner.false", 0).takeIf { it == prefs.getInt("nudge.$owner.true", 0) }
+        val pause = prefs.getInt("sendPauseMs", WebChatPause.DEFAULT_MS)
+        WebChatOptions(
+            greet = prefs.getBoolean("chat.$owner.greet", greet),
+            nudgeSeconds = prefs.getInt("chat.$owner.nudge", nudge ?: 0).takeIf { it in NUDGE_SECONDS } ?: 0,
+            topics = topics(owner),
+            shortVoiceHint = prefs.getBoolean("chat.$owner.shortVoiceHint", both("shortVoiceHint")),
+            sendPauseMs = WebChatPause.validMs(prefs.getInt("chat.$owner.sendPauseMs", pause)),
         )
     }
 
@@ -64,7 +99,6 @@ internal class CallPreferences(
         fun preferences(context: Context) = context.getSharedPreferences("webChat", Context.MODE_PRIVATE)
         val NUDGE_SECONDS = listOf(0, 5, 10, 15, 30, 60)
         const val ENABLED = "webChat"
-        private const val SEND_PAUSE = "sendPauseMs"
         fun available(context: Context) = context.assets.list("chat")?.contains("device.html") == true
     }
 }

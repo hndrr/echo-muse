@@ -118,9 +118,21 @@ class OpeningTopicsTest {
         assertTrue(TopicHours.ALL.includes(LocalTime.MIDNIGHT))
     }
 
+    @Test fun addingToTheLibraryNeverChangesWhatIsSent() {
+        val name = OpeningTopics.presets.first()
+        for (before in listOf(OpeningTopics(), OpeningTopics().toggle(name),
+                OpeningTopics(mode = OpeningMode.FIXED, fixed = name))) {
+            val after = before.editCustom(null, "旅", "試しの文", TopicHours.ALL)
+            assertEquals(before.mode, after.mode)
+            assertEquals(before.pool, after.pool)
+            assertEquals(before.fixed, after.fixed)
+            assertEquals(before.messageAt(LocalTime.NOON), after.messageAt(LocalTime.NOON))
+        }
+    }
+
     @Test fun customMessageSurvivesSavingRenamingAndTimeChanges() {
         val text = "旅先の朝のことを聞いて。"
-        val draft = OpeningTopics().editCustom(null, "お出かけ", text, TopicHours.NIGHT)
+        val draft = OpeningTopics().editCustom(null, "お出かけ", text, TopicHours.NIGHT).toggle("お出かけ")
         val saved = OpeningTopics.decode(draft.encode())
         assertEquals("お出かけ", saved.custom.single())
         assertNull(saved.messageAt(LocalTime.NOON))
@@ -138,7 +150,7 @@ class OpeningTopicsTest {
 
     @Test fun customLabelAndMessageAreIndependentAndRespectConsent() {
         val original = OpeningTopics(mode = OpeningMode.FIXED)
-            .editCustom(null, "話題A", "最初の一言。", TopicHours.DAY)
+            .editCustom(null, "話題A", "最初の一言。", TopicHours.DAY).toggle("話題A")
         val edited = original.editCustom("話題A", "話題A", "短く聞いて。", TopicHours.NIGHT)
         val options = WebChatOptions(greet = true, topics = OpeningTopics.decode(edited.encode()))
         assertEquals("短く聞いて。", WebChatSession("a", options = options).openingMessage)

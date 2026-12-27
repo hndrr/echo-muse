@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpeningTopicsPanelTest {
-    private val saved = OpeningTopics().editCustom(null, "空の旅", "雲の形は？", TopicHours.MORNING)
+    private val saved = OpeningTopics().editCustom(null, "空の旅", "雲の形は？", TopicHours.MORNING).toggle("空の旅")
 
     @Test fun addingAndEditingConfirmOnlyUnappliedChanges() {
         val add = TopicEdit(saved, null)
@@ -75,16 +75,15 @@ class OpeningTopicsPanelTest {
         }
     }
 
-    @Test fun callRestoresUnappliedInputOnlyForTheSameAccountAndThread() {
+    @Test fun callRestoresManagementAndUnappliedInputOnlyForTheSameAccount() {
         val pending = InterruptedTopicDrafts()
         val edit = TopicEdit(saved, null).copy(message = "未完成の文\n続き")
-        val draft = TopicDraft(saved, edit, HoursEdit("新しい話題", TopicHours.ALL))
+        val draft = TopicDraft(saved, edit, HoursEdit("新しい話題", TopicHours.ALL), managing = true)
         assertFalse(draft.confirmBack(saved))
-        pending.keep("a.false", saved, draft)
-        assertNull(pending.resume("b.false"))
-        assertNull(pending.resume("a.true"))
-        assertEquals(draft, pending.resume("a.false"))
-        assertNull(pending.resume("a.false"))
+        pending.keep("a", saved, draft)
+        assertNull(pending.resume("c"))
+        assertEquals(draft, pending.resume("a"))
+        assertNull(pending.resume("a"))
         assertFalse(saved.encode().contains("未完成"))
     }
 
@@ -93,31 +92,31 @@ class OpeningTopicsPanelTest {
         Dispatchers.setMain(StandardTestDispatcher())
         val activity = try { MainActivity() } finally { Dispatchers.resetMain() }
         val drafts = activity.onRetainNonConfigurationInstance() as InterruptedTopicDrafts
-        val main = TopicDraft(saved, TopicEdit(saved, null).copy(message = "月への旅を続けよう。"))
-        val side = TopicDraft(saved, hours = HoursEdit("空の旅", TopicHours.NIGHT))
-        drafts.keep("a.false", saved, main)
-        drafts.keep("a.true", saved, side)
+        val first = TopicDraft(saved, TopicEdit(saved, null).copy(message = "月への旅を続けよう。"))
+        val second = TopicDraft(saved, hours = HoursEdit("空の旅", TopicHours.NIGHT))
+        drafts.keep("a", saved, first)
+        drafts.keep("b", saved, second)
 
         val recreated = InterruptedTopicDrafts.restore(activity.onRetainNonConfigurationInstance())
-        assertNull(recreated.resume("b.false"))
-        assertNull(InterruptedTopicDrafts.restore(null).resume("a.false"))
-        assertEquals(main, recreated.resume("a.false"))
+        assertNull(recreated.resume("c"))
+        assertNull(InterruptedTopicDrafts.restore(null).resume("a"))
+        assertEquals(first, recreated.resume("a"))
         // Once reopened, saving, discarding or deleting must not bring back the old snapshot.
         val next = InterruptedTopicDrafts.restore(recreated)
-        assertNull(next.resume("a.false"))
-        assertEquals(side, next.resume("a.true"))
-        assertNull(InterruptedTopicDrafts.restore(next).resume("a.true"))
+        assertNull(next.resume("a"))
+        assertEquals(second, next.resume("b"))
+        assertNull(InterruptedTopicDrafts.restore(next).resume("b"))
     }
 
     @Test fun callKeepsChangesToTheListOrHoursWithoutKeepingAnUnchangedDraft() {
         val pending = InterruptedTopicDrafts()
-        pending.keep("a.false", saved, TopicDraft(saved, TopicEdit(saved, "空の旅")))
-        assertNull(pending.resume("a.false"))
+        pending.keep("a", saved, TopicDraft(saved, TopicEdit(saved, "空の旅")))
+        assertNull(pending.resume("a"))
         val list = TopicDraft(saved.remove("空の旅"))
         val hours = TopicDraft(saved, hours = HoursEdit("空の旅", TopicHours.NIGHT))
-        pending.keep("a.false", saved, list)
-        pending.keep("a.true", saved, hours)
-        assertEquals(list, pending.resume("a.false"))
-        assertEquals(hours, pending.resume("a.true"))
+        pending.keep("a", saved, list)
+        pending.keep("b", saved, hours)
+        assertEquals(list, pending.resume("a"))
+        assertEquals(hours, pending.resume("b"))
     }
 }

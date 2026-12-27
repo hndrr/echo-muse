@@ -1404,7 +1404,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         val side = settings.usesSideChat(owner)
         return startWebChat(
             sideSessionFor = { if (side) settings.sideSessionFor(it) else null },
-            optionsFor = { settings.optionsFor(it, side) },
+            optionsFor = settings::optionsFor,
             muteUntilMs = if (wake) SystemClock.elapsedRealtime() + WAKE_CHIME_MUTE_MS else 0,
             expectedOwner = owner,
             onSideCreated = settings::rememberSideChat,

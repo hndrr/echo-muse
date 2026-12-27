@@ -79,11 +79,37 @@ internal data class OpeningTopics(
     fun editCustom(original: String?, name: String, message: String, window: TopicHours): OpeningTopics {
         require(name.isNotBlank() && name.length <= MAX_LENGTH)
         require(name == original || name !in choices)
-        val next = if (original == null) copy(custom = custom + name).toggle(name) else rename(original, name)
+        val next = if (original == null) copy(custom = custom + name) else rename(original, name)
         return next.copy(
             messages = if (message.isBlank()) next.messages - name else next.messages + (name to message.trim()),
             hours = next.hours + (name to window),
         )
+    }
+
+    /** Keep the active thread's choices. Import the other library without opting its topics in. */
+    fun includeCustomTopics(other: OpeningTopics): OpeningTopics {
+        var result = this
+        for (topic in other.custom) {
+            val message = other.messages[topic]
+            val time = other.hoursFor(topic)
+            val same = message == result.messages[topic] && time == result.hoursFor(topic)
+            if (topic in result.custom && same) continue
+            var name = topic
+            if (topic in result.custom || (!same && (topic in pool || topic == fixed || topic in hours))) {
+                var index = 2
+                do {
+                    val suffix = " ($index)"
+                    name = topic.take(MAX_LENGTH - suffix.length).trimEnd { it.isHighSurrogate() } + suffix
+                    index++
+                } while (name in result.choices || name in other.custom)
+            }
+            result = result.copy(
+                custom = result.custom + name,
+                hours = result.hours + (name to time),
+                messages = if (message == null) result.messages else result.messages + (name to message),
+            )
+        }
+        return result
     }
 
     fun eligible(now: LocalTime) = pool.filter { hoursFor(it).includes(now) }

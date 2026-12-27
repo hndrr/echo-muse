@@ -32,7 +32,12 @@ internal data class TopicEdit(val original: String?, val name: String, val messa
 internal data class HoursEdit(val topic: String, val value: TopicHours)
 
 /** The back button discards only the top sheet. A call interrupts all three layers. */
-internal data class TopicDraft(val topics: OpeningTopics, val edit: TopicEdit? = null, val hours: HoursEdit? = null) {
+internal data class TopicDraft(
+    val topics: OpeningTopics,
+    val edit: TopicEdit? = null,
+    val hours: HoursEdit? = null,
+    val managing: Boolean = false,
+) {
     private val hoursChanged get() = hours != null && hours.value != (edit?.hours ?: topics.hoursFor(hours.topic))
     private val editChanged get() = edit != null && edit != TopicEdit(topics, edit.original)
 
@@ -70,13 +75,13 @@ internal fun AlertDialog.Builder.showTopicDiscardDialog(discard: () -> Unit) =
         .setNegativeButton("編集を続ける", null)
         .setPositiveButton("破棄") { _, _ -> discard() }.showWithTouchSounds()
 
-/** Edits a draft for one account and destination. Saving never turns automatic posts on. */
+/** Edits a draft for one account. Saving never turns automatic posts on. */
 @android.annotation.SuppressLint("ViewConstructor") // Only MainActivity supplies the retained drafts.
 internal class OpeningTopicsPanel(
     context: Context,
     private val interrupted: InterruptedTopicDrafts,
 ) : FrameLayout(context) {
-    private var destination: String? = null
+    private var account: String? = null
     private var saved = OpeningTopics()
     private var draft = OpeningTopics()
     private var onSave: ((OpeningTopics) -> Boolean)? = null
@@ -87,6 +92,18 @@ internal class OpeningTopicsPanel(
     private var readHours: (() -> HoursEdit)? = null
     private val grid = FrameLayout(context)
     private val scroll = ScrollView(context).apply { addView(grid) }
+    private var managing = false
+    private val title = context.label("", 27, true)
+    private val switchPage = button("", SettingsButton.NAVIGATE) {
+        managing = !managing
+        scroll.scrollTo(0, 0)
+        render()
+    }
+    private val add = button("＋ 話題を追加") { editTopic() }
+    private val instructions = context.label("", 18).apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setTextColor(SettingsColors.muted)
+    }
     private val hint = context.label("", 18).apply {
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         setTextColor(0xFFC2CEE5.toInt())
@@ -110,8 +127,10 @@ internal class OpeningTopicsPanel(
         isClickable = true
         setBackgroundColor(0xFF11172E.toInt())
         place(button("通話設定", SettingsButton.BACK) { back() }, 40, 19, 146, 52)
-        place(context.label("開始時の話題", 27, true), 200, 19, 176, 52)
-        place(button("＋ 話題を追加") { editTopic() }, 602, 19, 177, 52)
+        place(title, 200, 19, 176, 52)
+        place(switchPage, 408, 19, 177, 52)
+        place(add, 602, 19, 177, 52)
+        place(instructions, 40, 81, 880, 66)
         place(save, 795, 19, 125, 52)
         place(modes.getValue(OpeningMode.FREE), 40, 91, 180, 46)
         place(modes.getValue(OpeningMode.RANDOM), 232, 91, 152, 46)
@@ -121,10 +140,11 @@ internal class OpeningTopicsPanel(
         place(note, 40, 424, 880, 46)
     }
 
-    fun show(key: String, topics: OpeningTopics, enabled: Boolean, saveTopics: (OpeningTopics) -> Boolean) {
-        destination = key
+    fun show(key: String, topics: OpeningTopics, enabled: Boolean, manage: Boolean, saveTopics: (OpeningTopics) -> Boolean) {
+        account = key
         saved = topics
         val pending = interrupted.resume(key)
+        managing = pending?.managing ?: manage
         draft = pending?.topics ?: topics
         onSave = saveTopics
         note.text = if (enabled) "開始時の話しかけはオンです。選ばれた話題の依頼文がチャット履歴に残ります。"
@@ -136,11 +156,11 @@ internal class OpeningTopicsPanel(
         else pending?.hours?.let { editListedHours(it.topic, it.value) }
     }
 
-    private fun snapshot() = TopicDraft(draft, readEditor?.invoke(), readHours?.invoke())
+    private fun snapshot() = TopicDraft(draft, readEditor?.invoke(), readHours?.invoke(), managing)
 
     fun interrupt() {
-        val key = destination ?: return
-        // Never apply or send unfinished text. Resume only for this account and thread.
+        val key = account ?: return
+        // Never apply or send unfinished text. Resume only for this account.
         interrupted.keep(key, saved, snapshot())
         close()
     }
@@ -178,7 +198,7 @@ internal class OpeningTopicsPanel(
         dialog = null
         dismissHours()
         dismissEditor()
-        destination = null
+        account = null
         onSave = null
         visibility = GONE
     }
@@ -202,7 +222,17 @@ internal class OpeningTopicsPanel(
     }
 
     private fun render() {
-        modes.forEach { (mode, view) -> view.selectSetting(draft.mode == mode) }
+        title.text = if (managing) "話題の管理" else "開始時の話題"
+        switchPage.text = if (managing) "開始時の話題" else "話題の管理"
+        add.visibility = if (managing) VISIBLE else GONE
+        instructions.visibility = add.visibility
+        instructions.text = if (draft.valid) "追加した話題は「開始時の話題」で選べます。時間帯はカスタム抽選にだけ使います。"
+            else "「開始時の話題」で別の話題か「Museにおまかせ」を選ぶと保存できます。"
+        hint.visibility = if (managing) GONE else VISIBLE
+        modes.forEach { (mode, view) ->
+            view.visibility = hint.visibility
+            view.selectSetting(draft.mode == mode)
+        }
         save.isEnabled = draft.valid
         save.alpha = if (save.isEnabled) 1f else .45f
         hint.text = when (draft.mode) {
@@ -212,11 +242,12 @@ internal class OpeningTopicsPanel(
         }
         grid.removeAllViews()
         draft.choices.forEachIndexed { i, topic ->
-            val chosen = draft.selected(topic)
+            val chosen = !managing && draft.selected(topic)
             val tile = FrameLayout(context).apply {
                 background = if (chosen) roundedBg(0x309AF4E3, 15f, mint, 2)
                     else roundedBg(0x12FFFFFF, 15f, 0x26FFFFFF, 1)
-                val fixed = draft.mode == OpeningMode.FIXED
+                val fixed = !managing && draft.mode == OpeningMode.FIXED
+                val custom = managing && topic in draft.custom
                 val choice = context.label(topicLabel(topic), 19, true).apply {
                     contentDescription = topic
                     isSelected = chosen
@@ -226,15 +257,16 @@ internal class OpeningTopicsPanel(
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                     setOnClickListener {
-                        draft = draft.toggle(topic)
-                        render()
-                    }
-                    if (topic in draft.custom) setOnLongClickListener {
-                        editTopic(topic)
-                        true
+                        when {
+                            custom -> editTopic(topic)
+                            managing -> editListedHours(topic, draft.hoursFor(topic))
+                            else -> {
+                                draft = draft.toggle(topic)
+                                render()
+                            }
+                        }
                     }
                 }
-                val custom = topic in draft.custom
                 val right = if (fixed) 432 else 288
                 place(choice, 0, 0, if (custom) right - 66 else right, 57)
                 if (custom) {
@@ -247,10 +279,15 @@ internal class OpeningTopicsPanel(
                 if (!fixed) {
                     val hours = draft.hoursFor(topic)
                     val action = context.label(hours.label, 17, true).apply {
-                        setTextColor(SettingsColors.navigation)
-                        background = roundedBg(0x5511172E, 12f)
                         contentDescription = "$topic の時間帯　${hours.label}"
-                        setOnClickListener { editListedHours(topic, hours) }
+                        if (managing) {
+                            setTextColor(SettingsColors.navigation)
+                            background = roundedBg(0x5511172E, 12f)
+                            setOnClickListener { editListedHours(topic, hours) }
+                        } else {
+                            setTextColor(SettingsColors.muted)
+                            setOnClickListener { choice.performClick() }
+                        }
                     }
                     place(action, 288, 6, 138, 45)
                 }
@@ -380,6 +417,7 @@ internal class OpeningTopicsPanel(
         dialog = AlertDialog.Builder(context).setTitle("「$topic」を削除しますか？")
             .setNegativeButton("キャンセル", null).setPositiveButton("削除") { _, _ ->
                 draft = draft.remove(topic)
+                if (!draft.valid) managing = false
                 dismissEditor()
                 render()
             }.showWithTouchSounds()
