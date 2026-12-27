@@ -18,7 +18,7 @@
     <string name="chat_error_disconnected">Connect to Muse and try again.</string>
     <string name="chat_error_invalid_chats">Could not load chat destination settings.</string>
     <string name="chat_error_busy">A chat destination change is already in progress.</string>
-    <string name="chat_error_create_unconfirmed">Could not confirm creation. Please check in Muse.</string>
+    <string name="chat_error_create_unconfirmed">Could not confirm creation. Check Muse. If the chat is missing, reconnect and try again with the same name.</string>
     <string name="chat_error_storage">Could not save the chat destination on this device.</string>
     <string name="chat_error_confirmation_required">Confirmation is required before creating a chat.</string>
 
@@ -49,6 +49,7 @@
     <string name="error_end_call_pending">Could not confirm call end; wake-word listening is paused</string>
     <string name="error_mic_permission">Microphone permission is not granted</string>
     <string name="error_cannot_load_chats">Cannot start call because chat destinations could not be loaded</string>
+    <string name="error_token_not_ready">Setup is not ready. Please try again shortly.</string>
     <string name="error_token_refresh_failed">Could not refresh token. Please try again shortly.</string>
     <string name="error_fetch_vms_failed">Could not fetch Muse VMs (HTTP %1$s)</string>
     <string name="error_connection_failed_short">connection failed</string>
@@ -56,6 +57,8 @@
     <string name="error_vm_id_unresolved">Could not resolve target Muse VM ID</string>
     <string name="error_vm_connect_timeout">Timed out connecting to Muse VM. Please try again shortly.</string>
     <string name="error_call_timeout">Call processing timed out</string>
+    <string name="error_call_connection_changed">Call canceled because the connection target changed</string>
+    <string name="error_call_chat_changed">Call canceled because the selected chat belongs to a different Muse</string>
     <string name="error_call_failed">Call error: %1$s</string>
     <string name="error_disconnected_short">disconnected</string>
     <string name="error_token_rejected_retry">Token rejected by server. Retrying shortly.</string>
@@ -217,12 +220,12 @@
     <string name="weather_temp">%1$d°C</string>
     <string name="weather_high">↑ %1$d°</string>
     <string name="weather_low">↓ %1$d°</string>
-    <string name="alarm_sound_choice">アラーム音　%1$s</string>
-    <string name="web_call_summary">Webチャット  ・  %1$s  ・  音声メモ</string>
-    <string name="note_test_prompt">話してください。録音の長さだけを確認し、Muse には送りません。</string>
-    <string name="note_test_result">発話を検出しました（%1$d ms）。録音は送信せず破棄しました。</string>
+    <string name="alarm_sound_choice">Alarm sound  %1$s</string>
+    <string name="web_call_summary">Web chat  •  %1$s  •  Voice notes</string>
+    <string name="note_test_prompt">Start speaking. Only the recording length is checked. Nothing is sent to Muse.</string>
+    <string name="note_test_result">Speech detected (%1$d ms). The recording was discarded without sending it.</string>
     <string name="settings_back_to">Return to %1$s</string>
-    <string name="opening_topic_button">話題を選ぶ、現在は%1$s</string>
-    <string name="duo_topic">%1$s　▾</string>
-    <string name="duo_connection_error">Muse に接続できません。接続を確認してください。</string>
+    <string name="opening_topic_button">Choose a topic. Current topic: %1$s</string>
+    <string name="duo_topic">%1$s  ▾</string>
+    <string name="duo_connection_error">Could not connect to Muse. Check your connection.</string>
 </resources>

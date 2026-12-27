@@ -17,7 +17,7 @@
     <string name="chat_error_disconnected">Muse に接続してからお試しください</string>
     <string name="chat_error_invalid_chats">会話先の設定を読み込めません</string>
     <string name="chat_error_busy">会話先を変更中です</string>
-    <string name="chat_error_create_unconfirmed">作成を確認できません。自動で再送せず、Muse で確認してください</string>
+    <string name="chat_error_create_unconfirmed">作成を確認できません。自動再送はしません。Muse で確認し、一覧になければ接続後に同じ名前でやり直せます。</string>
     <string name="chat_error_storage">端末に会話先を保存できませんでした</string>
     <string name="chat_error_confirmation_required">作成の確認が必要です</string>
 
@@ -48,6 +48,7 @@
     <string name="error_end_call_pending">通話の終了を確認できず、起動語の待機を一時停止しています</string>
     <string name="error_mic_permission">マイク権限が許可されていません</string>
     <string name="error_cannot_load_chats">会話先を読み込めないため発信できません</string>
+    <string name="error_token_not_ready">初期設定の準備中です。しばらくしてからもう一度お試しください。</string>
     <string name="error_token_refresh_failed">トークンを更新できませんでした。しばらくして再試行してください。</string>
     <string name="error_fetch_vms_failed">Muse VM一覧を取得できませんでした (HTTP %1$s)</string>
     <string name="error_connection_failed_short">接続失敗</string>
@@ -55,6 +56,8 @@
     <string name="error_vm_id_unresolved">接続先Muse VM IDが解決できませんでした</string>
     <string name="error_vm_connect_timeout">Muse VMへの接続がタイムアウトしました。しばらくして再試行してください。</string>
     <string name="error_call_timeout">通話処理がタイムアウトしました</string>
+    <string name="error_call_connection_changed">接続先が変更されたため、通話を中止しました</string>
+    <string name="error_call_chat_changed">会話先の Muse が変わったため通話を中止しました</string>
     <string name="error_call_failed">通話エラー: %1$s</string>
     <string name="error_disconnected_short">切断されました</string>
     <string name="error_token_rejected_retry">サーバーでトークンが拒否されました。しばらくして再試行します。</string>
@@ -213,5 +216,15 @@
     <string name="setup_step3_start">スマートディスプレイを開始 ▶</string>
     <string name="setup_step3_help_title">使い方</string>
     <string name="setup_step3_help_body">・「Hey Muse」と話しかけるか、待機画面の「タップして話す」を押すとリアルタイム音声対話が始まります。\n・「さようなら」と言うか右下の「終了」を押すと待機時計に戻ります。</string>
+    <string name="weather_temp">%1$d°C</string>
+    <string name="weather_high">↑ %1$d°</string>
+    <string name="weather_low">↓ %1$d°</string>
+    <string name="alarm_sound_choice">アラーム音　%1$s</string>
+    <string name="web_call_summary">Webチャット  ・  %1$s  ・  音声メモ</string>
+    <string name="note_test_prompt">話してください。録音の長さだけを確認し、Muse には送りません。</string>
+    <string name="note_test_result">発話を検出しました（%1$d ms）。録音は送信せず破棄しました。</string>
     <string name="settings_back_to">%1$sに戻る</string>
+    <string name="opening_topic_button">話題を選ぶ、現在は%1$s</string>
+    <string name="duo_topic">%1$s　▾</string>
+    <string name="duo_connection_error">Muse に接続できません。接続を確認してください。</string>
 </resources>

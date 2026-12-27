@@ -11,7 +11,7 @@ In `settings.gradle.kts`, `echo-muse` declares a JitPack repository restricted t
 
 ## Call cleanup
 
-The device queues up to four unconfirmed end-of-call requests. It retries on the original pairing and VM, preserving the original chat destination. Acknowledgement or definitive rejection removes the request. Transient failures stay eligible for retry for ten minutes. Wake-word detection resumes when the last pending request clears or the user explicitly confirms the call has ended, provided wake-word detection is enabled.
+The device queues up to four unconfirmed end-of-call requests. It retries on the original pairing and VM, preserving the original chat destination. Acknowledgement or definitive rejection removes the request. Transient failures stay eligible for retry for ten minutes. If a fifth request is queued, the device discards the oldest one even if ten minutes have not elapsed. Wake-word detection resumes when the last pending request clears or the user explicitly confirms the call has ended, provided wake-word detection is enabled.
 
 ## Playing sound effects and notification sounds (`sound.play`)
 

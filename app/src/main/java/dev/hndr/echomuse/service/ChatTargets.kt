@@ -40,14 +40,16 @@ data class ChatTargets(
         send: suspend (String, String) -> Unit,
     ): ChatTargets {
         val key = name.trim()
-        if (!validName(key) || isMain(key) || key in reservedNames) throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
+        // Unconfirmed IDs belong to their original VM and must never be probed on a new one.
+        val current = if (vm == vmId) this else ChatTargets(vmId = vm)
+        val previous = current.pending[key]
+        if (!validName(key) || (previous == null && (isMain(key) || key in reservedNames))) {
+            throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
+        }
         if (key in threads) throw CommandFailure("duplicate_chat", "同じ名前の会話先がすでにあります")
         if (threads.isNotEmpty() && vm != vmId) {
             throw CommandFailure("vm_changed", "接続先の Muse が変わりました")
         }
-        // Unconfirmed IDs belong to their original VM and must never be probed on a new one.
-        val current = if (vm == vmId) this else ChatTargets(vmId = vm)
-        val previous = current.pending[key]
         val id = previous ?: UUID.randomUUID().toString()
         val reserved = if (previous == null) {
             current.copy(pending = current.pending + (key to id)).also(persist)

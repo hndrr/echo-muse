@@ -150,6 +150,33 @@ class ChatTargetsTest {
         assertEquals(id, requireNotNull(ChatTargets.load(dir, "owner")).threadId)
     }
 
+    @Test fun legacyPendingMainChatCanOnlyBeRetriedOnItsOriginalVm() = runBlocking {
+        val dir = temp.newFolder()
+        val id = UUID.randomUUID().toString()
+        val names = setOf("Main", "Main Chat")
+        ChatTargets("メイン", vmId = "vm", pending = mapOf("Main Chat" to id)).save(dir, "owner")
+        val restored = requireNotNull(ChatTargets.load(dir, "owner", names))
+        for ((name, vm) in listOf("Main Chat" to "other", "main chat" to "vm")) {
+            val failure = runCatching {
+                restored.create(name, true, vm, { fail() }, exists = { error("Unexpected lookup") },
+                    reservedNames = names) { _, _ -> fail() }
+            }.exceptionOrNull()
+            assertEquals("invalid_name", (failure as? CommandFailure)?.code)
+        }
+        val sent = mutableListOf<String>()
+        suspend fun retry(found: Boolean?) = restored.create(" Main Chat ", true, "vm", { fail() },
+            exists = { assertEquals(id, it); found }, reservedNames = names) { _, target -> sent.add(target) }
+
+        val unknown = runCatching { retry(null) }.exceptionOrNull()
+        assertEquals("create_unconfirmed", (unknown as? CommandFailure)?.code)
+        assertEquals(id, retry(true).threadId)
+        assertTrue(sent.isEmpty())
+        val created = retry(false)
+        assertEquals(listOf(id), sent)
+        assertEquals(id, created.threadId)
+        assertTrue(created.pending.isEmpty())
+    }
+
     @Test fun reservedNamesAndStoredDestinationsAreLocaleIndependent() = runBlocking {
         val english = setOf("Main", "Main Chat")
         val japanese = setOf("メイン", "メインチャット")

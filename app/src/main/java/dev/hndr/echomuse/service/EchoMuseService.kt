@@ -744,7 +744,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     internal fun setSdkToken(rawToken: String, target: GadgetStateStore? = setupStore()): Result<Unit> {
-        val st = target ?: return Result.failure(IllegalStateException("Not initialized"))
+        val st = target ?: return Result.failure(IllegalStateException(
+            s(R.string.error_token_not_ready, "Setup is not ready. Please try again shortly.")
+        ))
         if (st !== setupStore()) {
             return Result.failure(IllegalStateException("入力中にアカウントが変わったため、保存しませんでした"))
         }
@@ -1567,10 +1569,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                     if (!isCallGenActive(callGen)) return
                     val control = activeControlLink.get()
                     check(control == null || control.ownerKey == ownerKey && control.session.vmId == session.vmId) {
-                        "Call aborted because connection target changed"
+                        s(R.string.error_call_connection_changed, "Call canceled because the connection target changed")
                     }
                     if (threadId == null && destination != null) {
-                        check(chats?.vmId == session.vmId) { "Call aborted because chat destination Muse changed" }
+                        check(chats?.vmId == session.vmId) {
+                            s(R.string.error_call_chat_changed, "Call canceled because the selected chat belongs to a different Muse")
+                        }
                     }
                     val call: RealtimeCall = if (useVideoCall) {
                         RealtimeVideoCall(

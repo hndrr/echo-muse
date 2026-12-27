@@ -168,6 +168,8 @@ class ControlLinkTest {
         val reserved = state.chats!!
         val retry = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE) }.exceptionOrNull()
         assertEquals("create_unconfirmed", (retry as? CommandFailure)?.code)
+        assertTrue(failed!!.message.orEmpty().contains("same name"))
+        assertEquals(failed.message, retry!!.message)
         assertEquals(reserved, ChatTargets.load(files.root, owner))
         assertEquals(reserved, state.chats)
 

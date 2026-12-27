@@ -2283,7 +2283,7 @@ class MainActivity : Activity() {
         shortVoiceButtons.forEach { (on, button) -> button.selectSetting(on == options.shortVoiceHint) }
         sendPauseButtons.forEach { (ms, button) -> button.selectSetting(ms == options.sendPauseMs) }
         callSummary.text = if (active != TalkMode.WEB) getString(active.title) + " ・ " + chatButton.text else
-            getString(R.string.web_call_summary, if (sideChat) "サイドチャット" else "メインチャット")
+            getString(R.string.web_call_summary, getString(if (sideChat) R.string.chat_side_label else R.string.chat_main_full))
         tapAreaButtons.forEachIndexed { i, button -> button.selectSetting((i == 0) == talkButtonOnly) }
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
         pairStatus.text = st.bleName + " • " + if (st.isPaired) st.linkStatusText else getString(R.string.settings_pair_disconnected)

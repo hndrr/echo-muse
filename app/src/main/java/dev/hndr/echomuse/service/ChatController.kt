@@ -46,7 +46,8 @@ internal class ChatController(
         block()
     } catch (e: CommandFailure) {
         throw when (e.code) {
-            "create_unconfirmed" -> CommandFailure(e.code, s(R.string.chat_error_create_unconfirmed, "Could not confirm creation. Please check in Muse."))
+            "create_unconfirmed" -> CommandFailure(e.code, s(R.string.chat_error_create_unconfirmed,
+                "Could not confirm creation. Check Muse. If the chat is missing, reconnect and try again with the same name."))
             "unknown_chat" -> CommandFailure(e.code, s(R.string.chat_error_unknown, "That chat destination is not registered on this device."))
             "invalid_name" -> CommandFailure(e.code, s(R.string.chat_error_invalid_name, "Enter a name other than Main (1–32 characters)."))
             "duplicate_chat" -> CommandFailure(e.code, s(R.string.chat_error_duplicate, "A chat destination with that name already exists."))
