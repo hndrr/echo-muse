@@ -145,6 +145,8 @@ class AthenaHfpTest(unittest.TestCase):
                     if "reservation" in args:
                         return 'data="reserved"'
                     return f'data="{state}"'
+                if args[0] == "sh" and "operation renew" in args[-1]:
+                    return "restarted"
                 if args[0] == "mkdir":
                     markers.add(args[1])
                 if args[0] == "rmdir":
@@ -165,7 +167,7 @@ class AthenaHfpTest(unittest.TestCase):
         shell = first.shell.side_effect
 
         def disconnect(*args):
-            if args == ("stop",):
+            if "operation renew" in args[-1]:
                 raise subprocess.TimeoutExpired("stop", 60)
             return shell(*args)
 
@@ -182,18 +184,17 @@ class AthenaHfpTest(unittest.TestCase):
         busy = connect("call")
         with self.assertRaisesRegex(ValueError, "待機画面"):
             run(busy, "apply")
-        self.assertNotIn(call("stop"), busy.shell.call_args_list)
+        self.assertFalse(any("operation renew" in c.args[-1] for c in busy.shell.call_args_list))
         self.assertEqual(markers, set(RESTART_MARKERS.values()))
 
         retry = connect()
         run(retry, "apply")
         retry.attach.assert_not_called()
-        retry.shell.assert_has_calls([call("stop"), call("setprop", "ctl.restart", "vendor.audio-hal-2-0"),
-                                      call("start")])
+        self.assert_one_restart(retry)
         self.assertFalse(markers)
         done = connect()
         run(done, "apply")
-        self.assertNotIn(call("stop"), done.shell.call_args_list)
+        self.assertFalse(any("operation renew" in c.args[-1] for c in done.shell.call_args_list))
 
     @patch("athena_hfp.prepare", return_value=b"verified")
     def test_new_call_or_expired_reservation_prevents_restart(self, _):
@@ -208,8 +209,8 @@ class AthenaHfpTest(unittest.TestCase):
                     def changed(*args):
                         if "reservation" in args:
                             reservations.append((args[-4], args[-1]))
-                            if reason == "expired" and "renew" in args:
-                                return 'data="busy"'
+                        elif reason == "expired" and "operation renew" in args[-1]:
+                            return "busy"
                         elif args[0] == "am" and reservations and reason == "busy":
                             return 'data="call"'
                         return original(*args)
@@ -217,7 +218,8 @@ class AthenaHfpTest(unittest.TestCase):
                     device.shell.side_effect = changed
                     with self.assertRaises(ValueError):
                         run(device, action)
-                    self.assertNotIn(call("stop"), device.shell.call_args_list)
+                    self.assertEqual(reason == "expired",
+                                     any("operation renew" in c.args[-1] for c in device.shell.call_args_list))
                     self.assertEqual(len({key for _, key in reservations}), 1)
                     self.assertEqual(reservations[0][0], "acquire")
                     self.assertEqual(reservations[-1][0], "release")
@@ -253,8 +255,7 @@ class AthenaHfpTest(unittest.TestCase):
         retry = connect()
         run(retry, "restore")
         retry.detach.assert_called_once_with(AUDIO)
-        retry.shell.assert_has_calls([call("stop"), call("setprop", "ctl.restart", "vendor.audio-hal-2-0"),
-                                      call("start")])
+        self.assert_one_restart(retry)
         self.assertFalse(any(active.values()))
         self.assertFalse(markers)
 
@@ -336,13 +337,55 @@ class AthenaHfpTest(unittest.TestCase):
         self.assertIn("起動時の音声経路 旧版", output.getvalue())
         self.assertNotIn("解除済み", output.getvalue())
 
+    def assert_one_restart(self, device):
+        scripts = [c.args[-1] for c in device.shell.call_args_list if "operation renew" in c.args[-1]]
+        self.assertEqual(len(scripts), 1)
+        steps = scripts[0].splitlines()
+        self.assertLess(steps.index("stop"), steps.index("setprop ctl.restart vendor.audio-hal-2-0"))
+        self.assertLess(steps.index("setprop ctl.restart vendor.audio-hal-2-0"), steps.index("start"))
+
+    def test_device_rechecks_expiry_after_host_sleep_before_either_restart(self):
+        # Run the actual guarded shell command against stubs. The host received
+        # the reservation before sleep, but it now belongs to a different call.
+        for changed in ([PROFILE, AUDIO], [AUDIO]):
+            for response in ("busy", "reserved"):
+                with self.subTest(changed=changed, response=response):
+                    device = Device("test")
+                    output = []
+                    reservation = "a" * 32
+
+                    def shell(*args):
+                        self.assertEqual(args[:2], ("sh", "-c"))
+                        self.assertIn("operation renew --es reservation " + reservation, args[-1])
+                        stubs = """
+am() { echo 'data="RESPONSE"'; }
+stop() { echo stopped; }
+setprop() { echo property; }
+start() { echo started; }
+""".replace("RESPONSE", response)
+                        result = subprocess.run(["sh", "-c", stubs + args[-1]], text=True, capture_output=True,
+                                                check=True, env={"PATH": "/nonexistent"})
+                        output.extend(result.stdout.splitlines())
+                        return result.stdout.strip()
+
+                    device.shell = shell
+                    if response == "busy":
+                        with self.assertRaisesRegex(ValueError, "予約"):
+                            device.restart(changed, reservation)
+                        self.assertEqual(output, ["busy"])
+                    else:
+                        device.restart(changed, reservation)
+                        expected = ["stopped", "property", "started"] if PROFILE in changed else ["property"]
+                        self.assertEqual(output, expected + ["restarted"])
+
     def test_restart_attempts_start_even_if_stop_times_out_or_disconnects(self):
         device = Device("test")
         for error in (subprocess.TimeoutExpired("stop", 60), subprocess.CalledProcessError(1, "stop")):
             device.shell = Mock(side_effect=[error, ""])
             with self.assertRaises(type(error)):
-                device.restart([PROFILE])
-            self.assertEqual(device.shell.call_args_list, [call("stop"), call("start")])
+                device.restart([PROFILE], "a" * 32)
+            self.assertIn("operation renew", device.shell.call_args_list[0].args[-1])
+            self.assertEqual(device.shell.call_args_list[-1], call("start"))
 
     def test_failed_install_cleans_before_remount_and_can_retry_and_uninstall(self):
         # Run the actual copy/check/rename/trap in a scratch directory. No

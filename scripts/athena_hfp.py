@@ -173,17 +173,34 @@ class Device:
         if self.state(item):
             self.shell("umount", "-l", item.target)
 
-    def restart(self, changed):
+    def restart(self, changed, reservation):
+        if not changed:
+            return
+        # The host can sleep for longer than the reservation at any time. Renew
+        # and restart in ONE device-side command so a resumed host cannot stop
+        # Android using an earlier acknowledgement.
+        renew = shlex.join(maintenance_command("renew", reservation))
+        script = [
+            "set -eu",
+            f"reply=$({renew})",
+            """case "$reply" in *'data="reserved"'*) ;; *) echo busy; exit 0 ;; esac""",
+        ]
         if PROFILE in changed:
-            # Android reads component overrides in system_server at startup.
-            # Stop the framework before restarting the HAL to avoid active clients.
-            try:
-                self.shell("stop")
-                self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
-            finally:
+            # system_server reads component overrides at startup.
+            script.extend(["trap 'start' EXIT", "stop"])
+        script.append("setprop ctl.restart vendor.audio-hal-2-0")
+        if PROFILE in changed:
+            script.extend(["start", "trap - EXIT"])
+        script.append("echo restarted")
+        try:
+            result = self.shell("sh", "-c", "\n".join(script))
+        except (subprocess.SubprocessError, OSError):
+            # Keep the host-side recovery if the connection or shell was lost.
+            if PROFILE in changed:
                 self.shell("start")
-        elif AUDIO in changed:
-            self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
+            raise
+        if result.splitlines()[-1:] != ["restarted"]:
+            raise ValueError("保守の予約を確認できません。待機画面で再実行してください")
 
 
 def pending_restarts(device):
@@ -206,24 +223,25 @@ def require_idle(device):
         raise ValueError("Echo Muse を待機画面に戻してから実行してください")
 
 
+def maintenance_command(operation, reservation):
+    return ("am", "broadcast", "-a", "dev.hndr.echomuse.ACTION_AUDIO_MAINTENANCE",
+            "-n", "dev.hndr.echomuse/.service.AdminCommandReceiver",
+            "--es", "operation", operation, "--es", "reservation", reservation)
+
+
 @contextmanager
 def audio_maintenance(device):
     reservation = uuid.uuid4().hex
 
     def update(operation):
-        reply = device.shell("am", "broadcast", "-a", "dev.hndr.echomuse.ACTION_AUDIO_MAINTENANCE",
-                             "-n", "dev.hndr.echomuse/.service.AdminCommandReceiver",
-                             "--es", "operation", operation, "--es", "reservation", reservation)
+        reply = device.shell(*maintenance_command(operation, reservation))
         if 'data="reserved"' not in reply:
             raise ValueError("通話の停止を確認できません。Echo Muse を最新版に更新し、待機画面で再実行してください")
 
     require_idle(device)
     update("acquire")
     try:
-        def renew():
-            require_idle(device)
-            update("renew")
-        yield renew
+        yield reservation
     finally:
         # A framework restart may have already destroyed the process holding
         # the reservation. In the other cases it expires after two minutes.
@@ -461,7 +479,7 @@ def run(device, action):
     for item in pending:
         if desired:
             prepared[item] = prepare(item, device.adb("exec-out", "cat", item.target))
-    with audio_maintenance(device) as renew:
+    with audio_maintenance(device) as reservation:
         # A second operator may have finished a change while we were preparing.
         if any(device.state(item) != enabled for item, enabled in active.items()) or pending_restarts(device) != restart:
             raise ValueError("準備中に音声設定が変わりました。状態を確認して再実行してください")
@@ -485,8 +503,8 @@ def run(device, action):
                 for item in reversed(changed):
                     device.detach(item)
             raise
-        renew()
-        device.restart(restart)
+        require_idle(device)
+        device.restart(restart, reservation)
         for item in restart:
             device.shell("rmdir", RESTART_MARKERS[item])
     print("設定を反映しました。サービス起動後に Bluetooth 音声でテストしてください。")
