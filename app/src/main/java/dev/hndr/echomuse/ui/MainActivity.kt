@@ -1472,7 +1472,7 @@ class MainActivity : Activity() {
                 compoundDrawablePadding = 8
                 setOnClickListener { chatSettings.editTopics(topics, manage = false) }
             }
-            selection.addView(picker, LinearLayout.LayoutParams(260, buttonHeight).apply { marginStart = 12 })
+            selection.addView(picker, LinearLayout.LayoutParams(300, buttonHeight).apply { marginStart = 12 })
             topicsButton = picker
             val silence = invitationRow("沈黙後に話しかける")
             nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
