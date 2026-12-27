@@ -27,6 +27,9 @@ import dev.hndr.echomuse.alarm.AlarmSounds
 import dev.hndr.echomuse.alarm.AlarmVolume
 import dev.hndr.echomuse.alarm.DeviceAlarms
 import dev.hndr.echomuse.alarm.ringId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.time.DayOfWeek
 import java.time.Instant
@@ -38,12 +41,13 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /** The ringing controls stay above the call screen while Muse is listening. */
-internal class AlarmPanel(context: Context) : FrameLayout(context) {
+internal class AlarmPanel(context: Context, private val scope: CoroutineScope) : FrameLayout(context) {
     private val device = DeviceAlarms.get(context)
     private var editing = false
     private var ring: String? = null
     private var soundPicker: FrameLayout? = null
     private var preview: Ringtone? = null
+    private var previewJob: Job? = null
     private var volumeControl: AlarmVolumeControl? = null
     private var previewButton: TextView? = null
     private val endPreview = Runnable { stopPreview() }
@@ -288,8 +292,11 @@ internal class AlarmPanel(context: Context) : FrameLayout(context) {
 
     fun stopPreview() {
         removeCallbacks(endPreview)
+        previewJob?.cancel()
+        previewJob = null
         preview?.stop()
         preview = null
+        device.audioRoute.previewing = false
         previewButton?.text = "試聴"
         previewButton = null
     }
@@ -321,14 +328,18 @@ internal class AlarmPanel(context: Context) : FrameLayout(context) {
                     val playing = previewButton === listen
                     stopPreview()
                     if (!playing && device.alarms.value.ringId() == null) {
-                        preview = AlarmSounds.ringtone(context, sound.uri)?.apply {
-                            volume = AlarmVolume.gain(device.volumePercent)
-                            isLooping = false
-                            play()
-                        }
                         previewButton = listen
                         listen.text = "停止"
-                        this@AlarmPanel.postDelayed(endPreview, 3000L)
+                        device.audioRoute.previewing = true
+                        previewJob = scope.launch {
+                            device.audioRoute.awaitSpeaker()
+                            preview = AlarmSounds.ringtone(context, sound.uri)?.apply {
+                                volume = AlarmVolume.gain(device.volumePercent)
+                                isLooping = false
+                                play()
+                            }
+                            this@AlarmPanel.postDelayed(endPreview, 3000L)
+                        }
                     }
                 }
                 place(listen, 548, 12, 130, 56)

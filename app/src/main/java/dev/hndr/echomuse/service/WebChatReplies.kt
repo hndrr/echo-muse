@@ -36,6 +36,21 @@ import java.io.IOException
 private val widget = Regex("""\[\[hatch_widget:.*?(?:]]|$)""", RegexOption.DOT_MATCHES_ALL)
 internal fun String.withoutChatWidgets() = replace(widget, "")
 
+internal const val SHORT_VOICE_HINT = "【短い音声の補足】英語に聞こえても、日本語の相づちの可能性を前後の会話から考えて。Ummm は「うん」かも。Bye や Thank you だけなら誤認識もあるので、それだけで会話を終えないで。"
+private val acknowledgement = Regex("um{2,}")
+private val uncertainFarewell = Regex("""bye|thank\s*you""")
+
+// Match the complete transcript only. Don't change names, quotations within
+// sentences, or a longer English turn. The SDK's stored transcript is untouched.
+private fun shortTranscript(text: String): String? {
+    val word = text.trim { it.isWhitespace() || it in ".,!?…。！？、" }.lowercase()
+    return when {
+        acknowledgement.matches(word) -> "うん"
+        uncertainFarewell.matches(word) -> null
+        else -> text
+    }
+}
+
 // Keep attachment paths and PCM out of WebView. Audio is consumed once, in reply order.
 internal data class WebChatReply(
     val text: String,
@@ -140,6 +155,8 @@ internal class WebChatReplies(
     private val audio: FirstVoice? = null,
     private val fresh: Boolean = false,
     private val voiceNote: Boolean = false,
+    private val shortUtterance: Boolean = false,
+    private val voiceHint: String = "",
 ) {
     private val ids = setOfNotNull(receipt.messageId, receipt.replyToMessageId)
     private val turn = MuseTurn(receipt)
@@ -184,10 +201,14 @@ internal class WebChatReplies(
         if (name == "message.user") {
             ourWindow = id in ids
             if (ourWindow && voiceNote && payload.opt("display_text_ready") != false) {
-                val text = (payload.opt("display_text") as? String)?.substringBefore("[file:")?.trim()
-                if (text != null && hasSpeech(text)) {
-                    return WebChatReply("", emptyList(), userTranscript = text)
+                var text = (payload.opt("display_text") as? String)?.substringBefore("[file:")?.trim() ?: return null
+                if (voiceHint.isNotEmpty()) {
+                    text = text.replace(voiceHint, "").trim()
+                    if (text.contains("【短い音声の補足】")) return null
                 }
+                if (!hasSpeech(text)) return null
+                val transcript = if (shortUtterance) shortTranscript(text) ?: return null else text
+                return WebChatReply("", emptyList(), userTranscript = transcript)
             }
             return null
         }
@@ -337,6 +358,8 @@ internal suspend fun LinkSession.webChat(
     onReply: suspend (WebChatReply) -> Unit,
     timeoutMs: Long = 120_000L,
 ): Unit = coroutineScope {
+    val shortUtterance = input is ChatInput.Voice && input.shortUtterance
+    val voiceHint = if (shortUtterance && chat.options.shortVoiceHint) SHORT_VOICE_HINT else ""
     // A clip handed to the player belongs to the call, not the receive deadline.
     val audio = FirstVoice(this) { file ->
         vmVoiceChunks(file).onStart { check(current()) }
@@ -362,7 +385,7 @@ internal suspend fun LinkSession.webChat(
                         if (input.wav == null) sendChat(input.prompt, side, voice = false)
                         else sendVoice(input.wav, side, message = input.prompt, voice = false)
                     }
-                    is ChatInput.Voice -> sendVoice(input.wav, sessionId = side, voice = false)
+                    is ChatInput.Voice -> sendVoice(input.wav, sessionId = side, message = voiceHint, voice = false)
                     ChatInput.Invitation.START -> sendChat(checkNotNull(chat.openingMessage), sessionId = side, voice = false)
                     ChatInput.Invitation.IDLE -> sendChat(ChatInput.Invitation.IDLE.message, sessionId = side, voice = false)
                 }
@@ -393,6 +416,7 @@ internal suspend fun LinkSession.webChat(
             // Relays play only the final files from the bound history, never a preview.
             val relay = input is ChatInput.Relay
             val replies = WebChatReplies(receipt, audio.takeUnless { relay }, opened.fresh,
+                shortUtterance = shortUtterance, voiceHint = voiceHint,
                 voiceNote = input is ChatInput.Voice || (input as? ChatInput.Relay)?.wav != null)
             if (!relay) {
                 chat.awaitVoice(receipt) { file -> current() && events.trySend(Update.Notice(file)).isSuccess }

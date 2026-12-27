@@ -181,7 +181,7 @@ internal class DuoSetup(
         val others = EchoMuseRuntime.otherAccounts()
         val options = others.map { "${it.label()}　${it.identity.bleName}" }.toTypedArray()
         dialog = AlertDialog.Builder(context).setTitle("対談の相手を選ぶ")
-            .setItems(options) { _, i -> setPair(pair.first(), others[i]) }.show()
+            .setItems(options) { _, i -> setPair(pair.first(), others[i]) }.showWithTouchSounds()
     }
 
     private fun topics() {
@@ -193,7 +193,7 @@ internal class DuoSetup(
                     topic = options[i].takeUnless { i == 0 }
                     select(false)
                 }
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun enterTopic() {
@@ -206,7 +206,7 @@ internal class DuoSetup(
             .setPositiveButton("決定") { _, _ ->
                 topic = input.text.toString().trim().ifEmpty { null }
                 select(false)
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun start() {
@@ -226,7 +226,7 @@ internal class DuoSetup(
             }
             .setNegativeButton("キャンセル", null)
         if (!deleting) builder.setNeutralButton("記録を削除…") { _, _ -> chooseTalk(deleting = true) }
-        dialog = builder.show()
+        dialog = builder.showWithTouchSounds()
     }
 
     private fun confirmDelete(talk: DuoThreads, label: String) {
@@ -250,7 +250,7 @@ internal class DuoSetup(
                     val message = if (removed) "この端末の再開記録を削除しました。" else "記録を削除できませんでした。"
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 }
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun startWith(threads: DuoThreads) {

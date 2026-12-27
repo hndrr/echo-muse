@@ -412,11 +412,11 @@ internal class HouseholdPanel(
 
     private fun confirm(title: String, body: String, ok: () -> Unit) {
         dialog = AlertDialog.Builder(context).setTitle(title).setMessage(body)
-            .setNegativeButton("キャンセル", null).setPositiveButton("決定") { _, _ -> ok() }.show()
+            .setNegativeButton("キャンセル", null).setPositiveButton("決定") { _, _ -> ok() }.showWithTouchSounds()
     }
     private fun choose(title: String, items: List<String>, ok: (Int) -> Unit) {
         dialog = AlertDialog.Builder(context).setTitle(title)
-            .setItems(items.toTypedArray()) { _, i -> ok(i) }.show()
+            .setItems(items.toTypedArray()) { _, i -> ok(i) }.showWithTouchSounds()
     }
     private fun input(title: String, original: String, size: Int = 240, ok: (String) -> Unit) {
         val input = EditText(context).apply {
@@ -428,7 +428,7 @@ internal class HouseholdPanel(
             .setNegativeButton("キャンセル", null).setPositiveButton("確認") { _, _ ->
                 val body = input.text.toString().trim()
                 if (body.isNotEmpty()) ok(body)
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun invite() {
@@ -512,7 +512,7 @@ internal class HouseholdPanel(
         } else if (!mail) options.setPositiveButton("編集") { _, _ ->
             input("内容を編集", entry.body) { home.edit(entry.kind, "edit", it, entry.id) }
         }
-        dialog = options.show()
+        dialog = options.showWithTouchSounds()
     }
 
     private fun compose(initial: String) = input("伝言の内容", initial) { text ->

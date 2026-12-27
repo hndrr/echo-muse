@@ -3,6 +3,7 @@ package dev.hndr.echomuse.ui
 import android.Manifest
 import dev.hndr.echomuse.R
 import dev.hndr.echomuse.alarm.DeviceAlarms
+import dev.hndr.echomuse.audio.WebChatPause
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
@@ -260,7 +261,13 @@ class MainActivity : Activity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var clockJob: Job? = null
 
+    // Keep the 960-wide drawing coordinates. Show 8 has an extra 120 units of height.
+    private val canvasHeight by lazy {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        (960 * bounds.height() / bounds.width()).coerceIn(480, 600)
+    }
     private lateinit var rootFrame: FrameLayout
+    private lateinit var headsetTouchSounds: HeadsetTouchSounds
     private var commandBanner: TextView? = null
     private var accountBanner: TextView? = null
     private lateinit var perimeterView: PerimeterFrameView
@@ -287,6 +294,8 @@ class MainActivity : Activity() {
     private lateinit var alarmButton: TextView
     private lateinit var accountOverlay: FrameLayout
     private lateinit var accountName: TextView
+    private lateinit var bluetoothBack: TextView
+    private var bluetoothFromSetup = false
     private lateinit var setupAccounts: TextView
     private var accountsShownFor = ""
     private var accountsShownRevision = 0
@@ -368,6 +377,8 @@ class MainActivity : Activity() {
     private lateinit var callSummary: TextView
     private var greetingButtons = emptyMap<Boolean, TextView>()
     private var nudgeButtons = emptyMap<Int, TextView>()
+    private var shortVoiceButtons = emptyMap<Boolean, TextView>()
+    private var sendPauseButtons = emptyMap<Int, TextView>()
     private lateinit var modeButtons: Map<TalkMode, TextView>
     private var destinationButtons = emptyMap<Boolean, TextView>()
     private var sideOptions: LinearLayout? = null
@@ -425,6 +436,9 @@ class MainActivity : Activity() {
                     "アラーム　次回 " + TIME_FMT.format(at)
                 }
             }
+        }
+        uiScope.launch {
+            EchoMuseRuntime.micMessages.collect { if (resumed) showCommandResult(it) }
         }
         uiScope.launch {
             EchoMuseRuntime.alarmPreview.collect { alarmPanel.previewRinging() }
@@ -485,6 +499,7 @@ class MainActivity : Activity() {
         renderState(EchoMuseRuntime.state.value)
         calendarPanel.refresh()
         applyImmersiveFullscreen()
+        EchoMuseRuntime.boot.screenResumed()
         EchoMuseRuntime.refreshPermissions()
         EchoMuseRuntime.requestAccountChecks()
         val permissions = EchoMuseRuntime.commandPermissions
@@ -575,7 +590,7 @@ class MainActivity : Activity() {
                 return
             }
             if (bluetoothAudio.isShown) {
-                bluetoothAudio.visibility = View.GONE
+                closeBluetoothAudio()
                 return
             }
             if (callSettings.isShown) {
@@ -618,6 +633,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         calendarPanel.clearContent()
         alarmPanel.stopPreview()
+        bluetoothAudio.cancelTest()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
         super.onPause()
@@ -637,6 +653,7 @@ class MainActivity : Activity() {
         chatDialog?.dismiss()
         endConfirmation?.second?.dismiss()
         uiScope.cancel()
+        headsetTouchSounds.restore()
         super.onDestroy()
     }
 
@@ -724,27 +741,44 @@ class MainActivity : Activity() {
             isClickable = false
         }
 
-        rootFrame.addView(standbyContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(callContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        fun addScreen(screen: FrameLayout) {
+            val margin = (canvasHeight - 480) / 2
+            if (margin > 0) screen.setPadding(0, margin, 0, margin)
+            rootFrame.addView(screen, MATCH_PARENT, MATCH_PARENT)
+        }
+
+        rootFrame.addView(standbyContainer, MATCH_PARENT, MATCH_PARENT)
+        addScreen(callContainer)
         webContainer = FrameLayout(this)
-        rootFrame.addView(webContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(weatherPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(calendarPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(accountOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        addScreen(webContainer)
+        addScreen(setupContainer)
+        addScreen(suspendedPanel)
+        addScreen(weatherPanel)
+        addScreen(calendarPanel)
+        addScreen(settingsOverlay)
+        addScreen(accountOverlay)
         duoSetup = DuoSetup(this, uiScope) { open ->
             standbyAccounts.visibility = if (open) View.INVISIBLE else View.VISIBLE
         }
-        rootFrame.addView(duoSetup, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(household, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        alarmPanel = AlarmPanel(this)
-        rootFrame.addView(alarmPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        addScreen(duoSetup)
+        addScreen(household)
+        rootFrame.addView(perimeterView, MATCH_PARENT, MATCH_PARENT)
+        rootFrame.addView(dimScrimView, MATCH_PARENT, MATCH_PARENT)
+        alarmPanel = AlarmPanel(this, uiScope)
+        addScreen(alarmPanel)
 
-        setContentView(rootFrame)
+        // Scale views and touch coordinates together without distorting video or circles.
+        val display = FrameLayout(this).apply {
+            setBackgroundColor(0xFF11172E.toInt())
+            addView(rootFrame, FrameLayout.LayoutParams(960, canvasHeight, Gravity.CENTER))
+            addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+                val scale = minOf((r - l) / 960f, (b - t).toFloat() / canvasHeight)
+                rootFrame.scaleX = scale
+                rootFrame.scaleY = scale
+            }
+        }
+        headsetTouchSounds = HeadsetTouchSounds(rootFrame)
+        setContentView(display)
         updateClockText()
     }
 
@@ -793,18 +827,18 @@ class MainActivity : Activity() {
     private fun buildStandbyLayout() = FrameLayout(this).apply {
         val lake = ImageView(context).apply {
             setImageResource(R.drawable.lake)
-            scaleType = ImageView.ScaleType.FIT_XY
+            scaleType = ImageView.ScaleType.CENTER_CROP
             translationX = 55f
         }
-        place(lake, -67, -34, 1094, 548)
+        place(lake, -67, -34, 1094, canvasHeight + 68)
         val shade = View(context).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0x000A1536, 0x9E0A1536.toInt(), 0xBB0B1639.toInt()))
             alpha = 0f
         }
-        place(shade, 240, 0, 720, 480)
+        place(shade, 240, 0, 720, canvasHeight)
         val panel = FrameLayout(context).apply { clipChildren = false }
-        addView(panel, MATCH_PARENT, MATCH_PARENT)
+        addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, 480, Gravity.CENTER))
         val brand = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             accountName = label("Echo Muse", 22, true).apply {
@@ -1049,7 +1083,11 @@ class MainActivity : Activity() {
     private fun buildSetupLayout() = FrameLayout(this).apply {
         visibility = View.GONE
         setupStepHeader = label("", 30, true).apply { gravity = Gravity.CENTER_VERTICAL }
-        place(setupStepHeader, 40, 28, 570, 54)
+        place(setupStepHeader, 40, 28, 392, 54)
+        place(menuButton("Bluetooth 音声") {
+            openSettings()
+            openBluetoothAudio(fromSetup = true)
+        }, 442, 28, 194, 54)
         setupAccounts = menuButton("アカウント切替") { showAccounts() }
         place(setupAccounts, 650, 28, 190, 54)
         setupCloseBtn = roundButton(R.drawable.ic_close, "待機へ戻る") { EchoMuseRuntime.openSetupStep(null) }
@@ -1240,21 +1278,32 @@ class MainActivity : Activity() {
         settingsOverlay.visibility = View.VISIBLE
     }
 
+    private fun openBluetoothAudio(fromSetup: Boolean = false) {
+        bluetoothFromSetup = fromSetup
+        bluetoothBack.setBackTarget(when {
+            fromSetup -> "初期設定"
+            callSettings.isShown -> "通話設定"
+            else -> "設定"
+        })
+        bluetoothAudio.refresh()
+        bluetoothAudio.visibility = View.VISIBLE
+    }
+
+    private fun closeBluetoothAudio() {
+        bluetoothAudio.visibility = View.GONE
+        if (bluetoothFromSetup) settingsOverlay.visibility = View.GONE
+    }
+
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
         val overlay = this
         setBackgroundColor(0xFF11172E.toInt())
         visibility = View.GONE
         isClickable = true
         place(label("設定", 30, true), 40, 28, 62, 54)
-        bluetoothAudio = BluetoothAudioPanel(this@MainActivity, ::showCommandResult)
-        val back = menuButton("設定", SettingsButton.BACK) { bluetoothAudio.visibility = View.GONE }
-        bluetoothAudio.place(back, 40, 22, 148, 52)
+        bluetoothAudio = BluetoothAudioPanel(this@MainActivity, uiScope, ::showCommandResult)
+        bluetoothBack = menuButton("設定", SettingsButton.BACK) { closeBluetoothAudio() }
+        bluetoothAudio.place(bluetoothBack, 40, 22, 148, 52)
         bluetoothAudio.place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 21, 54, 54)
-        fun openBluetoothAudio() {
-            back.setBackTarget(if (callSettings.isShown) "通話設定" else "設定")
-            bluetoothAudio.refresh()
-            bluetoothAudio.visibility = View.VISIBLE
-        }
         if (chatSettings.available) place(menuButton("Muse同居モード", action = household::show), 119, 30, 184, 50)
         updates?.let { place(menuButton("更新を確認", SettingsButton.ACTION, it::open), 314, 30, 168, 50) }
         place(menuButton("アラーム") { alarmPanel.showList() }, 500, 30, 156, 50)
@@ -1346,7 +1395,7 @@ class MainActivity : Activity() {
             fun chatRow(title: String) = line(title).also {
                 callPages.conversation.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
-            buttonHeight = 44
+            buttonHeight = 40
             val destination = chatRow("Webチャットのスレッド")
             destinationButtons = mapOf(
                 false to destination.option("メインチャット") { chatSettings.selectSideChat(false) },
@@ -1377,7 +1426,7 @@ class MainActivity : Activity() {
                 compoundDrawablePadding = 8
                 setOnClickListener { chatSettings.editTopics(topics) }
             }
-            greeting.addView(picker, LinearLayout.LayoutParams(212, 48).apply { marginStart = 12 })
+            greeting.addView(picker, LinearLayout.LayoutParams(212, buttonHeight).apply { marginStart = 12 })
             topicsButton = picker
             greetingButtons = listOf(false, true).associateWith { on ->
                 greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
@@ -1385,6 +1434,15 @@ class MainActivity : Activity() {
             val silence = chatRow("沈黙後に Muse から話しかける")
             nudgeButtons = CallPreferences.NUDGE_SECONDS.associateWith { seconds ->
                 silence.option(if (seconds == 0) "オフ" else "${seconds}秒", padding = 16) { chatSettings.nudge(seconds) }
+            }
+            val sendPause = chatRow("話し終わってから送信まで")
+            sendPauseButtons = WebChatPause.choicesMs.associateWith { ms ->
+                val seconds = (ms / 1000.0).toString().removeSuffix(".0")
+                sendPause.option("${seconds}秒", padding = 16) { chatSettings.sendPause(ms) }
+            }
+            val shortVoice = chatRow("短い日本語の聞き取りを補助")
+            shortVoiceButtons = listOf(false, true).associateWith { on ->
+                shortVoice.option(if (on) "オン" else "オフ") { chatSettings.shortVoiceHint(on) }
             }
         }
         buttonHeight = 48
@@ -1438,7 +1496,7 @@ class MainActivity : Activity() {
     }
 
     private fun AlertDialog.Builder.showChatDialog() {
-        chatDialog = show().apply {
+        chatDialog = showWithTouchSounds().apply {
             getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(mint)
             getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
             getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(mint)
@@ -1534,11 +1592,11 @@ class MainActivity : Activity() {
                         .setMessage(res.exceptionOrNull()?.message ?: "無効なトークンです")
                         .setPositiveButton("再入力") { _, _ -> showTokenInputDialog() }
                         .setNegativeButton("キャンセル", null)
-                        .show()
+                        .showWithTouchSounds()
                 }
             }
             .setNegativeButton("キャンセル", null)
-            .show()
+            .showWithTouchSounds()
     }
 
     private fun updateClockText() {
@@ -1569,6 +1627,8 @@ class MainActivity : Activity() {
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
+        headsetTouchSounds.update(st.micStatus)
+        if (bluetoothAudio.isShown) bluetoothAudio.refreshMic()
         household.bind(st)
         val stage = st.effectiveStage
         if ((webPanel?.session ?: duoPanel?.session)?.let { it !== st.webChat } == true) closeWebPanel()
@@ -1669,7 +1729,7 @@ class MainActivity : Activity() {
             .setNeutralButton("再接続") { _, _ -> EchoMuseRuntime.reconnectNow() }
             .setNegativeButton("キャンセル", null)
             .setOnDismissListener { endConfirmation = null }
-            .show()
+            .showWithTouchSounds()
         endConfirmation = pauseId to dialog
     }
 
@@ -1964,6 +2024,8 @@ class MainActivity : Activity() {
         }
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
         nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
+        shortVoiceButtons.forEach { (on, button) -> button.selectSetting(on == options.shortVoiceHint) }
+        sendPauseButtons.forEach { (ms, button) -> button.selectSetting(ms == options.sendPauseMs) }
         callSummary.text = if (active != TalkMode.WEB) active.title + " ・ " + chatButton.text else
             getString(R.string.web_call_summary, if (sideChat) "サイドチャット" else "メインチャット")
         tapAreaButtons.forEachIndexed { i, button -> button.selectSetting((i == 0) == talkButtonOnly) }

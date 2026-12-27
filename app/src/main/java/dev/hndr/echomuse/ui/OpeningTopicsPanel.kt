@@ -61,6 +61,11 @@ internal class InterruptedTopicDrafts {
     fun resume(key: String) = pending.remove(key)
 }
 
+internal fun AlertDialog.Builder.showTopicDiscardDialog(discard: () -> Unit) =
+    setTitle("変更を破棄しますか？")
+        .setNegativeButton("編集を続ける", null)
+        .setPositiveButton("破棄") { _, _ -> discard() }.showWithTouchSounds()
+
 /** Edits a draft for one account and destination. Saving never turns automatic posts on. */
 internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
     private val interrupted = InterruptedTopicDrafts()
@@ -135,9 +140,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
 
     fun back() {
         if (!snapshot().confirmBack(saved)) return discardTop()
-        dialog = AlertDialog.Builder(context).setTitle("変更を破棄しますか？")
-            .setNegativeButton("編集を続ける", null)
-            .setPositiveButton("破棄") { _, _ -> discardTop() }.show()
+        dialog = AlertDialog.Builder(context).showTopicDiscardDialog(::discardTop)
     }
 
     private fun discardTop() {
@@ -372,7 +375,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                 draft = draft.remove(topic)
                 dismissEditor()
                 render()
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun editListedHours(topic: String, initial: TopicHours) {
@@ -430,7 +433,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                     val updated = LocalTime.of(h, m)
                     value = if (i == 0) value.copy(start = updated) else value.copy(end = updated)
                     refresh()
-                }, time.hour, time.minute, true).apply { show() }
+                }, time.hour, time.minute, true).showWithTouchSounds()
             }
             sheet.place(view, x, 236, 268, 72)
         }
