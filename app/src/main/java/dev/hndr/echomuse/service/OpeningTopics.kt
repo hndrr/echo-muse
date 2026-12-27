@@ -42,6 +42,10 @@ internal data class OpeningTopics(
     val hours: Map<String, TopicHours> = emptyMap(),
     // Only Web chat reads these. The other conversation modes share names, never prompts.
     val messages: Map<String, String> = emptyMap(),
+    // Derived on read. Only an explicit save may accept a replacement selection.
+    val requiresReview: Boolean = false,
+    // Saving replaces both legacy sources, even when the active selection is usable.
+    val hasUnreadableLegacySelection: Boolean = false,
 ) {
     val choices get() = (presets + custom).distinct()
 
@@ -124,6 +128,7 @@ internal data class OpeningTopics(
     fun eligible(now: LocalTime) = pool.filter { hoursFor(it).includes(now) }
 
     fun messageAt(now: LocalTime, random: Random = Random.Default): String? {
+        if (requiresReview) return null
         val topic = when (mode) {
             OpeningMode.FREE -> return ChatInput.Invitation.START.message
             OpeningMode.FIXED -> fixed
@@ -145,6 +150,11 @@ internal data class OpeningTopics(
     companion object {
         const val NIGHT_TOPIC = BuildConfig.NIGHT_TOPIC
         const val MAX_LENGTH = 32
+
+        // Leave room for event metadata in the SDK's 256 KiB receive buffer.
+        private const val MESSAGE_BYTES = 240 * 1024
+        fun fitsMessage(text: String) = text.length <= MESSAGE_BYTES &&
+            JSONObject.quote(text).toByteArray(Charsets.UTF_8).size <= MESSAGE_BYTES
         val presets = listOf("ちょっといい話", "おいしい話", "恋の話", "もう大変！",
             "腹の立つ話", "映画や音楽", BuildConfig.EXTRA_TOPIC, NIGHT_TOPIC)
 
@@ -217,7 +227,7 @@ internal data class OpeningTopics(
                 }
             }
             json.put("messages", messages)
-            decode(json.toString()).takeIf { it.custom.containsAll(names) }
+            decode(json.toString()).takeIf { !it.requiresReview && it.custom.containsAll(names) }
         }.getOrNull()
 
         fun decode(raw: String?): OpeningTopics {
@@ -233,12 +243,17 @@ internal data class OpeningTopics(
                 }.toMap()
                 val choices = presets.toSet() + custom
                 val fixed = (json.opt("fixed") as? String)?.takeIf { it in choices }
-                val pool = json.getJSONArray("pool").strings().filter { it in choices }
+                val originalPool = json.getJSONArray("pool").strings()
+                val pool = originalPool.filter { it in choices }
                 val times = json.getJSONObject("hours")
                 val hours = choices.filter { times.has(it) }.associateWith { times.getJSONArray(it).window() }
                 val saved = OpeningTopics(OpeningMode.valueOf(json.getString("mode")), pool, fixed, custom, hours, prompts)
-                if (saved.valid) saved else saved.copy(mode = OpeningMode.FREE)
-            }.getOrElse { OpeningTopics() }
+                when {
+                    !saved.valid -> saved.copy(mode = OpeningMode.FREE, requiresReview = true)
+                    saved.mode == OpeningMode.RANDOM && pool != originalPool -> saved.copy(requiresReview = true)
+                    else -> saved
+                }
+            }.getOrElse { OpeningTopics(requiresReview = true) }
         }
     }
 }

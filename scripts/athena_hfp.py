@@ -7,6 +7,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,11 +52,18 @@ HAL_COPY = "/system/etc/echo-muse-athena-hfp.so"
 SYSCONFIG = "/system/etc/sysconfig/echo-muse-athena-hfp.xml"
 INIT = "/system/etc/init/echo-muse-athena-hfp.rc"
 PROFILE_XML = b"<config>\n" + HEADSET + b"</config>\n"
-INIT_RC = (
+INACTIVE_XML = b"<config/>\n"
+PROFILE_COPY = "/system/etc/echo-muse-athena-profile.xml"
+LEGACY_INIT_RC = (
     f"on post-fs && property:ro.product.device=athena && property:ro.vendor.build.fingerprint={VENDOR}\n"
     f"    mount none {HAL_COPY} {AUDIO.target} bind\n"
 ).encode()
-BOOT_FILES = {HAL_COPY: AUDIO.changed, SYSCONFIG: digest(PROFILE_XML), INIT: digest(INIT_RC)}
+# Android scans sysconfig even without our init rule. Keep the actual profile
+# outside that directory, bind both files from the same last-published rule.
+INIT_RC = LEGACY_INIT_RC + f"    mount none {PROFILE_COPY} {SYSCONFIG} bind\n".encode()
+BOOT_FILES = {HAL_COPY: AUDIO.changed, PROFILE_COPY: digest(PROFILE_XML),
+              SYSCONFIG: digest(INACTIVE_XML), INIT: digest(INIT_RC)}
+LEGACY_FILES = {HAL_COPY: PREVIOUS_HAL, SYSCONFIG: digest(PROFILE_XML), INIT: digest(LEGACY_INIT_RC)}
 BOOT_TEMPS = {path: "/system/etc/." + Path(path).name + ".new" for path in BOOT_FILES}
 
 
@@ -164,17 +173,34 @@ class Device:
         if self.state(item):
             self.shell("umount", "-l", item.target)
 
-    def restart(self, changed):
+    def restart(self, changed, reservation):
+        if not changed:
+            return
+        # The host can sleep for longer than the reservation at any time. Renew
+        # and restart in ONE device-side command so a resumed host cannot stop
+        # Android using an earlier acknowledgement.
+        renew = shlex.join(maintenance_command("renew", reservation))
+        script = [
+            "set -eu",
+            f"reply=$({renew})",
+            """case "$reply" in *'data="reserved"'*) ;; *) echo busy; exit 0 ;; esac""",
+        ]
         if PROFILE in changed:
-            # Android reads component overrides in system_server at startup.
-            # Stop the framework before restarting the HAL to avoid active clients.
-            try:
-                self.shell("stop")
-                self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
-            finally:
+            # system_server reads component overrides at startup.
+            script.extend(["trap 'start' EXIT", "stop"])
+        script.append("setprop ctl.restart vendor.audio-hal-2-0")
+        if PROFILE in changed:
+            script.extend(["start", "trap - EXIT"])
+        script.append("echo restarted")
+        try:
+            result = self.shell("sh", "-c", "\n".join(script))
+        except (subprocess.SubprocessError, OSError):
+            # Keep the host-side recovery if the connection or shell was lost.
+            if PROFILE in changed:
                 self.shell("start")
-        elif AUDIO in changed:
-            self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
+            raise
+        if result.splitlines()[-1:] != ["restarted"]:
+            raise ValueError("保守の予約を確認できません。待機画面で再実行してください")
 
 
 def pending_restarts(device):
@@ -197,9 +223,41 @@ def require_idle(device):
         raise ValueError("Echo Muse を待機画面に戻してから実行してください")
 
 
+def maintenance_command(operation, reservation):
+    return ("am", "broadcast", "-a", "dev.hndr.echomuse.ACTION_AUDIO_MAINTENANCE",
+            "-n", "dev.hndr.echomuse/.service.AdminCommandReceiver",
+            "--es", "operation", operation, "--es", "reservation", reservation)
+
+
+@contextmanager
+def audio_maintenance(device):
+    reservation = uuid.uuid4().hex
+
+    def update(operation):
+        reply = device.shell(*maintenance_command(operation, reservation))
+        if 'data="reserved"' not in reply:
+            raise ValueError("通話の停止を確認できません。Echo Muse を最新版に更新し、待機画面で再実行してください")
+
+    require_idle(device)
+    update("acquire")
+    try:
+        yield reservation
+    finally:
+        # A framework restart may have already destroyed the process holding
+        # the reservation. In the other cases it expires after two minutes.
+        try:
+            update("release")
+        except (ValueError, subprocess.SubprocessError, OSError):
+            print("保守の終了を確認できませんでした。通話の制限は最長2分で解除されます。", file=sys.stderr)
+
+
 def boot_files(device):
+    bound = False
     for row in device.shell("cat", "/proc/self/mountinfo").splitlines():
         fields = row.split()
+        if not bound and fields[3:5] == [PROFILE_COPY, SYSCONFIG] and " - ext4 " in row:
+            bound = True
+            continue
         if len(fields) >= 5 and (fields[4] in BOOT_FILES or fields[4] in BOOT_TEMPS.values()):
             raise ValueError("起動設定に別のマウントが重なっています。再起動後に確認してください")
     found = {}
@@ -209,9 +267,16 @@ def boot_files(device):
                               f'elif [ -e {path} ]; then sha256sum {path}; fi')
         if result:
             sha = result.split()[0]
-            if sha != expected and not (path == HAL_COPY and sha == PREVIOUS_HAL):
+            if path == SYSCONFIG and bound:
+                # Never modify this hidden mount point until after reboot.
+                if sha != BOOT_FILES[PROFILE_COPY] or PROFILE_COPY not in found:
+                    raise ValueError("起動時の通話プロファイルを確認できません")
+                sha = expected
+            if sha != expected and sha != LEGACY_FILES.get(path):
                 raise ValueError(f"既存のファイルが検証結果と一致しません  {path}")
             found[path] = sha
+    if bound and SYSCONFIG not in found:
+        raise ValueError("起動時の通話プロファイルが見つかりません")
     return found
 
 
@@ -237,7 +302,7 @@ def boot_mount(device):
     return None
 
 
-def system_transaction(paths, install, *, upgrade=False, leftovers=()):
+def system_transaction(paths, install, *, previous_files=None, leftovers=()):
     # Use a single bounded device-side transaction. No init file becomes visible
     # until the verified HAL and profile are in place. Remove init first on undo.
     lines = [
@@ -254,12 +319,19 @@ def system_transaction(paths, install, *, upgrade=False, leftovers=()):
                for tmp in BOOT_TEMPS.values() if tmp in leftovers]
     if install:
         lines.extend(cleanup)
+    previous_files = previous_files or {}
     for path in paths:
         sha = BOOT_FILES[path]
-        previous = upgrade and path == HAL_COPY
+        previous = previous_files.get(path)
+        if previous == sha:
+            previous = None
         if previous:
-            lines.extend([f"test ! -L {path}", f'echo "{PREVIOUS_HAL}  {path}" | sha256sum -c -'])
+            if previous != LEGACY_FILES.get(path):
+                raise ValueError("不明な起動設定です")
+            lines.extend([f"test ! -L {path}", f'echo "{previous}  {path}" | sha256sum -c -'])
         if install:
+            if path == INIT:
+                lines.append("sync")
             source = "/dev/" + Path(path).name
             tmp = BOOT_TEMPS[path]
             context = "vendor_file" if path == HAL_COPY else "system_file"
@@ -278,8 +350,10 @@ def system_transaction(paths, install, *, upgrade=False, leftovers=()):
             ])
         else:
             if not previous:
-                lines.append(f'echo "{sha}  {path}" | sha256sum -c -')
+                lines.extend([f"test ! -L {path}", f'echo "{sha}  {path}" | sha256sum -c -'])
             lines.append(f"rm {path}")
+            if path in (INIT, SYSCONFIG):
+                lines.append("sync")
     if not install:
         lines.extend(cleanup)
     return "\n".join(lines)
@@ -293,25 +367,33 @@ def configure_boot(device, install, found, leftovers=()):
     upgrade = found.get(HAL_COPY) == PREVIOUS_HAL
     pending = ([p for p, sha in BOOT_FILES.items() if found.get(p) != sha]
                if install else list(reversed(found)))
+    # The old XML was active by itself. Retire it before its init rule, even
+    # when a live HAL forces the rest of the uninstall to wait for a reboot.
+    legacy_xml = found.get(SYSCONFIG) == LEGACY_FILES[SYSCONFIG]
+    if legacy_xml:
+        pending.remove(SYSCONFIG)
+        pending.insert(0, SYSCONFIG)
     if not pending and not leftovers:
         print("起動設定の変更は不要です")
         return
     # Unlinking an active bind source (including via rename) leaves an open
     # deleted inode. This kernel then refuses to remount ext4 read-only.
-    if HAL_COPY in pending and HAL_COPY in found:
+    replacing = set(pending).intersection(found, (HAL_COPY, PROFILE_COPY))
+    if replacing:
         info = device.shell("cat", "/proc/self/mountinfo")
-        if any(row.split()[3:4] == [HAL_COPY] for row in info.splitlines()):
-            if INIT in found:
+        if any(fields[3] in replacing for fields in map(str.split, info.splitlines()) if len(fields) >= 5):
+            disable = ([SYSCONFIG] if legacy_xml else []) + ([INIT] if INIT in found else [])
+            if disable:
                 require_idle(device)
-                device.shell("sh", "-c", system_transaction([INIT], False))
+                device.shell("sh", "-c", system_transaction(disable, False, previous_files=found))
                 device.shell("grep", "-q", "^/dev/root / ext4 ro,", "/proc/mounts")
-                if boot_files(device) != {k: v for k, v in found.items() if k != INIT}:
+                if boot_files(device) != {k: v for k, v in found.items() if k not in disable}:
                     raise ValueError("起動設定の停止を確認できませんでした")
             action = "install" if install else "uninstall"
             raise ValueError(f"音声経路は使用中です。端末を再起動し、root ADB で {action} を再実行してください")
     if install and pending:
         device.state(PROFILE)
-        data = {SYSCONFIG: PROFILE_XML, INIT: INIT_RC}
+        data = {SYSCONFIG: INACTIVE_XML, PROFILE_COPY: PROFILE_XML, INIT: INIT_RC}
         if upgrade:
             data[HAL_COPY] = configure_playback(device.adb("exec-out", "cat", HAL_COPY))
         elif HAL_COPY in pending:
@@ -325,7 +407,7 @@ def configure_boot(device, install, found, leftovers=()):
                 local.write_bytes(data[path])
                 device.adb("push", str(local), "/dev/" + local.name)
     require_idle(device)
-    device.shell("sh", "-c", system_transaction(pending, install, upgrade=upgrade, leftovers=leftovers))
+    device.shell("sh", "-c", system_transaction(pending, install, previous_files=found, leftovers=leftovers))
     device.shell("grep", "-q", "^/dev/root / ext4 ro,", "/proc/mounts")
     if boot_files(device) != (BOOT_FILES if install else {}) or boot_leftovers(device):
         raise ValueError("起動設定の検証に失敗しました")
@@ -363,12 +445,18 @@ def run(device, action):
         setting = "一部のみ" if found else "なし"
         if found == BOOT_FILES:
             setting = "あり"
-        elif found.get(HAL_COPY) == PREVIOUS_HAL:
+        elif any(found.get(path) == sha for path, sha in LEGACY_FILES.items()):
             setting = "旧版"
         print("起動設定", setting)
         if deleted:
             print("更新済み・再起動待ちです。端末を再起動してください。")
         print("起動時の音声経路", {AUDIO.changed: "適用中", PREVIOUS_HAL: "旧版"}.get(live, "未適用"))
+        if action == "status" and found == BOOT_FILES:
+            info = device.shell("cat", "/proc/self/mountinfo")
+            bound = any(row.split()[3:5] == [PROFILE_COPY, SYSCONFIG] for row in info.splitlines())
+            print("起動時の通話プロファイル", "適用中" if bound else "未適用")
+            if bound != (live == AUDIO.changed):
+                print("起動設定の一部だけが有効です。端末を再起動し、両方の適用状況を確認してください。")
         if action != "status":
             raise ValueError("起動設定の解除には uninstall を使い、端末を再起動してください")
         return
@@ -391,30 +479,34 @@ def run(device, action):
     for item in pending:
         if desired:
             prepared[item] = prepare(item, device.adb("exec-out", "cat", item.target))
-    require_idle(device)
-    changed = []
-    try:
-        for item in pending:
-            # Record the obligation before the command: a lost reply does not
-            # tell us whether the mount change reached the device.
-            if item not in restart:
-                device.shell("mkdir", RESTART_MARKERS[item])
-                restart.append(item)
+    with audio_maintenance(device) as reservation:
+        # A second operator may have finished a change while we were preparing.
+        if any(device.state(item) != enabled for item, enabled in active.items()) or pending_restarts(device) != restart:
+            raise ValueError("準備中に音声設定が変わりました。状態を確認して再実行してください")
+        changed = []
+        try:
+            for item in pending:
+                # Record the obligation before the command: a lost reply does not
+                # tell us whether the mount change reached the device.
+                if item not in restart:
+                    device.shell("mkdir", RESTART_MARKERS[item])
+                    restart.append(item)
+                if desired:
+                    device.attach(item, prepared[item])
+                else:
+                    device.detach(item)
+                changed.append(item)
+                if device.state(item) != desired:
+                    raise ValueError("マウントの検証に失敗しました")
+        except Exception:
             if desired:
-                device.attach(item, prepared[item])
-            else:
-                device.detach(item)
-            changed.append(item)
-            if device.state(item) != desired:
-                raise ValueError("マウントの検証に失敗しました")
-    except Exception:
-        if desired:
-            for item in reversed(changed):
-                device.detach(item)
-        raise
-    device.restart(restart)
-    for item in restart:
-        device.shell("rmdir", RESTART_MARKERS[item])
+                for item in reversed(changed):
+                    device.detach(item)
+            raise
+        require_idle(device)
+        device.restart(restart, reservation)
+        for item in restart:
+            device.shell("rmdir", RESTART_MARKERS[item])
     print("設定を反映しました。サービス起動後に Bluetooth 音声でテストしてください。")
 
 

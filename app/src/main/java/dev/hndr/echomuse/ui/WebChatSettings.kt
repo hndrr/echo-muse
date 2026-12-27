@@ -25,13 +25,13 @@ internal enum class TalkMode(val title: Int) {
 internal class WebChatSettings(
     private val activity: Activity,
     private val notify: (String) -> Unit,
+    private val calls: CallPreferences = CallPreferences(activity),
     private val changed: () -> Unit,
 ) {
     private companion object {
         const val VOICE_NOTE_INFO = "発話ごとに音声メモを Muse に送り、録音が履歴に残ります。周囲の声も入ることがあります。途中の字幕は出ません。"
     }
 
-    private val calls = CallPreferences(activity)
     private val preferences = calls.prefs
     val available = calls.available
     val enabled get() = calls.webSelected
@@ -89,16 +89,20 @@ internal class WebChatSettings(
     }
 
     fun greet(enabled: Boolean) {
+        val title = "開始時に Muse から話しかける"
+        // An effective off value does not mean that off was saved.
+        if (!enabled) return choose(title, null) { key -> calls.setGreet(key, false) }
         val options = optionsFor(owner)
-        if (enabled == options.greet) return
+        if (options.topics.requiresReview) return notify(activity.getString(R.string.opening_topic_review_first))
+        if (options.greet) return
         val details = when (options.topics.mode) {
             OpeningMode.FREE -> "「${Invitation.START.message}」"
             OpeningMode.FIXED -> "毎回「${options.topics.fixed}」を使います。時間帯の制限はありません。"
             OpeningMode.RANDOM -> "今の時間に合う話題から1つ選びます。候補がない時間は送信しません。"
         }
-        choose("開始時に Muse から話しかける", if (!enabled) null else
+        choose(title,
             "Webチャットを開くと、話題の送信文か定型文を自動送信します。チャット履歴に残ります。\n\n$details") { key ->
-            preferences.edit().putBoolean("chat.$key.greet", enabled).apply()
+            calls.setGreet(key, true)
         }
     }
 

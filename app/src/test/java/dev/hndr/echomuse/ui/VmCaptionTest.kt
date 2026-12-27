@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.ui
 
+import dev.hndr.echomuse.R
 import dev.hndr.echomuse.service.WebChatReply
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -17,6 +18,12 @@ class VmCaptionTest {
     private val clip = WebChatReply("", listOf(flowOf(byteArrayOf(1))), fromNotice = true)
     private val preview = WebChatReply("短い返事", emptyList(), fromNotice = true)
     private val final = WebChatReply("短い返事。", emptyList())
+
+    @Test fun oversizedEventSuggestsCheckingHistoryBeforeRetrying() {
+        val error = IllegalArgumentException("Chat event exceeds 256 KiB")
+        assertEquals(R.string.web_chat_event_too_large, webChatReceiveError(IllegalStateException(error)))
+        assertEquals(R.string.web_chat_reply_error, webChatReceiveError(IllegalArgumentException()))
+    }
 
     @Test fun captionChangesInPlaceBeforeTheVoiceFinishes() = runBlocking {
         withTimeout(3000) {

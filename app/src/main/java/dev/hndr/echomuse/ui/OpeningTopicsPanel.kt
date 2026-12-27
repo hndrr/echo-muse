@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.text.InputFilter
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -15,6 +16,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import dev.hndr.echomuse.R
 import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.TopicHours
@@ -80,9 +82,10 @@ internal class OpeningTopicsPanel(
     private var draft = OpeningTopics()
     private var onSave: ((OpeningTopics) -> Boolean)? = null
     private var dialog: android.app.Dialog? = null
-    private var editor: View? = null
+    private val listPage = FrameLayout(context).apply { isFocusableInTouchMode = true }
+    private var editor: FrameLayout? = null
     private var readEditor: (() -> TopicEdit)? = null
-    private var hoursPanel: View? = null
+    private var hoursPanel: FrameLayout? = null
     private var readHours: (() -> HoursEdit)? = null
     private val grid = FrameLayout(context)
     private val scroll = ScrollView(context).apply { addView(grid) }
@@ -103,12 +106,29 @@ internal class OpeningTopicsPanel(
         setTextColor(0xFFC2CEE5.toInt())
     }
     private val note = context.label("", 17).apply { setTextColor(0xFFC2CEE5.toInt()) }
-    private val save: TextView = button("保存", SettingsButton.PRIMARY) {
-        if (draft.valid) {
-            // A chat can start before the next screen update reaches the panel.
-            if (onSave?.invoke(draft) == true) close() else interrupt()
+    private val save: TextView = button(context.getString(R.string.dialog_save), SettingsButton.PRIMARY) {
+        if (editor == null && hoursPanel == null && draft.valid) {
+            if (saved.requiresReview || saved.hasUnreadableLegacySelection) {
+                dialog = AlertDialog.Builder(context).setTitle(R.string.opening_topic_save_title)
+                    .setMessage(if (saved.requiresReview) R.string.opening_topic_save_warning
+                        else R.string.opening_topic_other_warning)
+                    .setNegativeButton(R.string.dialog_cancel, null)
+                    .setPositiveButton(R.string.dialog_save) { _, _ -> saveDraft() }.showWithTouchSounds()
+            } else saveDraft()
         }
     }
+
+    private fun saveDraft() {
+        // A chat can start before the next screen update reaches the panel.
+        if (onSave?.invoke(draft) == true) close() else interrupt()
+    }
+
+    // Keep hardware keyboard and D-pad navigation inside the visible sheet.
+    override fun focusSearch(focused: View, direction: Int): View {
+        val page = hoursPanel ?: editor ?: listPage
+        return FocusFinder.getInstance().findNextFocus(page, focused, direction) ?: focused
+    }
+
     private val modes: Map<OpeningMode, TextView> = OpeningMode.entries.associateWith { mode ->
         button(mode.label) {
             draft = draft.copy(mode = mode)
@@ -120,18 +140,19 @@ internal class OpeningTopicsPanel(
         visibility = GONE
         isClickable = true
         setBackgroundColor(0xFF11172E.toInt())
-        place(button("通話設定", SettingsButton.BACK) { back() }, 40, 19, 146, 52)
-        place(title, 200, 19, 176, 52)
-        place(switchPage, 408, 19, 177, 52)
-        place(add, 602, 19, 177, 52)
-        place(instructions, 40, 81, 880, 66)
-        place(save, 795, 19, 125, 52)
-        place(modes.getValue(OpeningMode.FREE), 40, 91, 180, 46)
-        place(modes.getValue(OpeningMode.RANDOM), 232, 91, 152, 46)
-        place(modes.getValue(OpeningMode.FIXED), 396, 91, 90, 46)
-        place(hint, 496, 81, 424, 66)
-        place(scroll, 40, 154, 880, 262)
-        place(note, 40, 424, 880, 46)
+        place(listPage, 0, 0, 960, 480)
+        listPage.place(button(context.getString(R.string.settings_calls), SettingsButton.BACK) { back() }, 40, 19, 146, 52)
+        listPage.place(title, 200, 19, 176, 52)
+        listPage.place(switchPage, 408, 19, 177, 52)
+        listPage.place(add, 602, 19, 177, 52)
+        listPage.place(instructions, 40, 81, 880, 66)
+        listPage.place(save, 795, 19, 125, 52)
+        listPage.place(modes.getValue(OpeningMode.FREE), 40, 91, 180, 46)
+        listPage.place(modes.getValue(OpeningMode.RANDOM), 232, 91, 152, 46)
+        listPage.place(modes.getValue(OpeningMode.FIXED), 396, 91, 90, 46)
+        listPage.place(hint, 496, 81, 424, 66)
+        listPage.place(scroll, 40, 154, 880, 262)
+        listPage.place(note, 40, 424, 880, 46)
     }
 
     fun show(key: String, topics: OpeningTopics, enabled: Boolean, manage: Boolean, saveTopics: (OpeningTopics) -> Boolean) {
@@ -141,9 +162,13 @@ internal class OpeningTopicsPanel(
         managing = pending?.managing ?: manage
         draft = pending?.topics ?: topics
         onSave = saveTopics
-        note.text = if (enabled) "開始時の話しかけはオンです。選ばれた話題の依頼文がチャット履歴に残ります。"
-            else "開始時の話しかけはオフです。保存後、通話設定でオンにすると使えます。"
+        note.setText(when {
+            topics.requiresReview -> R.string.opening_topic_paused
+            enabled -> R.string.opening_topic_enabled
+            else -> R.string.opening_topic_disabled
+        })
         visibility = VISIBLE
+        listPage.requestFocus()
         scroll.scrollTo(0, 0)
         render()
         if (pending?.edit != null) editTopic(input = pending.edit, pendingHours = pending.hours)
@@ -173,9 +198,11 @@ internal class OpeningTopicsPanel(
     }
 
     private fun dismissHours() {
-        hoursPanel?.let { removeView(it) }
+        val sheet = hoursPanel ?: return
+        removeView(sheet)
         hoursPanel = null
         readHours = null
+        (editor ?: listPage).apply { visibility = VISIBLE; requestFocus() }
     }
 
     private fun dismissEditor() {
@@ -184,6 +211,8 @@ internal class OpeningTopicsPanel(
             removeView(it)
             editor = null
             readEditor = null
+            listPage.visibility = VISIBLE
+            listPage.requestFocus()
         }
     }
 
@@ -315,6 +344,7 @@ internal class OpeningTopicsPanel(
             isFocusableInTouchMode = true
             setBackgroundColor(0xFF11172E.toInt())
         }
+        listPage.visibility = INVISIBLE
         editor = sheet
         place(sheet, 0, 0, 960, 480)
         sheet.requestFocus()
@@ -350,6 +380,8 @@ internal class OpeningTopicsPanel(
             val topic = name.text.toString().trim()
             when {
                 topic.isBlank() -> name.error = "表示名を入力してください"
+                !OpeningTopics.fitsMessage(message.text.toString().trim()) ->
+                    message.error = context.getString(R.string.opening_message_too_long)
                 topic != original && topic in draft.choices ->
                     name.error = "この表示名は使用中です"
                 else -> {
@@ -365,12 +397,18 @@ internal class OpeningTopicsPanel(
                 40, y, 140, 54)
         }
         caption("表示名", 93)
-        sheet.place(name, 186, 93, 734, 54)
+        sheet.place(name, 186, 93, 512, 54)
+        // Keep this action above the landscape IME, including while adjustPan
+        // scrolls the last line of the message into view.
+        sheet.place(button(context.getString(R.string.opening_hide_keyboard)) {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+            sheet.requestFocus()
+        }, 712, 93, 208, 54)
         caption("送信文", 164)
         sheet.place(context.label("任意", 17).apply {
             setTextColor(SettingsColors.muted)
             gravity = Gravity.START
-        }, 40, 211, 130, 36)
+        }, 40, 205, 130, 32)
         sheet.place(message, 186, 164, 734, 116)
         sheet.place(context.label("この話題で始めると入力した文をそのまま送信し、履歴に残します。", 18).apply {
             setTextColor(SettingsColors.muted)
@@ -431,8 +469,11 @@ internal class OpeningTopicsPanel(
             isClickable = true
             setBackgroundColor(0xFF11172E.toInt())
         }
+        (editor ?: listPage).visibility = INVISIBLE
         hoursPanel = sheet
+        sheet.isFocusableInTouchMode = true
         place(sheet, 0, 0, 960, 480)
+        sheet.requestFocus()
         sheet.place(button("話題", SettingsButton.BACK) { back() }, 40, 22, 126, 52)
         sheet.place(context.label("「${topicLabel(topic)}」の時間帯", 25, true).apply {
             contentDescription = "「$topic」の時間帯"

@@ -36,9 +36,12 @@ class OpeningTopicsTest {
             fixed = "もしも話", custom = listOf(general, "旅"),
             hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING, "今の気分" to TopicHours.NIGHT),
         )
-        val expected = random.copy(custom = previous.custom, hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
+        val expected = random.copy(custom = previous.custom, requiresReview = true,
+            hours = mapOf(general to TopicHours.DAY, "旅" to TopicHours.MORNING))
         assertEquals(1, OpeningTopics.decode(previous.encode()).choices.count { it == general })
-        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        val migrated = OpeningTopics.decode(previous.encode())
+        assertEquals(expected, migrated)
+        assertNull(migrated.messageAt(LocalTime.MIDNIGHT))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
             OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),
@@ -55,9 +58,11 @@ class OpeningTopicsTest {
             custom = listOf("恋の話", "旅"),
             hours = mapOf("恋バナ" to TopicHours.NIGHT, "恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING),
         )
-        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = previous.custom,
+        val expected = OpeningTopics(OpeningMode.RANDOM, pool = kept, custom = previous.custom, requiresReview = true,
             hours = mapOf("恋の話" to TopicHours.DAY, "旅" to TopicHours.MORNING))
-        assertEquals(expected, OpeningTopics.decode(previous.encode()))
+        val migrated = OpeningTopics.decode(previous.encode())
+        assertEquals(expected, migrated)
+        assertNull(migrated.messageAt(LocalTime.MIDNIGHT))
         assertEquals(expected.copy(mode = OpeningMode.FREE),
             OpeningTopics.decode(previous.copy(mode = OpeningMode.FIXED).encode()))
         assertEquals(expected.copy(mode = OpeningMode.FREE, pool = emptyList()),
@@ -128,6 +133,20 @@ class OpeningTopicsTest {
             assertEquals(before.fixed, after.fixed)
             assertEquals(before.messageAt(LocalTime.NOON), after.messageAt(LocalTime.NOON))
         }
+    }
+
+    @Test fun oversizedSavedMessageIsRetainedButNotSent() {
+        assertTrue(OpeningTopics.fitsMessage("あ".repeat(81919)))
+        assertFalse(OpeningTopics.fitsMessage("あ".repeat(81920)))
+        assertFalse(OpeningTopics.fitsMessage("\"".repeat(122880)))
+        val value = "あ".repeat(100000)
+        val topics = OpeningTopics().editCustom(null, "旅", value, TopicHours.ALL).toggle("旅")
+        val options = WebChatOptions(greet = true, topics = OpeningTopics.decode(topics.encode()))
+        assertEquals(value, options.topics.messages["旅"])
+        val chat = WebChatSession("a", options = options)
+        assertTrue(chat.openingTooLong)
+        assertFalse(chat.canGreet)
+        assertNull(chat.openingMessage)
     }
 
     @Test fun customMessageSurvivesSavingRenamingAndTimeChanges() {
@@ -273,7 +292,7 @@ class OpeningTopicsTest {
 
     @Test fun oldSettingsKeepTheOriginalGreeting() {
         assertEquals(OpeningTopics(), OpeningTopics.decode(null))
-        assertEquals(OpeningTopics(), OpeningTopics.decode("invalid"))
+        assertTrue(OpeningTopics.decode("invalid").requiresReview)
         assertEquals(ChatInput.Invitation.START.message, OpeningTopics().messageAt(LocalTime.NOON))
         assertFalse(OpeningTopics().copy(mode = OpeningMode.RANDOM).valid)
         assertFalse(OpeningTopics().copy(mode = OpeningMode.FIXED).valid)
