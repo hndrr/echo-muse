@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from athena_hfp import (AUDIO, BOOT_FILES, BOOT_TEMPS, HAL_COPY, INIT, INIT_RC, PREVIOUS_HAL, PROFILE,
-                        PROFILE_XML, RESTART_MARKERS, SYSCONFIG, VENDOR, Device, boot_mount,
+                        INACTIVE_XML, LEGACY_FILES, PROFILE_COPY, PROFILE_XML, RESTART_MARKERS, SYSCONFIG, VENDOR, Device, boot_mount,
                         boot_files, configure_boot, configure_playback, mounted,
                         prepare, require_idle, route_i2s, run,
                         system_transaction)
@@ -44,16 +44,16 @@ class AthenaHfpTest(unittest.TestCase):
 
     def test_upgrade_rechecks_old_copy_and_only_replaces_that_file(self):
         device = Mock(spec=Device)
-        device.shell.side_effect = ["", PREVIOUS_HAL, BOOT_FILES[SYSCONFIG], BOOT_FILES[INIT]]
+        device.shell.side_effect = ["", PREVIOUS_HAL, BOOT_FILES[PROFILE_COPY], BOOT_FILES[SYSCONFIG], BOOT_FILES[INIT]]
         found = boot_files(device)
         self.assertEqual(found, {**BOOT_FILES, HAL_COPY: PREVIOUS_HAL})
-        script = system_transaction([HAL_COPY], True, upgrade=True)
+        script = system_transaction([HAL_COPY], True, previous_files=found)
         self.assertLess(script.index(PREVIOUS_HAL), script.index("cp "))
         self.assertLess(script.index(AUDIO.changed), script.index("mv "))
         self.assertNotIn(AUDIO.target, script)
         self.assertNotIn(f"rm {HAL_COPY}", script)
         self.assertNotIn(f"rm -f {HAL_COPY}", script)
-        self.assertIn(PREVIOUS_HAL, system_transaction([HAL_COPY], False, upgrade=True))
+        self.assertIn(PREVIOUS_HAL, system_transaction([HAL_COPY], False, previous_files=found))
 
     def test_unknown_vendor_or_sysconfig_is_untouched(self):
         for item in (PROFILE, AUDIO):
@@ -142,6 +142,8 @@ class AthenaHfpTest(unittest.TestCase):
 
             def shell(*args):
                 if args[0] == "am":
+                    if "reservation" in args:
+                        return 'data="reserved"'
                     return f'data="{state}"'
                 if args[0] == "mkdir":
                     markers.add(args[1])
@@ -193,6 +195,47 @@ class AthenaHfpTest(unittest.TestCase):
         run(done, "apply")
         self.assertNotIn(call("stop"), done.shell.call_args_list)
 
+    @patch("athena_hfp.prepare", return_value=b"verified")
+    def test_new_call_or_expired_reservation_prevents_restart(self, _):
+        for action in ("apply", "restore"):
+            for reason in ("busy", "expired"):
+                with self.subTest(action=action, reason=reason):
+                    connect, _, markers = self.ram_device(action == "restore")
+                    device = connect()
+                    original = device.shell.side_effect
+                    reservations = []
+
+                    def changed(*args):
+                        if "reservation" in args:
+                            reservations.append((args[-4], args[-1]))
+                            if reason == "expired" and "renew" in args:
+                                return 'data="busy"'
+                        elif args[0] == "am" and reservations and reason == "busy":
+                            return 'data="call"'
+                        return original(*args)
+
+                    device.shell.side_effect = changed
+                    with self.assertRaises(ValueError):
+                        run(device, action)
+                    self.assertNotIn(call("stop"), device.shell.call_args_list)
+                    self.assertEqual(len({key for _, key in reservations}), 1)
+                    self.assertEqual(reservations[0][0], "acquire")
+                    self.assertEqual(reservations[-1][0], "release")
+                    self.assertTrue(markers)
+                    run(connect(), action)
+                    self.assertFalse(markers)
+
+    @patch("athena_hfp.prepare", return_value=b"verified")
+    def test_no_reservation_support_does_not_touch_mounts(self, _):
+        connect, _, markers = self.ram_device(False)
+        device = connect()
+        original = device.shell.side_effect
+        device.shell.side_effect = lambda *args: "result=0" if "reservation" in args else original(*args)
+        with self.assertRaisesRegex(ValueError, "最新版"):
+            run(device, "apply")
+        device.attach.assert_not_called()
+        self.assertFalse(markers)
+
     def test_partial_restore_retries_framework_restart_even_when_only_audio_remains(self):
         connect, active, markers = self.ram_device(True)
         first = connect()
@@ -228,8 +271,9 @@ class AthenaHfpTest(unittest.TestCase):
     @patch("athena_hfp.prepare", return_value=b"verified")
     def test_partial_failure_undoes_only_new_mounts(self, _):
         device = Mock(spec=Device)
-        device.state.side_effect = [False, False, True]
-        device.shell.side_effect = lambda *args: 'data="listening"' if args[0] == "am" else ""
+        device.state.side_effect = [False, False, False, False, True]
+        device.shell.side_effect = lambda *args: ('data="reserved"' if "reservation" in args else
+                                                  'data="listening"' if args[0] == "am" else "")
         device.attach.side_effect = [None, OSError()]
         with self.assertRaises(OSError):
             run(device, "apply")
@@ -243,10 +287,13 @@ class AthenaHfpTest(unittest.TestCase):
         self.assertEqual(entry.get("package"), "com.android.bluetooth")
         self.assertEqual(entry.find("component").attrib,
                          {"class": "com.android.bluetooth.hfp.HeadsetService", "enabled": "true"})
-        trigger, mount = INIT_RC.decode().splitlines()
+        trigger, mount, profile = INIT_RC.decode().splitlines()
         self.assertIn("on post-fs && property:ro.product.device=athena", trigger)
         self.assertIn(VENDOR, trigger)
         self.assertEqual(mount.split(), ["mount", "none", HAL_COPY, AUDIO.target, "bind"])
+
+        self.assertEqual(profile.split(), ["mount", "none", PROFILE_COPY, SYSCONFIG, "bind"])
+        self.assertIsNone(ElementTree.fromstring(INACTIVE_XML).find("component-override"))
 
     def test_unknown_file_prevents_install_and_removal(self):
         device = Mock(spec=Device)
@@ -329,9 +376,9 @@ mount() {
             self.assertIn("clean", result.stdout)
             self.assertFalse(installed.exists())
             self.assertFalse(tmp.exists())
-            staged.write_bytes(PROFILE_XML)
+            staged.write_bytes(INACTIVE_XML)
             self.assertEqual(execute(True).returncode, 0)
-            self.assertEqual(installed.read_bytes(), PROFILE_XML)
+            self.assertEqual(installed.read_bytes(), INACTIVE_XML)
             self.assertEqual(execute(False).returncode, 0)
             self.assertFalse(installed.exists())
             tmp.write_bytes(b"interrupted")
@@ -342,7 +389,7 @@ mount() {
             tmp.symlink_to(staged)
             self.assertNotEqual(execute(False, [BOOT_TEMPS[SYSCONFIG]]).returncode, 0)
             self.assertTrue(tmp.is_symlink())
-            self.assertEqual(staged.read_bytes(), PROFILE_XML)
+            self.assertEqual(staged.read_bytes(), INACTIVE_XML)
 
     def test_status_and_uninstall_find_orphan_even_without_installed_files(self):
         device = Mock(spec=Device)
@@ -379,8 +426,49 @@ mount() {
             configure_boot(device, True, {})
         device.adb.assert_not_called()
 
+    def test_interrupted_boot_update_never_publishes_the_profile_alone(self):
+        for installing in (True, False):
+            files = set() if installing else set(BOOT_FILES)
+            script = system_transaction(BOOT_FILES if installing else reversed(BOOT_FILES), installing)
+            for line in script.splitlines():
+                if line.startswith("mv "):
+                    files.add(line.split()[-1])
+                elif line.startswith("rm "):
+                    files.remove(line.split()[-1])
+                if INIT in files:
+                    self.assertEqual(files, set(BOOT_FILES))
+                if SYSCONFIG in files:
+                    self.assertNotEqual(BOOT_FILES[SYSCONFIG], LEGACY_FILES[SYSCONFIG])
+            self.assertEqual(files, set(BOOT_FILES) if installing else set())
+
+    def test_legacy_profile_is_disabled_before_removing_old_rule(self):
+        device = Mock(spec=Device)
+        info = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
+        device.shell.side_effect = ["disabled", info, 'data="disabled"', "", ""]
+        found = {**LEGACY_FILES, HAL_COPY: AUDIO.changed}
+        with patch("athena_hfp.boot_files", return_value={HAL_COPY: AUDIO.changed}), self.assertRaisesRegex(ValueError, "再起動"):
+            configure_boot(device, False, found)
+        script = device.shell.call_args_list[-2].args[-1]
+        self.assertLess(script.index("rm " + SYSCONFIG), script.index("rm " + INIT))
+        self.assertIn(LEGACY_FILES[SYSCONFIG], script)
+        self.assertIn(LEGACY_FILES[INIT], script)
+
+    def test_only_one_known_active_profile_bind_is_accepted(self):
+        device = Mock(spec=Device)
+        info = f"60 22 179:21 {PROFILE_COPY} {SYSCONFIG} ro - ext4 /dev/root ro"
+        active = {**BOOT_FILES, SYSCONFIG: BOOT_FILES[PROFILE_COPY]}
+        device.shell.side_effect = [info, *active.values()]
+        self.assertEqual(boot_files(device), BOOT_FILES)
+        for invalid in (info + "\n" + info, info.replace(PROFILE_COPY, "/other")):
+            device.shell.side_effect = [invalid]
+            with self.assertRaises(ValueError):
+                boot_files(device)
+        device.shell.side_effect = [info, *BOOT_FILES.values()]
+        with self.assertRaises(ValueError):
+            boot_files(device)
+
     def test_order_and_restore_read_only_on_exit(self):
-        self.assertEqual(list(BOOT_FILES), [HAL_COPY, SYSCONFIG, INIT])
+        self.assertEqual(list(BOOT_FILES), [HAL_COPY, PROFILE_COPY, SYSCONFIG, INIT])
         install = system_transaction(BOOT_FILES, True)
         undo = system_transaction(reversed(BOOT_FILES), False)
         self.assertLess(install.index("mv "), install.index("mv /system/etc/.echo-muse-athena-hfp.rc"))
@@ -415,7 +503,7 @@ mount() {
         info = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
         for install, sha in ((True, PREVIOUS_HAL), (False, AUDIO.changed)):
             found = {**BOOT_FILES, HAL_COPY: sha}
-            remaining = {HAL_COPY: sha, SYSCONFIG: found[SYSCONFIG]}
+            remaining = {p: value for p, value in found.items() if p != INIT}
             device = Mock(spec=Device)
             responses = ["disabled"] + ([VENDOR] if install else []) + [info]
             device.shell.side_effect = responses + ['data="listening"', "", ""]
