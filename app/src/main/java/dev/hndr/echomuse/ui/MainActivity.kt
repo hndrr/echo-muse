@@ -306,6 +306,7 @@ class MainActivity : Activity() {
     // Standby views
     private lateinit var micState: TextView
     private lateinit var talk: TextView
+    private val standbyLayout by lazy { StandbyLayout(canvasHeight) }
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
@@ -845,13 +846,16 @@ class MainActivity : Activity() {
             alpha = 0f
         }
         place(shade, 240, 0, 720, canvasHeight)
-        val panel = FrameLayout(context).apply { clipChildren = false }
-        addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, 480, Gravity.CENTER))
+        val layout = standbyLayout
+        val panel = FrameLayout(context)
+        addView(panel, MATCH_PARENT, MATCH_PARENT)
+        val header = FrameLayout(context)
+        panel.place(header, layout.side, layout.edge, layout.columnWidth, layout.headerHeight)
         val brand = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             accountName = label("Echo Muse", 22, true).apply {
                 icon(R.drawable.ic_wave, 32, mint)
-                maxWidth = 150
+                maxWidth = 194
                 isSingleLine = true
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 contentDescription = "アカウントを切り替える"
@@ -861,30 +865,30 @@ class MainActivity : Activity() {
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 241, 54)
+        header.place(brand, 0, 0, 241, 54)
         chatLabel = label("", 17, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(SettingsColors.muted)
         }
-        panel.place(chatLabel, 44, 81, 426, 24)
+        header.place(chatLabel, 4, 56, 430, 24)
         alarmButton = roundButton(R.drawable.ic_alarm, "アラーム") { alarmPanel.showList() }
-        panel.place(alarmButton, 288, 28, 54, 54)
+        header.place(alarmButton, 248, 0, 54, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, "夜間モード") { EchoMuseRuntime.toggleNightDim() }
-        panel.place(standbyNightBtn, 356, 28, 54, 54)
+        header.place(standbyNightBtn, 316, 0, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, "設定") {
             walk.stop()
             openSettings()
         }
-        panel.place(gear, 424, 28, 54, 54)
+        header.place(gear, 384, 0, 54, 54)
         val clock = FrameLayout(context).apply {
-            clockTextView = label("", 144).apply {
+            clockTextView = label("", layout.timeSize).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
                 letterSpacing = -0.04f
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
-            place(clockTextView, 0, 0, 420, 170)
+            place(clockTextView, 0, 0, layout.columnWidth, layout.summaryTop)
             dateTextView = label("", 23).apply {
                 background = roundedBg(0x550B142C, 29f, 0x30FFFFFF, 1)
                 icon(R.drawable.ic_calendar, 25, mint)
@@ -892,28 +896,26 @@ class MainActivity : Activity() {
                 isSingleLine = true
                 setOnClickListener { calendarPanel.open(uiScope, ::requestCalendarAccess) }
             }
-            place(dateTextView, 9, 151, 222, 58)
-            place(weatherPanel.summary, 238, 151, 202, 58)
+            place(dateTextView, 5, layout.summaryTop, 226, 58)
+            place(weatherPanel.summary, 241, layout.summaryTop, 202, 58)
             weatherPanel.summary.setOnClickListener { weatherPanel.open(uiScope) }
             pinnedNoticeView = label("", 17).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
-            place(pinnedNoticeView, 9, 209, 426, 47)
+            place(pinnedNoticeView, 5, layout.summaryTop + 60, layout.columnWidth, 48)
         }
-        panel.place(clock, 35, 105, 440, 256)
-        clock.pivotY = 105f
-        clock.pivotX = 172f
-        val portrait = FrameLayout(context).apply { clipChildren = false }
-        panel.place(portrait, 496, 16, 448, 448)
+        panel.place(clock, layout.side - 5, layout.clockTop, layout.columnWidth + 5, layout.clockHeight)
+        val portrait = FrameLayout(context)
+        panel.place(portrait, layout.portraitLeft, layout.portraitTop, layout.portraitWidth, layout.portraitHeight)
         // Leaves room for the badges on the outer side.
         standbyCircle = FrameLayout(context).apply {
             background = roundedBg(0x17FFFFFF, 196f)
             pivotX = 0f
             pivotY = 196f
         }
-        portrait.place(standbyCircle, 0, 28, 392, 392)
+        portrait.place(standbyCircle, 0, layout.circleTop, layout.circleSize, layout.circleSize)
         val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 187f) }
         standbyCircle.place(rim, 9, 9, 374, 374)
         standbyPrimaryCard = CharacterCard(context, uiScope, ::neighborAccount,
@@ -933,6 +935,8 @@ class MainActivity : Activity() {
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
             setPadding(44, 0, 44, 0)
+            maxLines = 7
+            ellipsize = TextUtils.TruncateAt.END
         }
         standbyPrimaryCard.content.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
         updates?.let {
@@ -942,14 +946,14 @@ class MainActivity : Activity() {
         }
         // The badges sit in the corners outside the circle, on the outer side of the screen.
         standbyAccounts = RoundButtons(context)
-        portrait.addView(standbyAccounts, MATCH_PARENT, MATCH_PARENT)
+        portrait.place(standbyAccounts, layout.badgeLeft, 0, layout.badgeSize, layout.portraitHeight)
         talk = label("", 25, true).apply {
             setTextColor(ink)
         }
-        portrait.place(household.badge, 82, 395, 228, 48)
+        portrait.place(household.badge, (layout.portraitWidth - 228) / 2, layout.householdTop, 228, 48)
         household.attachPortrait(standbyPrimaryCard)
         val actions = FrameLayout(context)
-        actions.place(talk, 0, 0, 438, 74)
+        actions.place(talk, 0, 0, layout.columnWidth, layout.actionsHeight)
         duoButton = label("キャラトーク", 21, true).apply {
             background = roundedBg(0xDD27355C.toInt(), 37f, 0x88C7D5FF.toInt(), 2)
             setOnClickListener {
@@ -960,9 +964,10 @@ class MainActivity : Activity() {
                 duoSetup.open(EchoMuseRuntime.selectedAccount(), otherAccounts)
             }
         }
-        actions.place(duoButton, 252, 0, 186, 74)
-        panel.place(actions, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, standbyCircle, standbyAccounts, clock, actions, listOf(gear, standbyNightBtn, alarmButton, brand, chatLabel))
+        actions.place(duoButton, 252, 0, 186, layout.actionsHeight)
+        panel.place(actions, layout.side, layout.actionsTop, layout.columnWidth, layout.actionsHeight)
+        walk = StandbyMotion(layout, panel, lake, shade, portrait, standbyCircle, standbyAccounts,
+            household.badge, clock, actions, header)
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1230,24 +1235,21 @@ class MainActivity : Activity() {
         shownAccountsKey = key
         showBadgeReaches = emptyList()
         otherAccounts = EchoMuseRuntime.otherAccounts()
-        // Without badges the character fills the whole space.
-        val scale = if (otherAccounts.isEmpty()) 448f / 392 else 1f
-        standbyCircle.scaleX = scale
-        standbyCircle.scaleY = scale
+        val size = standbyLayout.badgeSize
         walk.badgesShown = otherAccounts.isNotEmpty()
         standbyAccounts.removeAllViews()
         fun badge(account: PairingAccount, y: Int) {
             val name = account.label()
-            val avatar = AccountAvatar(this, 116, animated = true).apply {
+            val avatar = AccountAvatar(this, size, animated = true).apply {
                 show(account, uiScope)
                 setOnClickListener {
                     standbyPrimaryCard.cancelSwipe() // The last choice wins.
                     EchoMuseRuntime.switchAccount(account)
                 }
             }
-            standbyAccounts.place(avatar, 332, y, 116, 116)
+            standbyAccounts.place(avatar, 0, y, size, size)
             val mark = ImageView(this).apply { setPadding(6, 6, 6, 6) }
-            standbyAccounts.place(mark, 412, y + 80, 36, 36)
+            standbyAccounts.place(mark, size - 36, if (y == 0) 0 else y + size - 36, 36, 36)
             val showReach = { state: EchoMuseUiState ->
                 val reach = state.reachOf(account)
                 avatar.showReach(reach)
@@ -1265,14 +1267,14 @@ class MainActivity : Activity() {
             showReach(st)
             showBadgeReaches += showReach
         }
-        otherAccounts.firstOrNull()?.let { badge(it, 332) }
+        otherAccounts.firstOrNull()?.let { badge(it, standbyLayout.badgeBottom) }
         if (otherAccounts.size == 2) badge(otherAccounts[1], 0)
         if (otherAccounts.size > 2) {
             standbyAccounts.place(label("+${otherAccounts.size - 1}", 38, true).apply {
                 background = roundedBg(0xB50B142C.toInt(), 58f, mint, 3)
                 contentDescription = "ほかのアカウントを選ぶ"
                 setOnClickListener { showAccounts() }
-            }, 332, 0, 116, 116)
+            }, 0, 0, size, size)
         }
     }
 
@@ -1769,7 +1771,7 @@ class MainActivity : Activity() {
         if (talk.text != caption || talk.tag != split) {
             talk.tag = split
             duoButton.visibility = if (split) View.VISIBLE else View.GONE
-            talk.layoutParams = talk.layoutParams.apply { width = if (split) 240 else 438 }
+            talk.layoutParams = talk.layoutParams.apply { width = if (split) 240 else standbyLayout.columnWidth }
             talk.requestLayout()
             talk.text = caption
             val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 0 else if (split) 8 else 109
@@ -1781,7 +1783,7 @@ class MainActivity : Activity() {
         }
         if (micState.tag != muted) {
             micState.tag = muted
-            accountName.maxWidth = if (muted) 112 else 150
+            accountName.maxWidth = if (muted) 112 else 194
             micState.text = if (muted) "マイクOFF" else ""
             micState.contentDescription = if (muted) "マイクOFF" else "マイクON"
             micState.setTextColor(0xFFFF949A.toInt())
