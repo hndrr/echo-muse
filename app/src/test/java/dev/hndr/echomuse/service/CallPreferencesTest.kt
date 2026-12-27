@@ -164,8 +164,8 @@ class CallPreferencesTest {
             hours = mapOf("空の旅" to TopicHours.MORNING))
         val side = """{ "hours": {"空の旅":["05:00:00","11:00"]}, "custom": [],
             "pool": ["空の旅","星の旅"], "mode":"RANDOM" }"""
-        assertTrue(legacyGreet(main.encode(), side))
-        assertTrue(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
+        assertFalse(legacyGreet(main.encode(), side))
+        assertFalse(legacyGreet(main.encode(), main.copy(pool = main.pool.reversed()).encode()))
         assertTrue(newCalls().optionsFor("a").greet)
         assertEquals(true, values["chat.a.greet"])
         assertEquals("星を探そう。", newCalls("").optionsFor("a").topics.messages["星の旅"])
@@ -199,16 +199,50 @@ class CallPreferencesTest {
         }
     }
 
-    @Test fun missingOrUnreadableLegacySettingsKeepTheOldEqualityRule() {
+    @Test fun identicalInvalidSettingsDoNotAuthorizeTheFallback() {
         val defaults = OpeningTopics().encode()
         assertTrue(legacyGreet(null, null))
         assertFalse(legacyGreet(null, defaults))
         assertFalse(legacyGreet(defaults, null))
-        assertTrue(legacyGreet("bad", "bad"))
+        assertFalse(legacyGreet("bad", "bad"))
         assertFalse(legacyGreet("bad", "broken"))
         assertFalse(legacyGreet(defaults, "{}"))
         assertFalse(legacyGreet(defaults, OpeningTopics(OpeningMode.FIXED).encode()))
         assertFalse(legacyGreet(defaults, org.json.JSONObject(defaults).put("messages", 1).toString()))
+    }
+
+    @Test fun missingNightPresetCannotSendAtNoonAndCanStillBeImported() {
+        val night = OpeningTopics().toggle("星の旅").encode()
+        assertFalse(legacyGreet(night, night))
+        val blocked = newCalls("").optionsFor("a").topics
+        assertTrue(blocked.requiresReview)
+        assertNull(blocked.messageAt(java.time.LocalTime.NOON))
+        assertEquals(night, values["openingTopics.a.false"])
+        val restored = newCalls().optionsFor("a")
+        assertTrue(restored.greet)
+        assertNull(restored.topics.messageAt(java.time.LocalTime.NOON))
+        assertEquals("星を探そう。", restored.topics.messageAt(java.time.LocalTime.MIDNIGHT))
+        assertFalse(values.containsKey("greet.a.false"))
+        assertFalse(values.containsKey("greet.a.true"))
+        assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
+    @Test fun acceptingReplacementDoesNotEnableItOrLeaveRollbackConsent() {
+        val mixed = OpeningTopics().toggle("星の旅").toggle("映画や音楽").encode()
+        assertFalse(legacyGreet(mixed, mixed))
+        val calls = newCalls("")
+        calls.saveTopics("a", calls.optionsFor("a").topics)
+        assertFalse(calls.optionsFor("a").topics.requiresReview)
+        assertFalse(calls.optionsFor("a").greet)
+        assertFalse(values.containsKey("greet.a.false"))
+        assertFalse(values.containsKey("greet.a.true"))
+        // An earlier shared-settings release would have left these behind.
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        values["chat.a.greet"] = true
+        assertTrue(calls.optionsFor("a").greet)
+        assertFalse(values.containsKey("greet.a.false"))
+        assertFalse(values.containsKey("greet.a.true"))
     }
 
     @Test fun conflictingLegacyConsentNeverExpandsAutomaticPosts() {
@@ -223,7 +257,9 @@ class CallPreferencesTest {
         assertEquals(0, initial.nudgeSeconds)
         values["greet.a.false"] = true
         assertFalse(calls.optionsFor("a").greet) // Different opening topics.
-        values["openingTopics.a.true"] = previous
+        val known = OpeningTopics().toggle("映画や音楽").encode()
+        values["openingTopics.a.false"] = known
+        values["openingTopics.a.true"] = known
         values["shortVoiceHint.a.true"] = true
         values["nudge.a.true"] = 10
         val options = calls.optionsFor("a")

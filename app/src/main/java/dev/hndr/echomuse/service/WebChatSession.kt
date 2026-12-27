@@ -61,8 +61,13 @@ class WebChatSession internal constructor(
     @Volatile private var first = true
     @Volatile private var afterSpeech = false
     // Freeze the selection on open, including across a page reload or a time boundary.
-    internal val openingMessage = if (mode == ChatMode.CHAT && options.greet)
-        options.topics.messageAt(openedAt) else null
+    internal val openingMessage: String?
+    internal val openingTooLong: Boolean
+    init {
+        val selected = if (mode == ChatMode.CHAT && options.greet) options.topics.messageAt(openedAt) else null
+        openingTooLong = selected != null && !OpeningTopics.fitsMessage(selected)
+        openingMessage = selected?.takeUnless { openingTooLong }
+    }
     internal val canGreet get() = openingMessage != null && first
     internal val canNudge get() = mode == ChatMode.CHAT && options.nudgeSeconds > 0 && afterSpeech
 

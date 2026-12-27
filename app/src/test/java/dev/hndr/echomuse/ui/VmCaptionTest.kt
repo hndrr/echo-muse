@@ -18,6 +18,12 @@ class VmCaptionTest {
     private val preview = WebChatReply("短い返事", emptyList(), fromNotice = true)
     private val final = WebChatReply("短い返事。", emptyList())
 
+    @Test fun oversizedEventSuggestsCheckingHistoryBeforeRetrying() {
+        val error = IllegalArgumentException("Chat event exceeds 256 KiB")
+        assertTrue(webChatReceiveError(IllegalStateException(error)).contains("履歴"))
+        assertTrue(webChatReceiveError(IllegalArgumentException()).contains("送信済みの可能性"))
+    }
+
     @Test fun captionChangesInPlaceBeforeTheVoiceFinishes() = runBlocking {
         withTimeout(3000) {
             val replies = Channel<WebChatReply>(4)

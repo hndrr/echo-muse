@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 // Some devices expose the SCO input only after a connection is requested.
@@ -32,6 +33,18 @@ internal fun Context.hasHeadsetInput(scoInput: Boolean): Boolean {
         checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     return headsetAvailable(scoInput, canReadProfile) {
         getSystemService(BluetoothManager::class.java)?.adapter?.getProfileConnectionState(BluetoothProfile.HEADSET)
+    }
+}
+
+// The broadcast carries no state. Even a complete mute/unmute pair between
+// reads must produce a muted sample before another frame can be accepted.
+internal class MicrophoneMuteSignal {
+    private val pending = AtomicBoolean()
+    fun changed() = pending.set(true)
+    fun poll(muted: () -> Boolean) = pending.getAndSet(false) || muted()
+    fun discardFrame(muted: () -> Boolean): Boolean {
+        if (muted()) changed()
+        return pending.get()
     }
 }
 
@@ -67,7 +80,7 @@ internal class AndroidMicrophone(
 
     @Volatile private var sco = false
     @Volatile private var changed = true
-    @Volatile private var switchChanged = false
+    private val muteSignal = MicrophoneMuteSignal()
     var generation = 0L
         private set
 
@@ -75,7 +88,7 @@ internal class AndroidMicrophone(
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED -> sco = intent.scoConnected()
-                AudioManager.ACTION_MICROPHONE_MUTE_CHANGED -> switchChanged = true
+                AudioManager.ACTION_MICROPHONE_MUTE_CHANGED -> muteSignal.changed()
             }
             changed = true
         }
@@ -189,10 +202,8 @@ internal class AndroidMicrophone(
             changed = true
         }
         val now = SystemClock.elapsedRealtime()
-        val interrupted = switchChanged
-        if (interrupted) switchChanged = false
-        val mute = muted()
-        if (interrupted || mute != previouslyMuted) {
+        val mute = muteSignal.poll(::muted)
+        if (mute != previouslyMuted) {
             previouslyMuted = mute
             closeRecord()
             changed = true
@@ -277,7 +288,7 @@ internal class AndroidMicrophone(
             return false
         }
         filled = 0
-        if (switchChanged || muted() || rec.routedDevice?.id != device?.id) return false
+        if (muteSignal.discardFrame(::muted) || rec.routedDevice?.id != device?.id) return false
         if (input != MicInput.NONE) stalledAt = now
         val zero = AndroidMic24kCapture.isPureDigitalSilence(frame, frame.size)
         if (input == MicInput.HEADSET) {

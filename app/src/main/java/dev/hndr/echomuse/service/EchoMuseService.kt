@@ -1345,6 +1345,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     internal const val WEB_CHAT_UNAVAILABLE = "Muse の接続とマイクの許可を確認してください"
     private var webWakeRetry: Job? = null
+    private val audioMaintenance = AudioMaintenance()
+
+    // Serialize the idle check with every call entry point. Only the DUMP-protected
+    // admin receiver can request this short reservation. A lost host must not block calls forever.
+    @Synchronized
+    internal fun audioMaintenance(action: String, id: String, now: Long = SystemClock.elapsedRealtime()): Boolean {
+        val idle = !isCallActive && closingCallJob?.isCompleted != false && closingDuo?.isCompleted != false &&
+            state.value.deployStatus() in setOf("listening", "muted", "disabled", "suspended")
+        val ok = audioMaintenance.update(action, id, now, idle)
+        if (ok && action == "acquire") {
+            webWakeRetry?.cancel()
+            webWakeRetry = null
+        }
+        return ok
+    }
 
     @Synchronized
     internal fun leaveWebChatScreen() {
@@ -1355,7 +1370,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     private fun handleWake() {
-        if (webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null || state.value.wakePauseId != null) return
+        if (audioMaintenance.active() || webWakeRetry?.isActive == true || isCallActive || state.value.webChat != null || state.value.wakePauseId != null) return
         if (startSelectedCall(wake = true)) {
             if (state.value.webChat != null) {
                 wakeDisplayAndBringToFront()
@@ -1422,6 +1437,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     internal fun startHousehold(owner: String): WebChatSession? {
+        if (audioMaintenance.active()) return null
         val st = state.value
         if (!canChangeAccount || st.effectiveStage != ScreenStage.STANDBY || st.suspendedVmId != null ||
             st.pairedOwnerKey != owner || st.wakePauseId != null || !st.linkConnected ||
@@ -1441,6 +1457,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     internal fun startDuo(duo: DuoChatSession): Boolean {
+        if (audioMaintenance.active()) return false
         if (closingDuo?.isCompleted == false) return false
         val st = state.value
         val preview = BuildConfig.DEBUG && previewing
@@ -1489,6 +1506,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         expectedOwner: String? = null,
         onSideCreated: (String, String) -> Unit = { _, _ -> },
     ): Boolean {
+        if (audioMaintenance.active()) return false
         val current = state.value
         if (expectedOwner != null && expectedOwner != current.pairedOwnerKey) return false
         fun available(st: EchoMuseUiState) = if (testOnly) st.canTestRecognition else st.canStartWebChat
@@ -1534,6 +1552,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     fun startVoiceCall(threadId: String? = null, fromWakeWord: Boolean = false): Boolean {
+        if (audioMaintenance.active()) return false
         if (threadId != null && threadId.isBlank()) return false
         val current = _state.value
         if (current.webChat != null || current.addingAccount || current.suspendedVmId != null) return false
@@ -3231,6 +3250,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                     // sees it. Invalidate the turn and close the session here.
                     it.discardRecording()
                     endWebChat(it)
+                    showAccountMessage(if (it.testOnly) "ミュートしたため録音テストを終了しました"
+                        else "ミュートしたためWebチャットを終了しました")
                 }
             }
             // Keep an established call alive, but drop audio queued before the mute.
@@ -3431,6 +3452,12 @@ class AdminCommandReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val act = intent?.action ?: return
+        if (act == "dev.hndr.echomuse.ACTION_AUDIO_MAINTENANCE") {
+            val accepted = EchoMuseRuntime.audioMaintenance(
+                intent.getStringExtra("operation").orEmpty(), intent.getStringExtra("reservation").orEmpty())
+            resultData = if (accepted) "reserved" else "busy"
+            return
+        }
         if (act == "dev.hndr.echomuse.ACTION_DEPLOY_STATUS") {
             resultData = EchoMuseRuntime.state.value.deployStatus()
             return

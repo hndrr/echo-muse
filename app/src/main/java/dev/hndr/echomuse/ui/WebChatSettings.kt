@@ -89,6 +89,7 @@ internal class WebChatSettings(
 
     fun greet(enabled: Boolean) {
         val options = optionsFor(owner)
+        if (enabled && options.topics.requiresReview) return notify("先に話題を確認して保存してください")
         if (enabled == options.greet) return
         val details = when (options.topics.mode) {
             OpeningMode.FREE -> "「${Invitation.START.message}」"

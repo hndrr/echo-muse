@@ -381,6 +381,49 @@ class ControlLinkTest {
         close(link)
     }
 
+    @Test fun maintenanceBlocksNewCallsUntilReleasedAndNeverInterruptsAnExistingChat() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true, wakeWordEnabled = false))
+        val link = open()
+        register(link)
+        val id = "a".repeat(32)
+        assertTrue(runtime.audioMaintenance("acquire", id))
+        try {
+            assertFalse(runtime.startWebChat())
+            assertFalse(runtime.startVoiceCall())
+            assertFalse(runtime.startVoiceCall(fromWakeWord = true))
+            assertNull(runtime.startHousehold(owner))
+            assertTrue(runtime.audioMaintenance("renew", id))
+        } finally {
+            assertTrue(runtime.audioMaintenance("release", id))
+        }
+        assertTrue(runtime.startWebChat())
+        assertFalse(runtime.audioMaintenance("acquire", id))
+        runtime.endWebChat(requireNotNull(state.webChat))
+        close(link)
+    }
+
+    @Test fun maintenanceExpiresAndCannotBeRenewedByTheWrongOwner() {
+        val lock = AudioMaintenance()
+        val a = "0".repeat(32)
+        val b = "1".repeat(32)
+        assertFalse(lock.update("acquire", a, 0, false))
+        assertTrue(lock.update("acquire", a, 1, true))
+        assertFalse(lock.update("acquire", b, 10, true))
+        assertFalse(lock.update("renew", b, 10, true))
+        assertFalse(lock.update("release", b, 10, true))
+        assertFalse(lock.update("renew", a, 10, false))
+        assertFalse(lock.update("renew", a, 120001, true))
+        assertTrue(lock.update("acquire", b, 120001, true))
+        assertFalse(lock.update("release", a, 120002, true))
+    }
+
+    @Test fun muteDuringAReadIsStillObservedAfterUnmuting() {
+        val signal = dev.hndr.echomuse.audio.MicrophoneMuteSignal()
+        assertTrue(signal.discardFrame { true })
+        assertTrue(signal.poll { false })
+        assertFalse(signal.discardFrame { false })
+    }
+
     @Test fun quickMuteEndsWebChatEvenWithoutAUiCollectorAndDiscardsTheWholeTurn() = runBlocking {
         runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
         val link = open()
@@ -390,8 +433,13 @@ class ControlLinkTest {
         val input = checkNotNull(chat.listen())
         val epoch = chat.recordingEpoch
         chat.offer(shortArrayOf(123))
-        runtime.setMicStatus(MicStatus(muted = true))
+        val signal = dev.hndr.echomuse.audio.MicrophoneMuteSignal()
+        signal.changed() // Both edges arrive before the next capture read.
+        signal.changed()
+        runtime.setMicStatus(MicStatus(muted = signal.poll { false }))
+        assertFalse(signal.poll { false })
         runtime.setMicStatus(MicStatus(MicInput.BUILT_IN))
+        assertTrue(state.accountMessage.contains("ミュート"))
         chat.offer(shortArrayOf(456))
         assertTrue(chat.recordingEpoch > epoch)
         assertTrue(input.tryReceive().isClosed)

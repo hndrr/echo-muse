@@ -130,6 +130,20 @@ class OpeningTopicsTest {
         }
     }
 
+    @Test fun oversizedSavedMessageIsRetainedButNotSent() {
+        assertTrue(OpeningTopics.fitsMessage("あ".repeat(81919)))
+        assertFalse(OpeningTopics.fitsMessage("あ".repeat(81920)))
+        assertFalse(OpeningTopics.fitsMessage("\"".repeat(122880)))
+        val value = "あ".repeat(100000)
+        val topics = OpeningTopics().editCustom(null, "旅", value, TopicHours.ALL).toggle("旅")
+        val options = WebChatOptions(greet = true, topics = OpeningTopics.decode(topics.encode()))
+        assertEquals(value, options.topics.messages["旅"])
+        val chat = WebChatSession("a", options = options)
+        assertTrue(chat.openingTooLong)
+        assertFalse(chat.canGreet)
+        assertNull(chat.openingMessage)
+    }
+
     @Test fun customMessageSurvivesSavingRenamingAndTimeChanges() {
         val text = "旅先の朝のことを聞いて。"
         val draft = OpeningTopics().editCustom(null, "お出かけ", text, TopicHours.NIGHT).toggle("お出かけ")
@@ -273,7 +287,7 @@ class OpeningTopicsTest {
 
     @Test fun oldSettingsKeepTheOriginalGreeting() {
         assertEquals(OpeningTopics(), OpeningTopics.decode(null))
-        assertEquals(OpeningTopics(), OpeningTopics.decode("invalid"))
+        assertTrue(OpeningTopics.decode("invalid").requiresReview)
         assertEquals(ChatInput.Invitation.START.message, OpeningTopics().messageAt(LocalTime.NOON))
         assertFalse(OpeningTopics().copy(mode = OpeningMode.RANDOM).valid)
         assertFalse(OpeningTopics().copy(mode = OpeningMode.FIXED).valid)

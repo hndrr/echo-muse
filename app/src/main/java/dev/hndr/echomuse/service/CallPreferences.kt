@@ -39,19 +39,27 @@ internal class CallPreferences(
         val edit = prefs.edit().putString("chat.$owner.topics", topics.encode())
         val main = "openingTopics.$owner.false"
         val side = "openingTopics.$owner.true"
-        if (prefs.contains(main) || prefs.contains(side)) {
-            // Freeze consent before removing the JSON it depends on, all in the same edit.
-            val greet = "chat.$owner.greet"
-            if (!prefs.contains(greet)) edit.putBoolean(greet, legacyGreet(owner))
-            edit.remove(main).remove(side)
-        }
-        edit.apply()
+        // Retire the per-thread consent together with the prompts. Otherwise an older
+        // APK can start posting its default invitation after a downgrade.
+        val greet = "chat.$owner.greet"
+        if (topics.requiresReview) edit.putBoolean(greet, false)
+        else if (!prefs.contains(greet)) edit.putBoolean(greet, legacyGreet(owner))
+        edit.remove(main).remove(side).remove("greet.$owner.false").remove("greet.$owner.true").apply()
     }
 
     // Keep old JSON intact until an explicit save or a successful import. Normal builds
     // filter unknown preset names on decode, but a subsequent import still needs them.
     private fun topics(owner: String): OpeningTopics {
-        prefs.getString("chat.$owner.topics", null)?.let { return OpeningTopics.decode(it) }
+        prefs.getString("chat.$owner.topics", null)?.let { raw ->
+            val saved = OpeningTopics.decode(raw)
+            // Earlier shared-settings builds removed the JSON but kept both old switches.
+            if (prefs.contains("greet.$owner.false") || prefs.contains("greet.$owner.true")) {
+                val edit = prefs.edit().remove("greet.$owner.false").remove("greet.$owner.true")
+                if (!prefs.contains("chat.$owner.greet")) edit.putBoolean("chat.$owner.greet", false)
+                edit.apply()
+            }
+            return saved
+        }
         val main = prefs.getString("openingTopics.$owner.false", null)
         val side = prefs.getString("openingTopics.$owner.true", null)
         if (main == null && side == null) return OpeningTopics()
@@ -75,7 +83,7 @@ internal class CallPreferences(
         val first = read(main, false)
         val second = read(side, true)
         val combined = if (preferSide) second.includeCustomTopics(first) else first.includeCustomTopics(second)
-        if (imported) saveTopics(owner, combined)
+        if (imported && !first.requiresReview && !second.requiresReview) saveTopics(owner, combined)
         return combined
     }
 
@@ -99,10 +107,11 @@ internal class CallPreferences(
         if (owner.isBlank()) return WebChatOptions()
         val nudge = prefs.getInt("nudge.$owner.false", 0).takeIf { it == prefs.getInt("nudge.$owner.true", 0) }
         val pause = prefs.getInt("sendPauseMs", WebChatPause.DEFAULT_MS)
+        val selected = topics(owner)
         WebChatOptions(
-            greet = prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
+            greet = !selected.requiresReview && prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
             nudgeSeconds = prefs.getInt("chat.$owner.nudge", nudge ?: 0).takeIf { it in NUDGE_SECONDS } ?: 0,
-            topics = topics(owner),
+            topics = selected,
             shortVoiceHint = prefs.getBoolean("chat.$owner.shortVoiceHint", enabledOnBoth(owner, "shortVoiceHint")),
             sendPauseMs = WebChatPause.validMs(prefs.getInt("chat.$owner.sendPauseMs", pause)),
         )

@@ -2036,7 +2036,7 @@ class MainActivity : Activity() {
         val options = chatSettings.optionsFor(st.pairedOwnerKey)
         topicsButton?.apply {
             text = with(options.topics) {
-                when (mode) {
+                if (requiresReview) "話題を確認してください" else when (mode) {
                     OpeningMode.FREE -> mode.label
                     OpeningMode.RANDOM -> "カスタム抽選（${pool.size}件）"
                     OpeningMode.FIXED -> "固定　$fixed"
