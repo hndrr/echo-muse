@@ -1,9 +1,14 @@
+import io
 import struct
+import subprocess
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from athena_hfp import (AUDIO, BOOT_FILES, HAL_COPY, INIT, INIT_RC, PREVIOUS_HAL, PROFILE,
-                        PROFILE_XML, SYSCONFIG, VENDOR, Device, boot_active,
+from athena_hfp import (AUDIO, BOOT_FILES, BOOT_TEMPS, HAL_COPY, INIT, INIT_RC, PREVIOUS_HAL, PROFILE,
+                        PROFILE_XML, SYSCONFIG, VENDOR, Device, boot_mount,
                         boot_files, configure_boot, configure_playback, mounted,
                         prepare, require_idle, route_i2s, run,
                         system_transaction)
@@ -35,7 +40,7 @@ class AthenaHfpTest(unittest.TestCase):
             f"1 2 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro\n"
             f"3 1 0:15 /temporary {AUDIO.target} rw - tmpfs tmpfs rw"
         )
-        self.assertFalse(boot_active(device))
+        self.assertFalse(boot_mount(device))
 
     def test_upgrade_rechecks_old_copy_and_only_replaces_that_file(self):
         device = Mock(spec=Device)
@@ -46,7 +51,8 @@ class AthenaHfpTest(unittest.TestCase):
         self.assertLess(script.index(PREVIOUS_HAL), script.index("cp "))
         self.assertLess(script.index(AUDIO.changed), script.index("mv "))
         self.assertNotIn(AUDIO.target, script)
-        self.assertNotIn("rm ", script)
+        self.assertNotIn(f"rm {HAL_COPY}", script)
+        self.assertNotIn(f"rm -f {HAL_COPY}", script)
         self.assertIn(PREVIOUS_HAL, system_transaction([HAL_COPY], False, upgrade=True))
 
     def test_unknown_vendor_or_sysconfig_is_untouched(self):
@@ -164,9 +170,117 @@ class AthenaHfpTest(unittest.TestCase):
     def test_boot_mount_is_distinct_from_ram_or_stock(self):
         device = Mock(spec=Device)
         device.shell.return_value = f"271 22 0:15 /echo-muse-audio2.so {AUDIO.target} rw - tmpfs tmpfs rw"
-        self.assertFalse(boot_active(device))
+        self.assertFalse(boot_mount(device))
         device.shell.return_value = f"271 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
-        self.assertTrue(boot_active(device))
+        self.assertTrue(boot_mount(device))
+
+    def test_deleted_boot_mount_requires_a_reboot_not_a_new_install(self):
+        device = Mock(spec=Device)
+        info = f"271 22 179:21 {HAL_COPY}//deleted {AUDIO.target} ro - ext4 /dev/root ro"
+        device.shell.side_effect = lambda *args: {"cat": info, "sha256sum": AUDIO.changed}.get(args[0], "")
+        for action in ("status", "uninstall"):
+            with redirect_stdout(io.StringIO()) as output:
+                run(device, action)
+            self.assertIn("解除済み・再起動待ち", output.getvalue())
+        with self.assertRaisesRegex(ValueError, "再起動待ち"):
+            run(device, "install")
+        device.state.assert_not_called()
+        device.adb.assert_not_called()
+        device.shell.side_effect = lambda *args: {"cat": info, "sha256sum": "other"}.get(args[0], "")
+        with self.assertRaises(ValueError):
+            run(device, "status")
+
+    def test_deleted_old_mount_with_a_new_copy_is_an_upgrade(self):
+        device = Mock(spec=Device)
+        info = f"271 22 179:21 {HAL_COPY}//deleted {AUDIO.target} ro - ext4 /dev/root ro"
+        device.shell.side_effect = lambda *args: {"cat": info, "sha256sum": PREVIOUS_HAL}.get(args[0], "")
+        with patch("athena_hfp.boot_files", return_value=BOOT_FILES), redirect_stdout(io.StringIO()) as output:
+            run(device, "status")
+        self.assertIn("更新済み・再起動待ち", output.getvalue())
+        self.assertIn("起動時の音声経路 旧版", output.getvalue())
+        self.assertNotIn("解除済み", output.getvalue())
+
+    def test_restart_attempts_start_even_if_stop_times_out_or_disconnects(self):
+        device = Device("test")
+        for error in (subprocess.TimeoutExpired("stop", 60), subprocess.CalledProcessError(1, "stop")):
+            device.shell = Mock(side_effect=[error, ""])
+            with self.assertRaises(type(error)):
+                device.restart([PROFILE])
+            self.assertEqual(device.shell.call_args_list, [call("stop"), call("start")])
+
+    def test_failed_install_cleans_before_remount_and_can_retry_and_uninstall(self):
+        # Run the actual copy/check/rename/trap in a scratch directory. No
+        # device, privileges, system paths or real mount operations are used.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            staged = root / "dev" / Path(SYSCONFIG).name
+            installed = root / SYSCONFIG.lstrip("/")
+            tmp = root / BOOT_TEMPS[SYSCONFIG].lstrip("/")
+            staged.parent.mkdir()
+            installed.parent.mkdir(parents=True)
+
+            def execute(install, leftovers=()):
+                script = system_transaction([SYSCONFIG], install, leftovers=leftovers)
+                script = script.replace("/system/etc/", "system/etc/").replace("cp /dev/", "cp dev/")
+                stubs = """
+grep() { :; }
+chown() { :; }
+chcon() { :; }
+sync() { :; }
+mount() {
+    if [ "$2" = remount,ro ] && [ ! -e "$staging" ]; then echo clean; fi
+}
+"""
+                return subprocess.run(["sh", "-c", stubs + script], cwd=root, capture_output=True,
+                                      text=True, env={"PATH": "/usr/bin:/bin:/sbin", "staging": str(tmp)})
+
+            staged.write_bytes(b"incomplete")
+            result = execute(True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("clean", result.stdout)
+            self.assertFalse(installed.exists())
+            self.assertFalse(tmp.exists())
+            staged.write_bytes(PROFILE_XML)
+            self.assertEqual(execute(True).returncode, 0)
+            self.assertEqual(installed.read_bytes(), PROFILE_XML)
+            self.assertEqual(execute(False).returncode, 0)
+            self.assertFalse(installed.exists())
+            tmp.write_bytes(b"interrupted")
+            self.assertNotEqual(execute(True).returncode, 0)
+            self.assertEqual(tmp.read_bytes(), b"interrupted")  # not created by this transaction
+            self.assertEqual(execute(True, [BOOT_TEMPS[SYSCONFIG]]).returncode, 0)
+            self.assertFalse(tmp.exists())
+            tmp.symlink_to(staged)
+            self.assertNotEqual(execute(False, [BOOT_TEMPS[SYSCONFIG]]).returncode, 0)
+            self.assertTrue(tmp.is_symlink())
+            self.assertEqual(staged.read_bytes(), PROFILE_XML)
+
+    def test_status_and_uninstall_find_orphan_even_without_installed_files(self):
+        device = Mock(spec=Device)
+        tmp = BOOT_TEMPS[HAL_COPY]
+        scripts = []
+
+        def shell(*args):
+            if args[0] == "getprop":
+                return "disabled"
+            if args[0] == "am":
+                return 'data="muted"'
+            if args[0] == "sh" and tmp in args[-1]:
+                if args[-1].startswith("set -eu"):
+                    scripts.append(args[-1])
+                elif not scripts:
+                    return "file"
+            return ""
+        device.shell.side_effect = shell
+        with redirect_stdout(io.StringIO()) as output:
+            run(device, "status")
+        self.assertIn(tmp, output.getvalue())
+        self.assertIn("uninstall", output.getvalue())
+        self.assertFalse(scripts)
+        run(device, "uninstall")
+        self.assertEqual(len(scripts), 1)
+        self.assertIn(f"rm {tmp}", scripts[0])
+        self.assertNotIn(f"rm {HAL_COPY}", scripts[0])
 
     def test_reinstall_is_read_only_and_new_vendor_refused(self):
         device = Mock(spec=Device)

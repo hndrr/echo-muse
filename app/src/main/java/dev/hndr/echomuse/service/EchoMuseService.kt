@@ -412,6 +412,7 @@ object EchoMuseRuntime {
     @Volatile
     private var avatarSyncOwnerKey: String = ""
     private var tokenRotateJob: Job? = null
+    internal val boot = BootStartup()
     private var audioLoopJob: Job? = null
     private val audioOwner = Mutex()
     private val micNotice = MicNotice()
@@ -588,8 +589,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                 previousRing = ring
                 if (ring == null) {
                     device.play(context, false, quiet = false)
+                    device.audioRoute.ringing = false
                     return@collectLatest
                 }
+                device.audioRoute.ringing = true
+                device.audioRoute.awaitSpeaker()
                 AlarmVolume.quietLevels(talking).collect { quiet ->
                     device.play(context, true, quiet)
                 }
@@ -3238,16 +3242,17 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 
     @Synchronized
     private fun ensureAudioLoop() {
-        if (audioLoopJob?.isActive == true) return
+        if (boot.waitingForScreen || audioLoopJob?.isActive == true) return
         val context = appContext ?: return
+        val alarms = DeviceAlarms.get(context)
         audioLoopJob = scope.launch {
             // A replacement cannot acquire a recorder until the old one releases its SCO request.
             audioOwner.withLock {
                 try {
                     while (isActive && state.value.hasMicPermission) {
                         try {
-                            AndroidMicrophone(context, ::setMicStatus).use { mic ->
-                                captureAudio(context, mic)
+                            AndroidMicrophone(context, alarms.audioRoute, ::setMicStatus).use { mic ->
+                                captureAudio(alarms, mic)
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -3264,8 +3269,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         }
     }
 
-    private suspend fun captureAudio(context: Context, mic: AndroidMicrophone) {
-        val alarms = DeviceAlarms.get(context)
+    private suspend fun captureAudio(alarms: DeviceAlarms, mic: AndroidMicrophone) {
         val frame = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
         while (currentCoroutineContext().isActive && state.value.hasMicPermission) {
             val sensitivity = state.value.wakeSensitivity
@@ -3480,18 +3484,49 @@ class AdminCommandReceiver : BroadcastReceiver() {
     }
 }
 
+// The system may silently suppress a background activity launch. Restore the
+// schedule and connection independently, but defer capture until the first resume.
+internal class BootStartup {
+    private var screenShown = false
+    @Volatile var waitingForScreen = false
+        private set
+
+    fun screenResumed() {
+        screenShown = true
+        waitingForScreen = false
+    }
+
+    fun restore(sdk: Int, refreshAlarms: () -> Unit, startService: () -> Unit, openScreen: () -> Unit) {
+        waitingForScreen = !screenShown
+        refreshAlarms()
+        // Android 14+ checks microphone access at service creation.
+        if (sdk < 34) {
+            try {
+                startService()
+            } catch (e: RuntimeException) {
+                Log.w("EchoMuse", "Could not start Echo Muse at boot", e)
+            }
+        }
+        try {
+            openScreen()
+        } catch (e: RuntimeException) {
+            Log.w("EchoMuse", "Could not open Echo Muse at boot", e)
+        }
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            // Even Android 11 denies recording to a microphone service launched
-            // from BOOT_COMPLETED. Let the visible activity start the service.
-            try {
+        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        EchoMuseRuntime.boot.restore(
+            Build.VERSION.SDK_INT,
+            refreshAlarms = { DeviceAlarms.get(context).refresh() },
+            startService = { EchoMuseService.start(context) },
+            openScreen = {
                 context.startActivity(
                     Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            } catch (e: RuntimeException) {
-                Log.w("EchoMuse", "Could not open Echo Muse at boot", e)
-            }
-        }
+            },
+        )
     }
 }

@@ -1,15 +1,20 @@
 package dev.hndr.echomuse.audio
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MicrophoneRouteTest {
     private val route = MicrophoneRoute()
     private fun step(
         time: Long, automatic: Boolean = true, headset: Boolean = true,
         mute: Boolean = false, connected: Boolean = false, routed: Boolean = false,
-        recording: Boolean = true,
-    ) = route.update(time, automatic, headset, mute, connected, routed, recording)
+        recording: Boolean = true, alarm: Boolean = false, noSwitch: Boolean = false,
+    ) = route.update(time, automatic, headset, mute, connected, routed, recording, alarm, noSwitch)
 
     @Test fun bootAndRetriesWaitForAnActiveRecorderBeforeOpeningSco() {
         repeat(10) { assertEquals(RouteAction.KEEP, step(it * 1700L, recording = false)) }
@@ -45,16 +50,86 @@ class MicrophoneRouteTest {
         assertEquals(RouteAction.RELEASE, step(700, automatic = false))
     }
 
-    @Test fun timeoutHasABoundedRetryAndDisconnectRearmsIt() {
+    @Test fun timeoutBacksOffAndDisconnectRearmsIt() {
         assertEquals(RouteAction.REQUEST, step(0))
         assertEquals(RouteAction.RELEASE, step(6000, connected = true))
         assertTrue(route.failed)
         assertEquals(RouteAction.KEEP, step(6010, connected = true, routed = true))
         assertEquals(RouteAction.REQUEST, step(9000))
         assertEquals(RouteAction.RELEASE, step(15000))
-        assertEquals(RouteAction.KEEP, step(60000))
+        assertEquals(RouteAction.KEEP, step(44999))
+        assertEquals(RouteAction.REQUEST, step(45000))
+        assertEquals(RouteAction.RELEASE, step(51000))
         assertEquals(RouteAction.KEEP, step(61000, headset = false))
         assertEquals(RouteAction.REQUEST, step(62000))
+    }
+
+    @Test fun twoDropsAfterHoursOfStableInputBothGetAFreshRetry() {
+        assertEquals(RouteAction.REQUEST, step(0))
+        step(100, connected = true, routed = true)
+        for (drop in listOf(3_600_000L, 72_000_000L)) {
+            step(drop - 1, connected = true, routed = true)
+            assertEquals(RouteAction.RELEASE, step(drop))
+            assertEquals(RouteAction.KEEP, step(drop + 2999))
+            assertEquals(RouteAction.REQUEST, step(drop + 3000))
+            step(drop + 3100, connected = true, routed = true)
+        }
+    }
+
+    @Test fun silentBuiltinBlocksScoFromStartupUntilRealBuiltinAudioReturns() {
+        val builtin = MicStatus(MicInput.BUILT_IN)
+        repeat(40) {
+            val now = it * 40L
+            assertEquals(RouteAction.KEEP, step(now, noSwitch = true))
+            route.gate.accept(now, builtin, true)
+        }
+        assertTrue(route.gate.silentBuiltIn)
+        route.retry()
+        assertFalse(route.gate.accept(1700, MicStatus(), false))
+        assertFalse(route.gate.accept(1800, MicStatus(MicInput.HEADSET), false))
+        assertTrue(route.gate.silentBuiltIn)
+        assertEquals(RouteAction.KEEP, step(1900, connected = true, routed = true))
+        assertTrue(route.gate.accept(2000, builtin, false))
+        assertEquals(RouteAction.REQUEST, step(2100, noSwitch = true))
+    }
+
+    @Test fun silentMuteAlsoReleasesAnOutstandingRequest() {
+        assertEquals(RouteAction.REQUEST, step(0))
+        repeat(40) { route.gate.accept(40L * it, MicStatus(MicInput.BUILT_IN), true) }
+        assertEquals(RouteAction.RELEASE, step(1600, connected = true, routed = true))
+        assertFalse(route.requested)
+        assertEquals(RouteAction.KEEP, step(45000))
+    }
+
+    @Test fun alarmAndPreviewWaitForReleaseAndBlockScoUntilBothStop() = runTest {
+        val audio = AlarmAudioRoute()
+        assertEquals(RouteAction.REQUEST, step(0))
+        assertTrue(audio.beginSco())
+        step(100, connected = true, routed = true)
+        audio.previewing = true
+        val play = async { audio.awaitSpeaker() }
+        yield()
+        assertFalse(play.isCompleted)
+        assertEquals(RouteAction.RELEASE, step(200, connected = true, routed = true, alarm = audio.active))
+        assertFalse(route.requested)
+        audio.endSco()
+        play.await()
+        assertEquals(0L, testScheduler.currentTime)
+        audio.ringing = true
+        audio.previewing = false
+        assertFalse(audio.beginSco())
+        assertEquals(RouteAction.KEEP, step(60000, alarm = audio.active))
+        audio.ringing = false
+        assertEquals(RouteAction.REQUEST, step(61000, alarm = audio.active))
+        assertTrue(audio.beginSco())
+    }
+
+    @Test fun alarmWaitIsBoundedIfTheAudioDriverStalls() = runTest {
+        val audio = AlarmAudioRoute()
+        assertTrue(audio.beginSco())
+        audio.ringing = true
+        audio.awaitSpeaker()
+        assertEquals(1000L, testScheduler.currentTime)
     }
 
     @Test fun physicalMuteBeatsReconnectAndLateScoCompletion() {
@@ -118,22 +193,27 @@ class MicrophoneRouteTest {
         assertTrue(wav.getShort(44 + 8 * 1280) < 0)
     }
 
-    @Test fun scoWithZeroSamplesDoesNotClaimTheMicOrReopenUntilReconnect() {
+    @Test fun silentScoRetriesWithIncreasingDelaysEvenWhenTransportConnected() {
         val signal = HeadsetSignal()
         step(0)
         step(3700, connected = true, routed = true)
         assertEquals(HeadsetSignal.Result.WAITING, signal.check(3700, true))
         assertEquals(HeadsetSignal.Result.WAITING, signal.check(5699, true))
         assertEquals(HeadsetSignal.Result.UNAVAILABLE, signal.check(5700, true))
-        assertEquals(RouteAction.RELEASE, route.fail(5700, retry = false))
-        assertEquals(RouteAction.KEEP, step(12000))
-        step(13000, headset = false)
-        assertEquals(RouteAction.REQUEST, step(14000))
+        var now = 5700L
+        for (delay in listOf(30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L)) {
+            assertEquals(RouteAction.RELEASE, route.fail(now, silent = true))
+            now += delay
+            assertEquals(RouteAction.KEEP, step(now - 1))
+            assertEquals(RouteAction.REQUEST, step(now))
+            step(now + 100, connected = true, routed = true)
+            now += 2100
+        }
     }
 
     @Test fun explicitTestCanRetrySilentScoAndRespectsPrivacy() {
         step(0)
-        route.fail(2000, retry = false)
+        route.fail(2000, silent = true)
         assertEquals(RouteAction.KEEP, step(15000))
         route.retry()
         assertEquals(RouteAction.REQUEST, step(15001))

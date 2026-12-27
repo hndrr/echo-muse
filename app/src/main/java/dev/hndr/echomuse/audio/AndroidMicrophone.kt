@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 /** Single owner for AudioRecord, its route and our communication-device request. */
 internal class AndroidMicrophone(
     private val context: Context,
+    private val alarmAudio: AlarmAudioRoute,
     private val onStatus: (MicStatus) -> Unit,
 ) : Closeable {
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -46,7 +47,6 @@ internal class AndroidMicrophone(
     private var silentHeadset = false
     private var previouslyMuted = false
     private var lastRoutedId = -1
-    private val gate = MicFrameGate()
     private val signal = HeadsetSignal()
     private val privacySwitch = File("/sys/devices/platform/gpio-privacy/state")
         .takeIf { Build.DEVICE in setOf("athena", "cronos") && it.canRead() }
@@ -101,7 +101,16 @@ internal class AndroidMicrophone(
             .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
     }
 
-    private fun request(): Boolean = try {
+    private fun request(): Boolean {
+        if (!alarmAudio.beginSco()) return false
+        try {
+            return requestDevice()
+        } finally {
+            if (!requested) alarmAudio.endSco()
+        }
+    }
+
+    private fun requestDevice(): Boolean = try {
         if (Build.VERSION.SDK_INT >= 31) {
             val device = audio.availableCommunicationDevices.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
@@ -136,9 +145,14 @@ internal class AndroidMicrophone(
             runCatching { audio.mode = AudioManager.MODE_NORMAL }
                 .onFailure { Log.w(TAG, "Could not restore audio mode", it) }
         }
+        alarmAudio.endSco()
     }
 
-    private fun status(value: MicStatus) {
+    private fun status(status: MicStatus) {
+        val value = status.copy(
+            muted = status.muted || route.gate.silentBuiltIn,
+            switchUnavailable = privacySwitch == null,
+        )
         if (value == lastStatus) return
         lastStatus = value
         Log.i(TAG, "Mic route=$value")
@@ -186,7 +200,11 @@ internal class AndroidMicrophone(
         // Android can deny capture to a background service even with RECORD_AUDIO
         // granted. Don't open a virtual call until startRecording has succeeded.
         val recording = record?.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        when (route.update(now, automatic, connected, mute, ready, routed, recording)) {
+        val action = route.update(
+            now, automatic, connected, mute, ready, routed, recording,
+            alarmPlaying = alarmAudio.active, switchUnavailable = privacySwitch == null,
+        )
+        when (action) {
             RouteAction.REQUEST -> if (!request()) route.fail(now)
             RouteAction.RELEASE -> releaseRequest()
             RouteAction.KEEP -> Unit
@@ -261,7 +279,7 @@ internal class AndroidMicrophone(
                 HeadsetSignal.Result.UNAVAILABLE -> {
                     Log.w(TAG, "SCO opened without an audio signal")
                     silentHeadset = true
-                    route.fail(now, retry = false)
+                    route.fail(now, silent = true)
                     releaseRequest()
                     status(MicStatus(unavailable = true))
                     return false
@@ -269,10 +287,9 @@ internal class AndroidMicrophone(
                 HeadsetSignal.Result.LIVE -> Unit
             }
         }
-        val accepted = gate.accept(now, current, zero)
-        val silentMute = gate.silentBuiltIn
-        status(if (silentMute) current.copy(muted = true) else current)
-        return accepted && !silentMute
+        val accepted = route.gate.accept(now, current, zero)
+        status(current)
+        return accepted
     }
 
     override fun close() {

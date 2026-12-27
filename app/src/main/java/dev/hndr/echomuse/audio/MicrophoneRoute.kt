@@ -9,6 +9,7 @@ data class MicStatus(
     val unavailable: Boolean = false,
     val muted: Boolean = false,
     val silentHeadset: Boolean = false,
+    val switchUnavailable: Boolean = false,
 )
 
 internal enum class RouteAction { REQUEST, RELEASE, KEEP }
@@ -22,7 +23,15 @@ internal class MicrophoneRoute {
     private var phase = Phase.IDLE
     private var deadline = 0L
     private var retryAt = 0L
-    private var retried = false
+    private var retryDelay = FIRST_RETRY
+    private var connectedAt = 0L
+    val gate = MicFrameGate()
+
+    private companion object {
+        const val FIRST_RETRY = 3_000L
+        const val SLOW_RETRY = 30_000L
+        const val MAX_RETRY = 300_000L
+    }
 
     val requested get() = phase == Phase.REQUESTED || phase == Phase.CONNECTED
     val connecting get() = phase == Phase.REQUESTED
@@ -31,31 +40,37 @@ internal class MicrophoneRoute {
     fun retry() {
         if (failed) {
             phase = Phase.IDLE
-            retried = false
+            retryDelay = FIRST_RETRY
         }
     }
 
     fun update(
         now: Long, automatic: Boolean, headset: Boolean, muted: Boolean,
         transportReady: Boolean, routed: Boolean, recording: Boolean,
+        alarmPlaying: Boolean = false, switchUnavailable: Boolean = false,
     ): RouteAction {
-        if (!automatic || !headset || muted) {
+        if (!automatic || !headset || muted || gate.silentBuiltIn || alarmPlaying) {
             val release = requested
             phase = Phase.IDLE
-            retried = false
+            retryDelay = FIRST_RETRY
             return if (release) RouteAction.RELEASE else RouteAction.KEEP
         }
+        // With no switch signal, do not leave the built-in input before we
+        // can tell silence at boot (or after a disconnect) from a live mic.
+        val canRequest = recording && (!switchUnavailable || gate.liveBuiltIn)
         when (phase) {
-            Phase.IDLE -> if (recording) return request(now)
+            Phase.IDLE -> if (canRequest) return request(now)
             Phase.REQUESTED -> {
-                if (transportReady && routed) phase = Phase.CONNECTED
-                else if (now >= deadline) return fail(now)
+                if (transportReady && routed) {
+                    phase = Phase.CONNECTED
+                    connectedAt = now
+                } else if (now >= deadline) return fail(now)
             }
-            Phase.CONNECTED -> if (!transportReady || !routed) return fail(now)
-            Phase.FAILED -> if (recording && !retried && now >= retryAt) {
-                retried = true
-                return request(now)
+            Phase.CONNECTED -> {
+                if (now - connectedAt >= SLOW_RETRY) retryDelay = FIRST_RETRY
+                if (!transportReady || !routed) return fail(now)
             }
+            Phase.FAILED -> if (canRequest && now >= retryAt) return request(now)
         }
         return RouteAction.KEEP
     }
@@ -66,10 +81,13 @@ internal class MicrophoneRoute {
         return RouteAction.REQUEST
     }
 
-    fun fail(now: Long, retry: Boolean = true): RouteAction {
-        if (!retry) retried = true
+    fun fail(now: Long, silent: Boolean = false): RouteAction {
+        // A brief reconnect is useful for a dropped call. A silent or flapping
+        // route needs a longer pause even if SCO itself reported CONNECTED.
+        if (silent) retryDelay = maxOf(retryDelay, SLOW_RETRY)
         phase = Phase.FAILED
-        retryAt = now + 3000
+        retryAt = now + retryDelay
+        retryDelay = (retryDelay * 2).coerceIn(SLOW_RETRY, MAX_RETRY)
         return RouteAction.RELEASE
     }
 }
@@ -144,6 +162,10 @@ internal class MicFrameGate {
     private var input = MicInput.NONE
     private var settleUntil = 0L
     private var zeroFrames = 0
+    var liveBuiltIn = false
+        private set
+    var silentBuiltIn = false
+        private set
 
     fun accept(now: Long, status: MicStatus, zero: Boolean): Boolean {
         if (status.input != input || status.connecting || status.muted) {
@@ -153,9 +175,10 @@ internal class MicFrameGate {
         }
         val live = input != MicInput.NONE && !status.muted
         if (live && zero && !status.connecting && now >= settleUntil) zeroFrames++ else zeroFrames = 0
-        return live && (!zero || (!status.connecting && now >= settleUntil))
+        liveBuiltIn = input == MicInput.BUILT_IN && live && !zero
+        // An intermediate NONE or late SCO frame cannot release a privacy mute.
+        if (liveBuiltIn) silentBuiltIn = false
+        if (input == MicInput.BUILT_IN && zeroFrames >= 15) silentBuiltIn = true
+        return live && !silentBuiltIn && (!zero || (!status.connecting && now >= settleUntil))
     }
-
-    // Preserve the original analog mic gate fallback on devices without a switch signal.
-    val silentBuiltIn get() = input == MicInput.BUILT_IN && zeroFrames >= 15
 }

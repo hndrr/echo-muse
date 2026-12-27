@@ -496,6 +496,7 @@ class MainActivity : Activity() {
         renderState(EchoMuseRuntime.state.value)
         calendarPanel.refresh()
         applyImmersiveFullscreen()
+        EchoMuseRuntime.boot.screenResumed()
         EchoMuseRuntime.refreshPermissions()
         EchoMuseRuntime.requestAccountChecks()
         val permissions = EchoMuseRuntime.commandPermissions
@@ -760,7 +761,7 @@ class MainActivity : Activity() {
         addScreen(household)
         rootFrame.addView(perimeterView, MATCH_PARENT, MATCH_PARENT)
         rootFrame.addView(dimScrimView, MATCH_PARENT, MATCH_PARENT)
-        alarmPanel = AlarmPanel(this)
+        alarmPanel = AlarmPanel(this, uiScope)
         addScreen(alarmPanel)
 
         // Scale views and touch coordinates together without distorting video or circles.

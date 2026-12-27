@@ -87,6 +87,13 @@ internal fun microphoneLabel(allowed: Boolean, status: MicStatus): String = when
     else -> "本体マイクを使用中"
 }
 
+internal fun microphoneHint(automatic: Boolean, status: MicStatus): String =
+    if (automatic && status.switchUnavailable) {
+        "本体のミュートが効かない場合があります。ヘッドフォン側でもミュートしてください。"
+    } else {
+        "ヘッドフォンマイクを使うと、「Hey Muse」の待ち受け中も再生音質が下がることがあります。"
+    }
+
 internal fun outputLabel(type: Int?, name: String?): String = when (type) {
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO ->
         name?.takeIf { it.isNotBlank() } ?: "Bluetooth ヘッドフォン"
@@ -120,6 +127,7 @@ internal class BluetoothAudioPanel(
         }
     }
     private val micState = line(18).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val micHint = line(18)
     private val builtIn = action("本体マイク") { EchoMuseRuntime.setAutomaticMic(false); refreshMic() }
     private val automatic = action("自動切り替え") { EchoMuseRuntime.setAutomaticMic(true); refreshMic() }
     private val meter = View(context).apply {
@@ -183,9 +191,7 @@ internal class BluetoothAudioPanel(
         place(micState, 62, 303, 410, 34)
         place(builtIn, 484, 275, 190, 56)
         place(automatic, 686, 275, 212, 56)
-        place(line(18).apply {
-            text = "ヘッドフォンマイクを使うと、「Hey Muse」の待ち受け中も再生音質が下がることがあります。"
-        }, 62, 341, 836, 34)
+        place(micHint, 62, 341, 836, 34)
         place(line(22, true).apply { text = "メディア音量" }, 42, 395, 178, 64)
         place(quieter, 241, 400, 54, 54)
         place(slider, 310, 396, 443, 62)
@@ -197,6 +203,7 @@ internal class BluetoothAudioPanel(
         val state = EchoMuseRuntime.state.value
         builtIn.selectSetting(!state.automaticMic)
         automatic.selectSetting(state.automaticMic)
+        micHint.text = microphoneHint(state.automaticMic || state.checkingHeadset, state.micStatus)
         micState.text = microphoneLabel(state.hasMicPermission, state.micStatus)
         micState.setTextColor(if (state.micStatus.muted) 0xFFFFB5AD.toInt() else mint)
     }

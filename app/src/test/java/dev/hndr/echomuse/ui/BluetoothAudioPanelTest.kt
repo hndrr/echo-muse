@@ -29,6 +29,13 @@ class BluetoothAudioPanelTest {
         assertTrue(microphoneLabel(true, MicStatus(MicInput.BUILT_IN, unavailable = true)).contains("本体"))
     }
 
+    @Test fun warnsWhenThePhysicalSwitchCannotBeReadInAutomaticMode() {
+        val status = MicStatus(switchUnavailable = true)
+        assertTrue(microphoneHint(true, status).contains("ミュート"))
+        assertFalse(microphoneHint(false, status).contains("ミュート"))
+        assertFalse(microphoneHint(true, MicStatus()).contains("ミュート"))
+    }
+
     @Test fun outputTestUsesTheActualPlaybackRoute() {
         val bose = "Bose QC Ultra Headphones"
         assertEquals(bose, outputLabel(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, bose))

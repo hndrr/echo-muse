@@ -52,6 +52,7 @@ INIT_RC = (
     f"    mount none {HAL_COPY} {AUDIO.target} bind\n"
 ).encode()
 BOOT_FILES = {HAL_COPY: AUDIO.changed, SYSCONFIG: digest(PROFILE_XML), INIT: digest(INIT_RC)}
+BOOT_TEMPS = {path: "/system/etc/." + Path(path).name + ".new" for path in BOOT_FILES}
 
 
 def route_i2s(original):
@@ -164,8 +165,8 @@ class Device:
         if PROFILE in changed:
             # Android reads component overrides in system_server at startup.
             # Stop the framework before restarting the HAL to avoid active clients.
-            self.shell("stop")
             try:
+                self.shell("stop")
                 self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
             finally:
                 self.shell("start")
@@ -183,7 +184,7 @@ def require_idle(device):
 def boot_files(device):
     for row in device.shell("cat", "/proc/self/mountinfo").splitlines():
         fields = row.split()
-        if len(fields) >= 5 and fields[4] in BOOT_FILES:
+        if len(fields) >= 5 and (fields[4] in BOOT_FILES or fields[4] in BOOT_TEMPS.values()):
             raise ValueError("起動設定に別のマウントが重なっています。再起動後に確認してください")
     found = {}
     for path, expected in BOOT_FILES.items():
@@ -198,22 +199,45 @@ def boot_files(device):
     return found
 
 
-def boot_active(device):
+def boot_leftovers(device):
+    leftovers = []
+    for tmp in BOOT_TEMPS.values():
+        result = device.shell("sh", "-c",
+                              f'if [ -L {tmp} ]; then echo symlink; '
+                              f'elif [ -f {tmp} ]; then echo file; elif [ -e {tmp} ]; then echo other; fi')
+        if result == "file":
+            leftovers.append(tmp)
+        elif result:
+            raise ValueError(f"一時ファイルの種類が不正です  {tmp}")
+    return leftovers
+
+
+def boot_mount(device):
     info = device.shell("cat", "/proc/self/mountinfo")
     entries = (row.split() for row in info.splitlines())
-    routes = [fields[3:5] for fields in entries if fields[4:5] == [AUDIO.target]]
-    return routes == [[HAL_COPY, AUDIO.target]]
+    roots = [fields[3] for fields in entries if fields[4:5] == [AUDIO.target]]
+    if roots in ([HAL_COPY], [HAL_COPY + "//deleted"]):
+        return roots[0]
+    return None
 
 
-def system_transaction(paths, install, *, upgrade=False):
+def system_transaction(paths, install, *, upgrade=False, leftovers=()):
     # Use a single bounded device-side transaction. No init file becomes visible
     # until the verified HAL and profile are in place. Remove init first on undo.
     lines = [
         "set -eu",
         'grep -q "^/dev/root / ext4 ro," /proc/mounts',
-        'trap "sync; mount -o remount,ro /" EXIT',
+        'tmp=""',
+        """trap 'set +e; if [ -n "$tmp" ]; then rm -f "$tmp"; fi; sync; mount -o remount,ro /' EXIT""",
+        "trap 'exit 1' HUP INT TERM",
         "mount -o remount,rw /",
     ]
+    # A killed shell can leave a partial copy. Only remove ordinary files
+    # with our exact staging names, never a symlink or a glob.
+    cleanup = [f"test -f {tmp} && test ! -L {tmp} || exit 1\nrm {tmp}"
+               for tmp in BOOT_TEMPS.values() if tmp in leftovers]
+    if install:
+        lines.extend(cleanup)
     for path in paths:
         sha = BOOT_FILES[path]
         previous = upgrade and path == HAL_COPY
@@ -221,27 +245,31 @@ def system_transaction(paths, install, *, upgrade=False):
             lines.extend([f"test ! -L {path}", f'echo "{PREVIOUS_HAL}  {path}" | sha256sum -c -'])
         if install:
             source = "/dev/" + Path(path).name
-            tmp = "/system/etc/." + Path(path).name + ".new"
+            tmp = BOOT_TEMPS[path]
             context = "vendor_file" if path == HAL_COPY else "system_file"
             if not previous:
                 lines.append(f"test ! -e {path} && test ! -L {path} || exit 1")
             lines.extend([
                 f"test ! -e {tmp} && test ! -L {tmp} || exit 1",
+                f"tmp={tmp}",
                 f"cp {source} {tmp}",
                 f"chown 0:0 {tmp}",
                 f"chmod 0644 {tmp}",
                 f"chcon u:object_r:{context}:s0 {tmp}",
                 f'echo "{sha}  {tmp}" | sha256sum -c -',
                 f"mv {tmp} {path}",
+                'tmp=""',
             ])
         else:
             if not previous:
                 lines.append(f'echo "{sha}  {path}" | sha256sum -c -')
             lines.append(f"rm {path}")
+    if not install:
+        lines.extend(cleanup)
     return "\n".join(lines)
 
 
-def configure_boot(device, install, found):
+def configure_boot(device, install, found, leftovers=()):
     if device.shell("getprop", "ro.boot.veritymode") != "disabled":
         raise ValueError("検証機とシステム構成が異なります。起動設定は変更しません")
     if install and device.shell("getprop", "ro.vendor.build.fingerprint") != VENDOR:
@@ -249,10 +277,10 @@ def configure_boot(device, install, found):
     upgrade = found.get(HAL_COPY) == PREVIOUS_HAL
     pending = ([p for p, sha in BOOT_FILES.items() if found.get(p) != sha]
                if install else list(reversed(found)))
-    if not pending:
+    if not pending and not leftovers:
         print("起動設定の変更は不要です")
         return
-    if install:
+    if install and pending:
         device.state(PROFILE)
         data = {SYSCONFIG: PROFILE_XML, INIT: INIT_RC}
         if upgrade:
@@ -268,9 +296,9 @@ def configure_boot(device, install, found):
                 local.write_bytes(data[path])
                 device.adb("push", str(local), "/dev/" + local.name)
     require_idle(device)
-    device.shell("sh", "-c", system_transaction(pending, install, upgrade=upgrade))
+    device.shell("sh", "-c", system_transaction(pending, install, upgrade=upgrade, leftovers=leftovers))
     device.shell("grep", "-q", "^/dev/root / ext4 ro,", "/proc/mounts")
-    if boot_files(device) != (BOOT_FILES if install else {}):
+    if boot_files(device) != (BOOT_FILES if install else {}) or boot_leftovers(device):
         raise ValueError("起動設定の検証に失敗しました")
     print("起動設定を変更しました。次の端末起動時に反映されます。")
 
@@ -278,18 +306,36 @@ def configure_boot(device, install, found):
 def run(device, action):
     device.check(require_root=action != "status")
     found = boot_files(device)
-    if action in ("install", "uninstall"):
-        configure_boot(device, action == "install", found)
+    leftovers = boot_leftovers(device)
+    mount = boot_mount(device)
+    if leftovers:
+        print("起動設定の一時ファイルが残っています。install で再試行、uninstall で削除できます。", *leftovers)
+    # Replacing a mounted copy during an upgrade also leaves a deleted inode.
+    # Only a missing on-disk copy indicates an uninstall.
+    deleted = mount == HAL_COPY + "//deleted"
+    live = device.shell("sha256sum", AUDIO.target).split()[0] if mount else None
+    if deleted and live not in (AUDIO.changed, PREVIOUS_HAL):
+        raise ValueError(f"起動時の音声経路を検証できませんでした  {AUDIO.target}")
+    if deleted and HAL_COPY not in found:
+        message = "起動設定は解除済み・再起動待ちです。端末を再起動してください。"
+        if action not in ("status", "uninstall"):
+            raise ValueError(message)
+        if action == "uninstall" and (found or leftovers):
+            configure_boot(device, False, found, leftovers)
+        print(message)
         return
-    active_mount = boot_active(device)
-    if found or active_mount:
-        live = device.shell("sha256sum", AUDIO.target).split()[0] if active_mount else None
+    if action in ("install", "uninstall"):
+        configure_boot(device, action == "install", found, leftovers)
+        return
+    if found or leftovers or mount:
         setting = "一部のみ" if found else "なし"
         if found == BOOT_FILES:
             setting = "あり"
         elif found.get(HAL_COPY) == PREVIOUS_HAL:
             setting = "旧版"
         print("起動設定", setting)
+        if deleted:
+            print("更新済み・再起動待ちです。端末を再起動してください。")
         print("起動時の音声経路", {AUDIO.changed: "適用中", PREVIOUS_HAL: "旧版"}.get(live, "未適用"))
         if action != "status":
             raise ValueError("起動設定の解除には uninstall を使い、端末を再起動してください")
