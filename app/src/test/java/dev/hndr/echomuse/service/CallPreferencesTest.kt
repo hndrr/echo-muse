@@ -10,9 +10,9 @@ class CallPreferencesTest {
     private val previous = OpeningTopics(OpeningMode.FIXED, pool = listOf("空の旅"), fixed = "星の旅").encode()
     private val values = mutableMapOf<String, Any>("openingTopics.a.false" to previous)
 
-    private fun newCalls(topicImport: String = source): CallPreferences {
+    private fun newCalls(topicImport: String = source, beforeApply: () -> Unit = {}): CallPreferences {
         val type = SharedPreferences::class.java
-        val changes = mutableMapOf<String, Any>()
+        val changes = mutableMapOf<String, Any?>()
         val prefs = Proxy.newProxyInstance(type.classLoader, arrayOf(type, SharedPreferences.Editor::class.java)) {
                 proxy, method, args ->
             when (method.name) {
@@ -20,7 +20,12 @@ class CallPreferencesTest {
                 "contains" -> values.containsKey(args[0] as String)
                 "edit" -> proxy
                 "putBoolean", "putString", "putInt" -> { changes[args[0] as String] = args[1]; proxy }
-                "apply" -> { values.putAll(changes); changes.clear() }
+                "remove" -> { changes[args[0] as String] = null; proxy }
+                "apply" -> {
+                    beforeApply()
+                    changes.forEach { (key, value) -> if (value == null) values.remove(key) else values[key] = value }
+                    changes.clear()
+                }
                 else -> error("Unexpected preference call: ${method.name}")
             }
         } as SharedPreferences
@@ -31,13 +36,64 @@ class CallPreferencesTest {
         newCalls("").optionsFor("a")
         newCalls("invalid").optionsFor("a")
         assertEquals(mapOf("openingTopics.a.false" to previous), values)
+        values["openingTopics.a.true"] = previous
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
         val imported = newCalls().optionsFor("a").topics
         assertEquals("星を探そう。", imported.messages["星の旅"])
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertEquals(true, values["chat.a.greet"])
         assertEquals(imported, newCalls("").optionsFor("a").topics)
         val edited = imported.remove("空の旅")
         newCalls().saveTopics("a", edited)
         assertEquals(edited, newCalls().optionsFor("a").topics)
         assertEquals(edited, newCalls("").optionsFor("a").topics)
+    }
+
+    @Test fun savingRemovesBothOldCopiesAndPreservesConsentInOneEdit() {
+        val main = OpeningTopics().editCustom(null, "雲の森", "雲の森を歩こう。", TopicHours.MORNING)
+        val side = OpeningTopics().editCustom(null, "月の丘", "月の丘を登ろう。", TopicHours.NIGHT)
+        values["openingTopics.a.false"] = main.encode()
+        values["openingTopics.a.true"] = side.encode()
+        values["openingTopics.b.true"] = previous
+        values["greet.a.false"] = true
+        values["greet.a.true"] = true
+        val initial = newCalls("").optionsFor("a")
+        assertFalse(initial.greet)
+        assertEquals(listOf("雲の森", "月の丘"), initial.topics.custom)
+        val edited = initial.topics.remove("月の丘")
+        val before = values.toMap()
+        val interrupted = newCalls("") { error("Interrupted before applying the edit") }
+        assertThrows(IllegalStateException::class.java) { interrupted.saveTopics("a", edited) }
+        assertEquals(before, values)
+        assertEquals(initial, newCalls("").optionsFor("a"))
+
+        var writes = 0
+        newCalls("") { writes++ }.saveTopics("a", edited)
+        assertEquals(1, writes)
+        assertFalse(values.containsKey("openingTopics.a.false"))
+        assertFalse(values.containsKey("openingTopics.a.true"))
+        assertEquals(previous, values["openingTopics.b.true"])
+        assertEquals(false, values["chat.a.greet"])
+        assertEquals(initial.copy(topics = main), newCalls().optionsFor("a"))
+    }
+
+    @Test fun legacyImportMarkerSkipsOnlyTheMarkedThread() {
+        for (markedSide in listOf(false, true)) {
+            val owner = if (markedSide) "b" else "a"
+            values["openingTopics.$owner.false"] = previous
+            values["openingTopics.$owner.true"] = previous
+            values["useSideChat.$owner"] = markedSide
+            values["importedTopics.$owner.$markedSide"] = true
+            val topics = newCalls().optionsFor(owner).topics
+            // Only the other library is imported. It must not restore the marked thread's selection.
+            assertEquals(OpeningMode.FREE, topics.mode)
+            assertNull(topics.fixed)
+            assertEquals(listOf("空の旅", "星の旅"), topics.custom)
+            assertEquals("星を探そう。", topics.messages["星の旅"])
+            assertEquals(topics, newCalls("").optionsFor(owner).topics)
+        }
     }
 
     @Test fun importReadsBothLibrariesButNeverAnotherAccount() {

@@ -24,9 +24,25 @@ internal class CallPreferences(
         prefs.edit().putBoolean("useSideChat.$owner", side).apply()
     }
 
-    fun saveTopics(owner: String, topics: OpeningTopics) {
+    private fun enabledOnBoth(owner: String, name: String) =
+        prefs.getBoolean("$name.$owner.false", false) && prefs.getBoolean("$name.$owner.true", false)
+
+    // Never expand automatic greetings to a thread that had different prompts or no consent.
+    private fun legacyGreet(owner: String) = enabledOnBoth(owner, "greet") &&
+        prefs.getString("openingTopics.$owner.false", null) == prefs.getString("openingTopics.$owner.true", null)
+
+    fun saveTopics(owner: String, topics: OpeningTopics) = synchronized(prefs) {
         require(owner.isNotBlank() && topics.valid)
-        prefs.edit().putString("chat.$owner.topics", topics.encode()).apply()
+        val edit = prefs.edit().putString("chat.$owner.topics", topics.encode())
+        val main = "openingTopics.$owner.false"
+        val side = "openingTopics.$owner.true"
+        if (prefs.contains(main) || prefs.contains(side)) {
+            // Freeze consent before removing the JSON it depends on, all in the same edit.
+            val greet = "chat.$owner.greet"
+            if (!prefs.contains(greet)) edit.putBoolean(greet, legacyGreet(owner))
+            edit.remove(main).remove(side)
+        }
+        edit.apply()
     }
 
     // Keep old JSON intact until an explicit save or a successful import. Normal builds
@@ -78,19 +94,13 @@ internal class CallPreferences(
 
     fun optionsFor(owner: String): WebChatOptions = synchronized(prefs) {
         if (owner.isBlank()) return WebChatOptions()
-        // Do not expand legacy consent to a thread that didn't have it. Start prompts
-        // may also differ even when both threads had automatic greetings enabled.
-        fun both(name: String) = prefs.getBoolean("$name.$owner.false", false) &&
-            prefs.getBoolean("$name.$owner.true", false)
-        val greet = both("greet") && prefs.getString("openingTopics.$owner.false", null) ==
-            prefs.getString("openingTopics.$owner.true", null)
         val nudge = prefs.getInt("nudge.$owner.false", 0).takeIf { it == prefs.getInt("nudge.$owner.true", 0) }
         val pause = prefs.getInt("sendPauseMs", WebChatPause.DEFAULT_MS)
         WebChatOptions(
-            greet = prefs.getBoolean("chat.$owner.greet", greet),
+            greet = prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
             nudgeSeconds = prefs.getInt("chat.$owner.nudge", nudge ?: 0).takeIf { it in NUDGE_SECONDS } ?: 0,
             topics = topics(owner),
-            shortVoiceHint = prefs.getBoolean("chat.$owner.shortVoiceHint", both("shortVoiceHint")),
+            shortVoiceHint = prefs.getBoolean("chat.$owner.shortVoiceHint", enabledOnBoth(owner, "shortVoiceHint")),
             sendPauseMs = WebChatPause.validMs(prefs.getInt("chat.$owner.sendPauseMs", pause)),
         )
     }
