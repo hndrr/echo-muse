@@ -6,6 +6,8 @@ LineageOS 18.1 を搭載した Amazon Echo Show 5（第2世代 / `C76N8S` / `cro
 
 > このリポジトリは [`nuitsjp/echo-muse`](https://github.com/nuitsjp/echo-muse) のフォークです。フォーク独自の機能やクラウド仮想端末での動作確認手順は [docs/fork.md](docs/fork.md) を参照してください。
 
+待機、通話、初期設定、感度調整などの表示は Android の言語に合わせて日本語・英語で切り替わります。フォーク独自の機能には日本語のみの表示もあります。
+
 ## 2台で Muse と暮らす
 
 同じ Wi-Fi に接続した2台の Echo Show に別々の Muse を登録し、「設定」→「[Muse同居モード](docs/fork.md#muse同居モード)」から接続できます。2人の対談を聞いたり、片方の画面に遊びに来てもらったり、別の部屋へ伝言を送ったりできます。
@@ -57,7 +59,7 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 | パス | 役割 |
 | --- | --- |
 | `app/src/main/java/dev/hndr/echomuse/audio/` | Echo Muse 固有の 24kHz モノラル `AudioRecord` マイク入力（`AndroidMic24kCapture`）、24kHz PCM 合成チャイム（`EarconPlayer`：検知・接続完了・終了） |
-| `app/src/main/java/dev/hndr/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・会話先（`chat.*`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
+| `app/src/main/java/dev/hndr/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音声・映像通話（`CallCoordinator`）、終了通知の再送（`PendingEndCalls`）、接続先の管理（`LinkCoordinator`）、会話先の管理（`ChatController`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・会話先（`chat.*`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
 | `app/src/main/java/dev/hndr/echomuse/ui/` | Echo Show 5（960×480）と Echo Show 8（1280×800）の画面に合わせた UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
 | `scripts/set-sdk-token.ps1` | PC から ADB 経由で SDK トークン（`mgst_...`）の登録と BLE ペアリング受付開始を行う補助スクリプト |
 | `scripts/gpio-privacy-button.kl` | 本体上部マイクミュートボタン（`gpio-privacy-button` / `key 116`）が `Generic.kl` で `POWER`（画面消灯・ロック）に割り当てられるのを防ぎ、`WAKEUP` に分離するためのキーレイアウト定義（`/system/usr/keylayout/gpio-privacy-button.kl`） |
@@ -80,6 +82,8 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 
 ## ビルドとテスト
 
+初めて Echo Show 5 を用意する場合は、[Echo Muse のはじめ方](https://echo-muse.dev/notes/getting-started) で端末の準備と USB デバッグの手順を確認してください。PC には JDK 21 と Android SDK（Android 35、Build Tools 36.0.0、Platform Tools）を用意し、`ANDROID_HOME` または `local.properties` の `sdk.dir` に SDK の場所を指定します。
+
 このフォークのアプリ ID は `dev.hndr.echomuse`、表示名は「Echo Muse (hndr)」です。フォーク元のアプリと併存でき、ペアリングやアラームはアプリごとに管理されます。
 
 本人用の Echo Show 5 と Echo Show 8 には、初期設定後に `./scripts/deploy.sh --serial <対象端末>` で上書きできます。本人用の端末には次のデバッグ APK をインストールしないでください。署名が異なります。
@@ -93,6 +97,7 @@ npm --prefix web ci --ignore-scripts
 npm --prefix web run build
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n dev.hndr.echomuse/.ui.MainActivity
 ```
 
 配布版の実機テストには署名済みの Debug APK を使います。既存のアプリと署名が違うと上書きできません。アンインストールするとペアリング情報も消えるため、以前と同じ署名でビルドできるか確認してください。
@@ -102,6 +107,8 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 初めて SDK を導入するときは、[最新正式版](https://github.com/nuitsjp/muse-gadget-android/releases/latest)のタグを `app/build.gradle.kts` の `museGadgetSdkVersion` に設定します。導入済みの SDK を更新するときは、[SDK のリリース一覧](https://github.com/nuitsjp/muse-gadget-android/releases)で現在の版より新しい各版の「更新手順」を古い順に確認してください。
 
 ## 初回セットアップ（Muse アプリとのペアリング）
+
+Windows の補助スクリプトは `PATH`、`C:\echo-unlock\platform-tools`、Android SDK の順に adb を探します。別の場所にある場合は `-AdbPath` で adb.exe のパスを指定できます。
 
 1. [gadgets.muse.ai/settings/sdk-tokens](https://gadgets.muse.ai/settings/sdk-tokens) で SDK トークン（`mgst_...`、48文字）を発行します。
 2. 対象の Echo Show を USB（または同一 LAN のワイヤレス ADB）で接続し、以下を実行してトークン登録と BLE ペアリング受付（10分間）を開始します（本体画面から直接入力することも可能です）。
@@ -116,6 +123,14 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 更新後に「保存した登録情報を読み込めません」と表示された場合は、画面の「再ペアリングを開始」を押し、手順4で登録し直してください。新しい登録が完了するまで以前の登録情報は残ります。Wi-Fi 候補が出ないときは、Echo Show の接続と画面のエラーを確認し、少し待ってから現在の接続を再検索してください。
 
 ペアリング完了後は待機時計画面に移行し、**「Hey Muse」** と話しかけるか画面の **「タップして話す」** を押すだけでリアルタイム音声対話が始まります。
+
+## 「Hey Muse」の感度を試す
+
+「設定」→「通話設定」→「感度の調整」を開きます。Webチャットを選択中は「操作と待受」タブにあります。「声で呼び出す」がオンのときに使えます。
+
+「テスト開始（3秒）」を押し、「Hey Muse」と一度話しかけます。調整画面を開いている間は起動語で発信せず、テスト音声は端末内で処理します。判定には瞬間のピークではなく、連続5回の推論の平均値を使います。しきい値を下げるほど小さな声を拾いやすくなり、誤検知も増えます。調整したら再テストし、「保存」で確定します。戻ると変更は破棄されます。
+
+「声で呼び出す」をオフにすると、起動語で始まった発信や通話が終了します。タップで始めた通話は続きます。
 
 ## 音声・映像の会話先を選ぶ
 
@@ -171,7 +186,7 @@ Echo Muse を画面に表示した状態で依頼します。最初の利用時�
 | 「画面の明るさを40%にして」 | 「システム設定の変更」を許可します。端末全体の明るさが手動設定になります。 |
 | 「音楽を止めて」「次の曲にして」「今の曲は何？」 | 「通知へのアクセス」を許可します。再生セッションのある音楽アプリが必要です。Echo Muse は通知本文を読み取ったり送信したりしません。 |
 
-設定から戻った後の結果は端末に表示されます。詳しくは [権限の確認と Gadget SDK の調査結果](docs/muse-protocol-scope.md#操作に必要な権限と-muse-への応答) を参照してください。
+設定から戻った後の結果は端末に表示されます。詳しくは [権限の確認と Gadget SDK の調査結果](docs/muse-protocol-scope.md#permissions-required-for-actions-and-responses-to-muse) を参照してください。
 
 ## Muse が休止したとき
 
