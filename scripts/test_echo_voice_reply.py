@@ -248,10 +248,13 @@ if args[0] == 'voice':
 
     def test_published_setup_matches_the_tested_script(self):
         script = Path(voice.__file__)
-        guide = (script.parents[1] / "docs/irodori-setup.md").read_text(encoding="utf-8")
+        docs = script.parents[1] / "docs"
+        guide = (docs / "irodori-setup.md").read_text(encoding="utf-8")
+        reference = (docs / "irodori-reference.md").read_text(encoding="utf-8")
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         self.assertIn(f'{digest}  $tmp', guide)
-        self.assertIn(f'SHA-256 は {digest}', guide)
+        self.assertIn(f'{digest}  $tmp', reference)
+        self.assertIn(f'SHA-256 は {digest}', reference)
         self.assertIn("echo_voice_ready.py rules", guide)
 
     def test_bootstrap_rejects_changed_installer(self):
