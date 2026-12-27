@@ -8,7 +8,7 @@ plugins {
     id("com.android.application")
 }
 
-val museGadgetSdkVersion = "v0.2.0"
+val museGadgetSdkVersion = "v0.4.0"
 val personalConfig = providers.environmentVariable("ECHO_FIREBASE_CONFIG")
     .map { file(it) }.orElse(rootProject.file(".echo-muse/google-services.json"))
 val personalVersion = providers.gradleProperty("echoVersionCode").orNull?.toInt()
@@ -113,11 +113,6 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
-    }
-
-    lint {
-        checkReleaseBuilds = false
-        abortOnError = false
     }
 }
 

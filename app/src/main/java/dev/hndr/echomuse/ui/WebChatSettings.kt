@@ -2,6 +2,7 @@ package dev.hndr.echomuse.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import dev.hndr.echomuse.R
 import dev.hndr.echomuse.service.CallPreferences
 import dev.hndr.echomuse.service.CallPreferences.Companion.ENABLED
 import dev.hndr.echomuse.service.ChatInput.Invitation
@@ -9,8 +10,8 @@ import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.SHORT_VOICE_HINT
 
-internal enum class TalkMode(val title: String) {
-    VOICE("音声"), VIDEO("映像"), WEB("Webチャット");
+internal enum class TalkMode(val title: Int) {
+    VOICE(R.string.settings_mode_voice), VIDEO(R.string.settings_mode_video), WEB(R.string.settings_mode_web);
 
     companion object {
         fun selected(web: Boolean, video: Boolean) = when {
