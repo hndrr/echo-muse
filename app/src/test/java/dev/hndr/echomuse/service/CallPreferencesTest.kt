@@ -16,6 +16,7 @@ class CallPreferencesTest {
         val prefs = Proxy.newProxyInstance(type.classLoader, arrayOf(type, SharedPreferences.Editor::class.java)) {
                 proxy, method, args ->
             when (method.name) {
+                "getAll" -> values.toMap()
                 "getBoolean", "getString", "getInt" -> values[args[0] as String] ?: args[1]
                 "contains" -> values.containsKey(args[0] as String)
                 "edit" -> proxy
@@ -244,7 +245,7 @@ class CallPreferencesTest {
         values["greet.a.false"] = true
         values["greet.a.true"] = true
         values["chat.a.greet"] = true
-        assertTrue(calls.optionsFor("a").greet)
+        assertTrue(newCalls("").optionsFor("a").greet)
         assertFalse(values.containsKey("greet.a.false"))
         assertFalse(values.containsKey("greet.a.true"))
     }
@@ -258,6 +259,22 @@ class CallPreferencesTest {
         assertFalse(newCalls("").optionsFor("a").greet)
         values["chat.a.greet"] = true
         assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
+    @Test fun upgradeRetiresOnlyOrphanedSwitchesEvenForUnopenedAccounts() {
+        values["greet.a.false"] = true
+        val saved = OpeningTopics().toggle("映画や音楽").encode()
+        values["chat.b.topics"] = saved
+        values["chat.b.greet"] = true
+        values["greet.b.false"] = true
+        values["greet.b.true"] = true
+        newCalls("")
+        assertFalse(values.containsKey("greet.b.false"))
+        assertFalse(values.containsKey("greet.b.true"))
+        assertEquals(true, values["chat.b.greet"])
+        assertEquals(saved, values["chat.b.topics"])
+        assertEquals(previous, values["openingTopics.a.false"])
+        assertEquals(true, values["greet.a.false"])
     }
 
     @Test fun conflictingLegacyConsentNeverExpandsAutomaticPosts() {

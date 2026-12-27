@@ -315,6 +315,7 @@ class ControlLinkTest {
         )
         val type = android.content.SharedPreferences::class.java
         val prefs = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            if (method.name == "getAll") return@newProxyInstance values.toMap()
             val key = args[0] as String
             when (method.name) {
                 "contains" -> values.containsKey(key)

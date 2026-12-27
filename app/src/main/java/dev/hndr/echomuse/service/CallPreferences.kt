@@ -13,6 +13,35 @@ internal class CallPreferences(
     private val topicImport: String = BuildConfig.TOPIC_IMPORT,
 ) {
     constructor(context: Context) : this(preferences(context), available(context))
+
+    init {
+        // Protect a downgrade even for accounts that are never opened in this
+        // version. Never import, combine or change another account's topics.
+        synchronized(prefs) {
+            val saved = prefs.all
+            var editor: SharedPreferences.Editor? = null
+            for ((key, raw) in saved) {
+                if (raw !is String || !key.startsWith("chat.") || !key.endsWith(".topics")) continue
+                val owner = key.removePrefix("chat.").removeSuffix(".topics")
+                val main = "greet.$owner.false"
+                val side = "greet.$owner.true"
+                if (owner.isBlank() || (main !in saved && side !in saved)) continue
+                if ("openingTopics.$owner.false" in saved || "openingTopics.$owner.true" in saved) continue
+
+                val edit = editor ?: prefs.edit().also { editor = it }
+                edit.remove(main).remove(side)
+                // An earlier release could save a lost preset as FREE. Only
+                // both old switches together could have opted into this fallback.
+                val common = "chat.$owner.greet"
+                if (common !in saved || (saved[main] == true && saved[side] == true &&
+                    OpeningTopics.decode(raw).mode == OpeningMode.FREE)) {
+                    edit.putBoolean(common, false)
+                }
+            }
+            editor?.apply()
+        }
+    }
+
     val webSelected get() = available && prefs.getBoolean(ENABLED, false)
 
     fun usesSideChat(owner: String) = owner.isNotBlank() && prefs.getBoolean("useSideChat.$owner", false)
@@ -50,22 +79,7 @@ internal class CallPreferences(
     // Keep old JSON intact until an explicit save or a successful import. Normal builds
     // filter unknown preset names on decode, but a subsequent import still needs them.
     private fun topics(owner: String): OpeningTopics {
-        prefs.getString("chat.$owner.topics", null)?.let { raw ->
-            val saved = OpeningTopics.decode(raw)
-            // Earlier shared-settings builds removed the JSON but kept both old switches.
-            if (prefs.contains("greet.$owner.false") || prefs.contains("greet.$owner.true")) {
-                val edit = prefs.edit().remove("greet.$owner.false").remove("greet.$owner.true")
-                // Once a previous build saved a missing preset as FREE, it became
-                // indistinguishable from a deliberate FREE selection. Ask once again
-                // only where both old switches could have authorized that fallback.
-                if (!prefs.contains("chat.$owner.greet") ||
-                    (saved.mode == OpeningMode.FREE && enabledOnBoth(owner, "greet"))) {
-                    edit.putBoolean("chat.$owner.greet", false)
-                }
-                edit.apply()
-            }
-            return saved
-        }
+        prefs.getString("chat.$owner.topics", null)?.let { return OpeningTopics.decode(it) }
         val main = prefs.getString("openingTopics.$owner.false", null)
         val side = prefs.getString("openingTopics.$owner.true", null)
         if (main == null && side == null) return OpeningTopics()
