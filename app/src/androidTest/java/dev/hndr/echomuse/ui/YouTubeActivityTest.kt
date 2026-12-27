@@ -23,6 +23,9 @@ import dev.hndr.echomuse.R
 import dev.hndr.echomuse.alarm.Alarm
 import dev.hndr.echomuse.alarm.DeviceAlarms
 import dev.hndr.echomuse.service.CallInput
+import dev.hndr.echomuse.service.ConversationFailure
+import dev.hndr.echomuse.service.EchoMuseUiState
+import dev.hndr.echomuse.service.ErrorSeverity
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.youtube.Kind
 import dev.hndr.echomuse.youtube.Playback
@@ -50,6 +53,7 @@ class YouTubeActivityTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val runtime = EchoMuseRuntime
+    private val playbackStates = listOf("playing", "paused", "buffering", "error", "ended")
     private val reservation = "a".repeat(32)
     private lateinit var activity: MainActivity
     private val root get() = activity.window.decorView
@@ -140,14 +144,74 @@ class YouTubeActivityTest {
         }
     }
 
+    private fun banner(text: String) = root.tree().filterIsInstance<TextView>().singleOrNull {
+        it.isShown && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE && it.text == text
+    }
+
+    @Test fun failedCallShowsItsReasonOnceOverTheRestoredPlayer() = onMain {
+        play()
+        // The isolated demo cannot reach Muse. Exercise a real connection failure, including onNewIntent.
+        waitFor { SystemClock.elapsedRealtime() >= runtime.state.value.postHangupGuardUntilElapsedMs }
+        assertTrue(runtime.startVoiceCall())
+        waitFor { runtime.callGeneration == 0L && runtime.state.value.errorMessage.isNotBlank() &&
+            root.tree().any { it is YouTubeScreen && it.isShown } }
+        val reason = runtime.state.value.errorMessage
+        delay(200)
+        assertNotNull("missing call failure: $reason", banner(reason))
+        delay(5100)
+        assertNull(banner(reason))
+        val frame = root.tree().filterIsInstance<YouTubeScreen>().single()
+        activity.startActivity(intent())
+        waitFor { !frame.isAttachedToWindow && root.tree().any { it is YouTubeScreen && it.isShown } }
+        assertNull(banner(reason))
+        runtime.applyUiPreview("listening")
+        waitFor { root.tree().none { it is YouTubeScreen } }
+        runtime.applyUiPreview("standby")
+        waitFor { root.tree().any { it is YouTubeScreen && it.isShown } }
+        assertNull(banner(reason))
+    }
+
+    @Test fun suspensionAndPendingEndKeepTheSamePlayerAndWakeGuard() = onMain {
+        play()
+        val screen = root.tree().filterIsInstance<YouTubeScreen>().single()
+        runtime.applyUiPreview("suspended")
+        delay(250)
+        assertTrue("suspension closed the player", screen.isShown)
+        assertNotNull(banner(activity.getString(R.string.suspended_title)))
+        runtime.applyUiPreview("standby")
+        delay(250)
+        assertTrue(screen.isShown)
+        val expire = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            runtime.enqueuePendingEndCall("demo", "vm", "demo-call", byteArrayOf(), autoFlush = false) { expire.await() }
+            val id = requireNotNull(runtime.state.value.wakePauseId)
+            delay(250)
+            assertTrue("pending hangup closed the player", screen.isShown)
+            assertNotNull(banner(activity.getString(R.string.error_end_call_pending)))
+            assertFalse(runtime.state.value.wakeListeningActive)
+            root.tree().first { it.isShown && it.contentDescription == activity.getString(R.string.youtube_close) }.performClick()
+            waitFor { root.tree().any { it.isShown && it.contentDescription == activity.getString(R.string.standby_confirm_end) } }
+            runtime.confirmCallEnded(id - 1)
+            assertEquals(id, runtime.state.value.wakePauseId)
+            runtime.confirmCallEnded(id)
+            assertNull(runtime.state.value.wakePauseId)
+        } finally {
+            expire.complete(Unit)
+        }
+    }
+
     @Test fun alarmReturnsTheMovingClipToStandby() = onMain {
         check(runtime.state.value.avatarAssets.idleClip != null)
-        play()
-        waitFor { root.tree().any { it is TextureView && it.alpha == 1f && it.isShown && it.width < 300 } }
-        runtime.applyUiPreview("alarm")
-        waitFor { root.tree().any { it is TextView && it.text == "一時停止" && it.isShown } }
-        root.tree().first { it is TextView && it.text == "一時停止" && it.isShown }.performClick()
-        assertMovingStandby()
+        for (state in playbackStates) {
+            play()
+            waitFor { root.tree().any { it is TextureView && it.alpha == 1f && it.isShown && it.width < 300 } }
+            root.tree().filterIsInstance<YouTubeScreen>().single().item.at(state)
+            runtime.applyUiPreview("alarm")
+            waitFor { root.tree().any { it is TextView && it.text == "一時停止" && it.isShown } }
+            assertFalse(root.tree().filterIsInstance<YouTubePanel>().single().hasPlayer)
+            root.tree().first { it is TextView && it.text == "一時停止" && it.isShown }.performClick()
+            assertMovingStandby()
+        }
     }
 
     @Test fun ringingAlarmAlsoReleasesThePlayerAndRestartsTheClip() = onMain {
@@ -214,7 +278,12 @@ class YouTubeActivityTest {
         runtime.applyUiPreview("listening")
         waitFor { !bar.isAttachedToWindow }
         runtime.applyUiPreview("standby")
-        waitFor { (slider()?.progress ?: 0) in 85..100 }
+        // The new iframe can report buffering with the saved position before it confirms the cue.
+        waitFor {
+            val screen = root.tree().filterIsInstance<YouTubeScreen>().singleOrNull() ?: return@waitFor false
+            assertFalse("restoring a paused video must not request playback", screen.item.play)
+            screen.item.state == "paused" && (slider()?.progress ?: 0) in 85..100
+        }
         assertEquals("paused", send("media.now_playing")?.getString("state"))
     }
 
@@ -346,13 +415,103 @@ class YouTubeActivityTest {
         assertEquals(label, expected + 1, bar.progress)
     }
 
+    private fun Playback.at(state: String) {
+        snapshot(JSONObject("""{"state":1,"count":3,"index":1,"seconds":42,"duration":120}"""))
+        when (state) {
+            "ended" -> snapshot(JSONObject("""{"state":0,"seconds":120,"duration":120}"""))
+            "error" -> failed(100)
+            "paused" -> snapshot(JSONObject("""{"state":2,"seconds":42,"duration":120}"""))
+            "buffering" -> snapshot(JSONObject("""{"state":3}"""))
+        }
+    }
+
+    @Test fun noticeMatrix() = onMain {
+        val home = runtime.state.value
+        val panel = YouTubePanel(activity, 480) {}
+        fun messages() = panel.tree().filterIsInstance<TextView>().filter {
+            it.visibility == View.VISIBLE && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.map { it.text.toString() }.toList()
+        fun bind(st: EchoMuseUiState) = panel.bind(st, true) { TextureView(activity) }
+        val pending = activity.getString(R.string.error_end_call_pending)
+        val suspended = activity.getString(R.string.suspended_title)
+        try {
+            for (state in playbackStates) {
+                for (event in listOf("normal", "failure", "web failure", "suspension", "pending", "both", "call then pending")) {
+                    val label = "$state / $event"
+                    panel.command("youtube.play", JSONObject().put("query", "https://youtube.com/playlist?list=PL123"), "demo") { true }
+                    val before = requireNotNull(bind(home))
+                    val item = before.item
+                    item.at(state)
+                    assertFalse(label, runtime.audioMaintenance("acquire", reservation))
+                    assertTrue(label, messages().isEmpty())
+                    val call = event in listOf("normal", "failure", "web failure", "call then pending")
+                    if (call) {
+                        val modes = if (event == "web failure") listOf("webchat") else listOf("connecting", "waking", "listening")
+                        for (mode in modes) {
+                            assertNull(label, bind(requireNotNull(home.preview(mode))))
+                            assertTrue(label, panel.hasPlayer)
+                            assertTrue(label, messages().isEmpty())
+                        }
+                    }
+                    val (after, expected) = when (event) {
+                        "failure" -> home.callFailed("offline") to listOf("offline")
+                        "web failure" -> home.copy(conversationFailure = ConversationFailure("unavailable")) to listOf("unavailable")
+                        "suspension" -> home.copy(suspendedVmId = "vm") to listOf(suspended)
+                        "pending", "call then pending" -> home.copy(wakePauseId = 1L) to listOf(pending)
+                        "both" -> home.copy(wakePauseId = 1L, suspendedVmId = "vm") to listOf("$pending\n$suspended")
+                        else -> home.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = "old") to emptyList()
+                    }
+                    val screen = requireNotNull(bind(after))
+                    if (!call) assertSame(label, before, screen)
+                    assertSame(label, item, screen.item)
+                    assertEquals(label, 1, item.index)
+                    val ended = state == "ended" && call
+                    assertEquals(label, if (ended) "paused" else state, item.state)
+                    assertEquals(label, if (ended) 0 else if (state == "ended") 120 else 42, item.seconds)
+                    assertEquals(label, state == "playing" || state == "buffering", item.play)
+                    assertEquals(label, expected, messages())
+                    screen.showNotice(null) // Simulate the five-second dismissal before a re-render.
+                    assertSame(label, screen, bind(after))
+                    assertTrue(label, messages().isEmpty())
+                    panel.detachPlayer()
+                    assertSame(label, item, bind(after)?.item)
+                    assertTrue(label, messages().isEmpty())
+                    if (event == "failure") {
+                        bind(requireNotNull(home.preview("connecting")))
+                        bind(home.callFailed("offline"))
+                        assertEquals(label, listOf("offline"), messages())
+                    }
+                    bind(home)
+                    panel.close()
+                }
+            }
+        } finally {
+            panel.close()
+        }
+    }
+
+    @Test fun webFailureDoesNotReplayOnNormalExit() = onMain {
+        play()
+        val reason = activity.getString(R.string.web_chat_reply_error)
+        for (failed in listOf(true, false)) {
+            runtime.applyUiPreview("webchat")
+            waitFor { root.tree().any { it is WebChatPanel && it.isShown } }
+            assertNull(banner(reason))
+            val session = requireNotNull(runtime.state.value.webChat)
+            if (failed) session.failure = reason
+            runtime.endWebChat(session)
+            waitFor { root.tree().any { it is YouTubeScreen && it.isShown } }
+            assertEquals(failed, banner(reason) != null)
+        }
+    }
+
     // Keep the view tree detached here so no network request or real iframe poll can race
     // the input snapshots. The Activity tests above exercise actual WebView destruction.
     @Test fun interruptionMatrix() = onMain {
         val standby = runtime.state.value
         val panel = YouTubePanel(activity, 480) {}
         val operations = listOf("", "media.pause", "media.play", "media.next", "media.previous", "youtube.play", "youtube.close")
-        val states = listOf("playing", "paused", "buffering", "ended", "error", "playlist")
+        val states = playbackStates + "playlist"
         suspend fun command(name: String, link: String = "https://youtu.be/J7DzL2_Na80") =
             panel.command(name, JSONObject().put("query", link), "demo") { true }
         fun bind(mode: String, resumed: Boolean = true) =
@@ -364,13 +523,7 @@ class YouTubeActivityTest {
                 if (!list && (op == "media.next" || op == "media.previous")) continue // See PlaybackTest for unsupported.
                 command("youtube.play", if (list) "https://youtube.com/playlist?list=PL123" else "https://youtu.be/jNQXAC9IVRw")
                 val old = requireNotNull(bind("standby")).item
-                old.snapshot(JSONObject("""{"state":1,"count":3,"index":1,"seconds":42,"duration":120}"""))
-                when (state) {
-                    "ended" -> old.snapshot(JSONObject("""{"state":0,"seconds":120,"duration":120}"""))
-                    "error" -> old.failed(100)
-                    "paused" -> old.snapshot(JSONObject("""{"state":2,"seconds":42,"duration":120}"""))
-                    "buffering" -> old.snapshot(JSONObject("""{"state":3}"""))
-                }
+                old.at(state)
                 assertFalse(label, runtime.audioMaintenance("acquire", reservation))
                 assertNull(label, bind("standby", resumed = false))
                 assertNull(label, bind(mode))

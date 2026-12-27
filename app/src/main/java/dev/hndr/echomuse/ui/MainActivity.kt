@@ -676,7 +676,8 @@ class MainActivity : Activity() {
                     } else {
                         val current = runtime.state.value
                         handoff.ready(now, resumed && current.callPhase == CallPhase.LISTENING,
-                            lastSpeech = runtime.lastCallSpeech, videoReplyEndMs = current.videoReplyEndMs)
+                            lastSpeech = maxOf(runtime.lastCallSpeech, current.voiceTurnEndMs),
+                            videoReplyEndMs = current.videoReplyEndMs)
                     }
                     if (ready) {
                         if (chat != null) runtime.endWebChat(chat) else runtime.hangupCall("youtube", expectedCall = call)
@@ -2007,7 +2008,7 @@ class MainActivity : Activity() {
         household.bind(st)
         val stage = st.effectiveStage
         if ((webPanel?.session ?: duoPanel?.session)?.let { it !== st.webChat } == true) closeWebPanel()
-        val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
+        val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null && st.wakePauseId == null
         if (duoSetup.isShown && (stage != ScreenStage.STANDBY || showSuspended ||
                 !duoSetup.validFor(st.pairedOwnerKey))) duoSetup.close()
         if (stage != ScreenStage.STANDBY || showSuspended) {
@@ -2089,8 +2090,8 @@ class MainActivity : Activity() {
 
         when (stage) {
             ScreenStage.STANDBY -> when {
-                showSuspended -> releaseClip()
                 player != null -> renderIdleAvatar(player.avatarImage, player.avatarVideo, st.avatarAssets)
+                showSuspended -> releaseClip()
                 youtube.active -> releaseClip() // Library
                 else -> renderStandby(st)
             }
@@ -2194,7 +2195,9 @@ class MainActivity : Activity() {
             standbyAvatarVideo.visibility = View.GONE
             standbyAvatarImage.visibility = View.GONE
             standbyWifiHint.visibility = if (networkError) View.VISIBLE else View.GONE
-            standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName }
+            standbyPrimaryTitle.text = if (st.wakePauseId != null && st.suspendedVmId != null)
+                getString(R.string.suspended_title) + "\n" + st.errorMessage
+            else st.errorMessage.ifEmpty { st.museName }
         }
     }
 
@@ -2234,6 +2237,11 @@ class MainActivity : Activity() {
         val lostInput = !st.hasMicPermission || st.hardwareMicMuted || st.suspendedVmId != null
         val lostMuse = session.owner != st.pairedOwnerKey || (!session.testOnly && !st.linkConnected)
         if (!session.preview && (lostInput || lostMuse)) {
+            session.failure = when {
+                st.suspendedVmId != null || st.hardwareMicMuted -> null // Already announced separately.
+                !st.hasMicPermission -> getString(R.string.error_mic_permission)
+                else -> getString(R.string.chat_error_disconnected)
+            }
             EchoMuseRuntime.endWebChat(session)
             return
         }

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
@@ -64,6 +65,21 @@ internal class YouTubeScreen(
     }
     private val title = line(item.title, 23)
     private val detail = line("", 16).apply { setTextColor(0xFFB5C3DA.toInt()) }
+    // Temporarily replace the metadata. Keep the iframe, seek bar and transport controls unobstructed.
+    private val notice = context.label("", 21, true).apply {
+        visibility = GONE
+        setTextColor(mint)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        maxLines = 4
+        ellipsize = TextUtils.TruncateAt.END
+        setAutoSizeTextTypeUniformWithConfiguration(13, 21, 1, TypedValue.COMPLEX_UNIT_PX)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val clearNotice = Runnable {
+        notice.visibility = GONE
+        title.visibility = VISIBLE
+        detail.visibility = VISIBLE
+    }
     private val elapsed = context.label("", 16)
     private val duration = context.label("", 16)
     private var dragIndex: Int? = null
@@ -163,6 +179,7 @@ internal class YouTubeScreen(
         place(duration, 880, progressY, 70, 40)
         place(title, 28, controlsY - 33, 310, 36)
         place(detail, 28, controlsY + 3, 310, 26)
+        place(notice, 24, controlsY - 35, 318, 70)
         place(previous, center - 96 - 31, controlsY - 31, 62, 62)
         place(toggle, center - 36, controlsY - 36, 72, 72)
         place(next, center + 96 - 31, controlsY - 31, 62, 62)
@@ -173,6 +190,16 @@ internal class YouTubeScreen(
             next.visibility = GONE
         }
         tick(LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")))
+    }
+
+    fun showNotice(text: String?) {
+        notice.removeCallbacks(clearNotice)
+        if (text == null) return clearNotice.run()
+        title.visibility = INVISIBLE
+        detail.visibility = INVISIBLE
+        notice.text = text
+        notice.visibility = VISIBLE
+        notice.postDelayed(clearNotice, 5_000L)
     }
 
     fun tick(value: String) {

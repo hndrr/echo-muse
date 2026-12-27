@@ -118,6 +118,25 @@ class PlaybackTest {
         }
     }
 
+    @Test fun webChatFinishesOnlyAfterTheLastPlaybackOrTheReceiveError() {
+        for (phases in listOf(
+            listOf("loading", "listening", "thinking", "speaking", "speaking", "listening"),
+            listOf("thinking", "listening"),
+            listOf("thinking", "error"),
+            listOf("thinking", "speaking", "error"),
+        )) {
+            val timer = PlaybackHandoff()
+            for ((i, phase) in phases.withIndex()) {
+                val at = i * 12000L
+                assertFalse(timer.webReady(at, phase, false, 0))
+                if (phase != "listening" && phase != "error") assertFalse(timer.webReady(at + 10000, phase, false, 0))
+            }
+            val end = phases.lastIndex * 12000L
+            assertFalse(timer.webReady(end + 1499, phases.last(), false, 0))
+            assertTrue(timer.webReady(end + 1500, phases.last(), false, 0))
+        }
+    }
+
     @Test fun voiceFollowUpBetweenPollsRestartsTheFullQuietPeriod() {
         val timer = PlaybackHandoff()
         assertFalse(timer.ready(4800, listening = true))

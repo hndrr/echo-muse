@@ -4,7 +4,9 @@
 
 | 割り込み | 割り込み中の操作 | 終了後の画面とアバター | YouTube の `media.now_playing` |
 | --- | --- | --- | --- |
-| 起動語、すぐに終了する誤検知、音声通話、通常の Web チャット | 下表の操作を反映 | 動画の右側で待受アバターを再開。閉じた場合は待機画面で再開 | 下表の状態。WebView の復帰後は取得した状態を優先 |
+| 起動語、すぐに終了する誤検知、音声・動画通話、通常の Web チャット | 下表の操作を反映 | 動画の右側で待受アバターを再開。閉じた場合は待機画面で再開 | 下表の状態。WebView の復帰後は取得した状態を優先 |
+| Muse の休止（`suspendedVmId`） | 画面の再生操作は継続。休止を短く通知 | 動画とアバターを維持。閉じると休止画面 | 接続中断中はコマンドを受け付けない |
+| 通話終了の確認待ち（`wakePauseId`） | 起動語の待受を停止し、短く通知。画面の再生操作は継続 | 会話後に動画とアバターを復元。閉じると終了の確認画面 | 確認待ちの間はコマンドを受け付けない |
 | アラームの鳴動、プレビュー | プレーヤーを閉じ、再生要求を拒否 | 停止・スヌーズ後は待機画面で再開 | 対象なし |
 | Android の設定、別アプリ、画面オフ、アプリ終了 | 前面を離れると音を止め、onStop でプレーヤーを閉じる | 次に開くと待機画面で再開 | 対象なし |
 | アプリ内の YouTube 設定 | 一覧に戻ると元の動画は終了。保存した項目を選ぶと新規再生 | 一覧を閉じると待機画面で再開 | 選択前は対象なし |
@@ -28,17 +30,53 @@
 
 曲数が不明な場合とリストの端で移動できない方向は `unsupported` で、曲と位置を変えない。
 
+## プレーヤーの状態とお知らせ
+
+「続き」は曲順と取得済みの位置を保つ。「維持」は現在のプレーヤーを閉じず、再生中なら進み続けることを示す。通話・通常の Web チャットで動画を隠したときは、復帰時に上の操作表も適用する。
+
+| 出来事 | 再生中 | 一時停止 | 読み込み | エラー | 再生終了 | 案内 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 会話開始・接続中 | 続きを保持 | 停止位置を保持 | 読み込みを中断 | エラーを保持 | 先頭で一時停止 | 会話画面。前の失敗通知は消す |
+| 接続・会話の失敗 | 続きから再生 | 停止位置に復帰 | 再読み込み | 同じエラー | 先頭で一時停止 | 動画のタイトル欄に今回の失敗理由を一度だけ 5 秒間表示 |
+| 正常終了 | 続きから再生 | 停止位置に復帰 | 再読み込み | 同じエラー | 先頭で一時停止 | 失敗通知なし |
+| Muse の休止 | 維持 | 維持 | 維持 | 維持 | 維持 | 短く休止を通知。動画を閉じると休止画面 |
+| 通話終了の確認待ち | 維持 | 維持 | 維持 | 維持 | 維持 | 短く起動語の待受停止を通知。動画を閉じると「通話終了を確認」 |
+| アラーム | 閉じる | 閉じる | 閉じる | 閉じる | 閉じる | アラーム画面 |
+| 音声保守の予約 | 維持 | 維持 | 維持 | 維持 | 維持 | 予約元に拒否を返す。動画には通知なし |
+
+休止中も終了確認待ちでも、動画画面の操作は使える。両方が重なる場合は待受停止と休止を両方知らせ、通話終了の確認を優先する。確認操作・終了の再送・期限による解除は従来どおり。Web チャットの開始失敗・マイクのミュート・接続切れ・返信の受信失敗も動画に戻ったときに理由を知らせる。通常の待機画面に残る一般の接続警告は、次の会話の失敗として扱わない。
+
 ## 操作後に会話を終える条件
 
 | 会話 | 返答待ち | 返答中 | 返答後 | 利用者が話している間 | 返答なし |
 | --- | --- | --- | --- | --- | --- |
-| 音声通話 | THINKING 中は待つ | SPEAKING 中は待つ | LISTENING に戻ってから無音 1.5 秒 | 最後の発話から数え直す | LISTENING で無音 1.5 秒。THINKING 中は終了しない |
+| 音声通話 | 前置きの後も処理中は THINKING で待つ | SPEAKING 中は処理完了が届いても待つ | LISTENING に戻ってから無音 1.5 秒 | 最後の発話から数え直す | LISTENING で無音 1.5 秒。THINKING 中は終了しない |
 | 動画通話 | LISTENING のままでも返答の開始を最大 8 秒待つ | SPEAKING 中は上限を超えても待つ | LISTENING に戻ってから無音 1.5 秒 | 最後の発話から次の返答を待つ | 操作成功または最後の発話から無音 8 秒で終了 |
 | Web チャット | thinking 中は待つ | speaking 中は待つ | listening または error で無音 1.5 秒 | 録音中は待ち、録音終了と最後の発話の遅い方から数え直す | listening または error で無音 1.5 秒。返答待ちの間は終了しない |
 
 動画通話には返答の生成開始を示す通知がない。返答が 5 秒遅れる場合にも 3 秒の余裕を取り、返答がないまま再生を長く待たせないよう、開始待ちの上限を 8 秒とした。上限は実測値ではない。利用者が話し続けている間は終了せず、返答後の追加発話も新しい返答待ちとして扱う。
 
-操作の開始時に流れていた返答と、操作中に始まった返答も対象にする。完了時にすでに返答が終わっていれば、操作成功から 1.5 秒待つ。以前の操作で終わった返答は数えない。返答が二つに分かれ、無音が 1.5 秒続く前に続きが始まった場合は、後半が終わってから数え直す。1.5 秒以上の切れ目は返答の終了とみなす。
+動画通話では、操作の開始時に流れていた返答と、操作中に始まった返答も対象にする。完了時にすでに返答が終わっていれば、操作成功から 1.5 秒待つ。以前の操作で終わった返答は数えない。返答が二つに分かれ、無音が 1.5 秒続く前に続きが始まった場合は、後半が終わってから数え直す。1.5 秒以上の切れ目は返答の終了とみなす。
+
+### SDK v0.4.0 の通知順と終了判定
+
+[VoiceTurns](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/media-rtc/src/main/java/jp/nuits/muse/protocol/VoiceTurns.kt) は処理中の値が変わったときだけ `WorkingChanged` を送る。[VoicePlayback](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/media-rtc/src/main/java/jp/nuits/muse/protocol/VoicePlayback.kt) の音声は別に進む。以下の「処理開始・完了」は `WorkingChanged(true / false)`、「音声あり・なし」は `AudioLevel.speaking` で、字幕の確定や `ResponseDone` は音声の終了を意味しない。
+
+| 会話 | 通知の順序 | 操作成功後の終了判定 |
+| --- | --- | --- |
+| 音声 | Ready → 処理開始 → 前置きの字幕・音声 → 音声なし → 本文（途中で前置きの繰り返しや利用者の発話もある） | 前置き後は THINKING。3 秒でも 10 秒でも待つ |
+| 音声 | 処理開始 → 音声あり → 処理完了 → 音声なし | 音声なしで LISTENING、そこから 1.5 秒 |
+| 音声 | 処理開始 → 音声あり → 音声なし → 処理完了 | 処理完了まで THINKING、そこから 1.5 秒 |
+| 音声 | 音声あり → 処理開始 → PlaybackFlushed または音声なし | 処理開始を記憶し、処理完了まで THINKING |
+| 音声 | 処理完了後に音声が来る、または無音のまま | 1.5 秒以内に音声が始まれば終了まで待ち、来なければ終了 |
+| 音声 | 処理完了が届かない | SDK の通話全体の上限で終了 |
+| 動画 | Connected → 音声なし → 音声あり → 音声なし | 開始待ち 8 秒、最後の音声後に 1.5 秒。開始済み・操作中に完結・分割・追加発話は上記の通り |
+| Web | loading → listening → 録音 → thinking → speaking → listening | 録音・返答待ち・音声再生中は待つ。最後に listening へ戻って 1.5 秒 |
+| Web | thinking → 音声なしで listening、または受信失敗で error | listening または error から 1.5 秒。録音中・次の処理中は終了しない |
+
+[RealtimeVoiceCall.watchdog](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/media-rtc/src/main/java/jp/nuits/muse/protocol/RealtimeVoiceCall.kt#L540-L556) は処理中も無音判定より先に通話全体の制限を検査する。処理中は [CallSilenceTimer](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/media-rtc/src/main/java/jp/nuits/muse/protocol/CallSilenceTimer.kt) の無音時間が進まないが、処理完了が届かなくても通話開始から 300 秒（`EchoMuseService` の `overallTimeoutSec`）で `overall_timeout` を返す。`run` の `select` が監視結果を受け、サービスは `finally` で通話状態を解除する。ローカルの模擬 VM を使った回帰テストでは上限だけを 2 秒に短縮し、処理完了イベントのない通話でも SDK が `overall_timeout` を返して終了要求を送ることを確認する。
+
+[RealtimeVideoCall](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/media-rtc/src/main/java/jp/nuits/muse/rtc/RealtimeVideoCall.kt) の映像フレームは終了判定に使わない。Web では [SDK の subscribeChat](https://github.com/nuitsjp/muse-gadget-android/blob/v0.4.0/core/src/main/java/jp/nuits/muse/protocol/Chat.kt#L209-L224) が最初のイベントの前に onOpen を呼ぶ。通常は購読開始後に送信し、新規サイドチャットの初回だけは送信してから購読し、履歴も照合する。どちらも `thinking` のまま返信を待つ。[WebChatReplies](../app/src/main/java/dev/hndr/echomuse/service/WebChatReplies.kt) が受信と送信を扱い、[WebChatPanel](../app/src/main/java/dev/hndr/echomuse/ui/WebChatPanel.kt) が字幕・音声を受け取った順序に応じて表示と再生を進める。字幕だけで音声再生中にはならない。受信処理の上限は 120 秒。画面自体の読み込みに失敗した場合は、通常通話への切り替えや「戻る」を選べる画面を保つ。
 
 ## シークバーのドラッグが中断した場合
 
@@ -58,5 +96,5 @@
 - `CallCoordinatorTest` は音声通話と動画通話のイベントを送り、返答が遅れた場合や分割された場合の終了時刻を検証する。`YouTubeActivityTest` は上表の中断ごとに各入力方法を最初に使い、再生位置と表示を検証する。
 - `PlaybackTest` は、単独の動画とリストについて、各状態でのコマンドと応答、エラー時の移動先、追加発話の待ち時間を検証する。`web/test/youtube.test.mjs` は再生時と一時停止時の両方で IFrame API へ渡す秒数を検証する。
 - `YouTubeActivityTest` は専用の Android 仮想端末で実行する。起動前から外部通信を遮断し、画面での検証に必要な公開動画の埋め込み再生だけを許可する。ダミーの `demo` ペアリング、動くテスト用 `idle.mp4`、正確なアラームの権限を用意し、既存のアラームがない状態で実行する。実際のアカウントや検索キーは使わない。
-- README のビルド後、`./gradlew :app:assembleDebugAndroidTest` を実行する。対象の仮想端末に Debug APK と `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` を入れ、`adb -s "$serial" shell am instrument -w dev.hndr.echomuse.test/androidx.test.runner.AndroidJUnitRunner` を実行する。起動語のテストでは実際に同じ Activity に Intent を送り、停止せずに pause と resume が起きたことを確認する。
+- README のビルド後、`./gradlew :app:assembleDebugAndroidTest` を実行する。対象の仮想端末に Debug APK と `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` を入れ、`adb -s "$serial" shell am instrument -w dev.hndr.echomuse.test/androidx.test.runner.AndroidJUnitRunner` を実行する。起動語のテストでは実際に同じ Activity に Intent を送り、停止せずに pause と resume が起きたことを確認する。失敗通知のテストでは、通信を遮断したまま demo で発信し、接続失敗後の表示と消去を確認する。
 - 画面オフ、Android の設定、別アプリ、強制終了は、再生中に操作して `adb -s "$serial" shell dumpsys audio` から動画の再生が消えることと、戻っても自動再生しないことを確認する。マイク、起動語の検出、Muse の応答と実際の音声出力は実機で別途確認する。

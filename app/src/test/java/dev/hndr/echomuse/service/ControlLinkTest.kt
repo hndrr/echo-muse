@@ -353,6 +353,16 @@ class ControlLinkTest {
         assertEquals(CallPhase.IDLE, state.callPhase)
         assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
         assertEquals(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE, state.accountMessage)
+        val player = Playback(Selection(Kind.VIDEO, "J7DzL2_Na80", "Test"))
+        runtime.openYouTube(player)
+        try {
+            val previous = state.accountMessageId
+            assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
+            assertEquals(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE, state.conversationFailure?.message)
+            assertEquals(previous, state.accountMessageId)
+        } finally {
+            runtime.closeYouTube(player)
+        }
         assertFalse(runtime.resumeWebWake("old-owner", settings, timeoutMs = 50))
         val retry = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             runtime.resumeWebWake(owner, settings)
@@ -360,6 +370,7 @@ class ControlLinkTest {
         val link = open()
         register(link)
         assertTrue(withTimeout(3000) { retry.await() })
+        assertNull(state.conversationFailure)
         assertNotNull(state.webChat!!.sideSessionId)
         runtime.leaveWebChatScreen()
         assertNull(state.webChat)

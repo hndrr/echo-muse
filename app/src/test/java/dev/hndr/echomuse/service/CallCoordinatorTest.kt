@@ -2,9 +2,18 @@ package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.youtube.PlaybackHandoff
 import jp.nuits.muse.protocol.CallSilenceTimer
+import jp.nuits.muse.protocol.RealtimeVoiceCall
 import jp.nuits.muse.protocol.VoiceCallEvent
+import jp.nuits.muse.protocol.VoicePcmSink
+import jp.nuits.muse.protocol.VoicePcmSource
 import jp.nuits.muse.rtc.VideoCallEvent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -20,7 +29,7 @@ class CallCoordinatorTest {
     private fun PlaybackHandoff.readyAt(time: Long, lastSpeech: Long = 0L): Boolean {
         now = time
         val current = state.value
-        return ready(now, current.callPhase == CallPhase.LISTENING, lastSpeech = lastSpeech,
+        return ready(now, current.callPhase == CallPhase.LISTENING, lastSpeech = maxOf(lastSpeech, current.voiceTurnEndMs),
             videoReplyEndMs = current.videoReplyEndMs)
     }
 
@@ -108,6 +117,54 @@ class CallCoordinatorTest {
         assertTrue(followUp.readyAt(16600, lastSpeech = 6400))
     }
 
+    @Test fun voicePrefacesWaitForBothWorkAndPlaybackInEitherOrder() {
+        events.onVoice(VoiceCallEvent.Ready)
+        for (gap in listOf(3000L, 10000L)) for (workEndsFirst in listOf(false, true)) {
+            val start = now
+            events.onVoice(VoiceCallEvent.WorkingChanged(true))
+            for (i in 1..(if (gap == 3000L) 1 else 2)) {
+                events.onVoice(VoiceCallEvent.ResponseStarted("p$i"))
+                events.onVoice(VoiceCallEvent.TranscriptDelta("p$i", "調べるね"))
+                events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+                events.onVoice(VoiceCallEvent.TranscriptDone("p$i", "調べるね"))
+                events.onVoice(VoiceCallEvent.ResponseDone("p$i", "completed"))
+                events.onVoice(VoiceCallEvent.AudioLevel(0, false))
+                assertEquals("after preface $i", CallPhase.THINKING, state.value.callPhase)
+            }
+            val timer = handoff()
+            assertFalse(timer.readyAt(start))
+            assertFalse(timer.readyAt(start + 1500))
+            assertFalse(timer.readyAt(start + gap, lastSpeech = start + 1700))
+            events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+            fun workDone() = events.onVoice(VoiceCallEvent.WorkingChanged(false))
+            fun audioDone() = events.onVoice(VoiceCallEvent.AudioLevel(0, false))
+            if (workEndsFirst) workDone() else audioDone()
+            assertEquals(if (workEndsFirst) CallPhase.SPEAKING else CallPhase.THINKING, state.value.callPhase)
+            assertFalse(timer.readyAt(start + gap + 2000))
+            if (workEndsFirst) audioDone() else workDone()
+            val end = start + gap + 2100
+            assertEquals(CallPhase.LISTENING, state.value.callPhase)
+            assertFalse(timer.readyAt(end))
+            assertFalse(timer.readyAt(end + 1499))
+            assertTrue(timer.readyAt(end + 1500))
+        }
+    }
+
+    @Test fun voiceWorkMayBeginDuringSpeechAndSurvivesAFlush() {
+        events.onVoice(VoiceCallEvent.Ready)
+        events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+        events.onVoice(VoiceCallEvent.WorkingChanged(true))
+        assertEquals(CallPhase.SPEAKING, state.value.callPhase)
+        events.onVoice(VoiceCallEvent.PlaybackFlushed(listOf("preface")))
+        assertEquals(CallPhase.THINKING, state.value.callPhase)
+        val timer = handoff()
+        assertFalse(timer.readyAt(0))
+        assertFalse(timer.readyAt(15000))
+        events.onVoice(VoiceCallEvent.WorkingChanged(false))
+        assertFalse(timer.readyAt(16000))
+        assertTrue(timer.readyAt(17500))
+    }
+
     @Test fun voiceStillUsesWorkingAndSpeakingEventsOrTheNormalQuietTimeout() {
         events.onVoice(VoiceCallEvent.Ready)
         val timer = handoff()
@@ -117,6 +174,7 @@ class CallCoordinatorTest {
         events.onVoice(VoiceCallEvent.AudioLevel(0, true))
         assertFalse(timer.readyAt(12000))
         events.onVoice(VoiceCallEvent.AudioLevel(0, false))
+        events.onVoice(VoiceCallEvent.WorkingChanged(false))
         assertFalse(timer.readyAt(13000))
         assertFalse(timer.readyAt(14500, lastSpeech = 14490))
         assertTrue(timer.readyAt(15990, lastSpeech = 14490))
@@ -124,6 +182,58 @@ class CallCoordinatorTest {
         assertFalse(noReply.readyAt(16000))
         assertFalse(noReply.readyAt(17499))
         assertTrue(noReply.readyAt(17500))
+    }
+
+    @Test fun voiceWorkAndReplyBetweenPollsRestartTheQuietPeriod() {
+        events.onVoice(VoiceCallEvent.Ready)
+        val timer = handoff()
+        assertFalse(timer.readyAt(0))
+        events.onVoice(VoiceCallEvent.WorkingChanged(true))
+        now = 1300
+        events.onVoice(VoiceCallEvent.WorkingChanged(false))
+        now = 1400
+        events.onVoice(VoiceCallEvent.AudioLevel(0, true))
+        now = 1480
+        events.onVoice(VoiceCallEvent.AudioLevel(0, false))
+        assertFalse(timer.readyAt(1500))
+        assertFalse(timer.readyAt(2979))
+        assertTrue(timer.readyAt(2980))
+    }
+
+    @Test fun sdkOverallTimeoutEndsVoiceWorkWithoutASettlement() = runBlocking {
+        // Exercise the SDK watchdog with a shorter overall limit and an open, busy voice stream.
+        FakeMuse().use { muse ->
+            muse.voiceEvents = { id ->
+                listOf(
+                    """{"type":"hatch.voice.session","call_id":"$id","session_id":"demo"}""",
+                    """{"type":"hatch.voice.turn_started","submission_message_id":"task","item_id":"user"}""",
+                ).joinToString("\n", postfix = "\n")
+            }
+            val session = muse.session { true }
+            val stop = CompletableDeferred<Unit>()
+            val transport = async(Dispatchers.IO) { session.run(stop) }
+            try {
+                session.waitTransportReady(5000)
+                val call = RealtimeVoiceCall(session, "demo", CallSilenceTimer {}, overallTimeoutSec = 2.0,
+                    onEvent = events::onVoice)
+                val input = object : VoicePcmSource {
+                    override suspend fun nextFrame(): ByteArray? = awaitCancellation()
+                }
+                val output = object : VoicePcmSink {
+                    override val queueCapacityBytes = 9600
+                    override val queuedBytes = 0
+                    override fun writePcm(pcm: ByteArray) = 0
+                    override fun flushPcm() = 0
+                }
+                val reason = withTimeout(6000) { call.run(input, output) }
+                assertEquals(CallPhase.THINKING, state.value.callPhase)
+                assertEquals("overall_timeout", reason)
+                assertTrue(muse.requests.any { it.startsWith("/voice/end-call ") })
+            } finally {
+                stop.complete(Unit)
+                transport.await()
+            }
+        }
     }
 
     @Test fun levelsDoNotSignalReadinessOrEndThinking() {
@@ -136,6 +246,8 @@ class CallCoordinatorTest {
         events.onVoice(VoiceCallEvent.AudioLevel(0, true))
         assertEquals(CallPhase.SPEAKING, state.value.callPhase)
         events.onVoice(VoiceCallEvent.AudioLevel(10, false))
+        assertEquals(CallPhase.THINKING, state.value.callPhase)
+        events.onVoice(VoiceCallEvent.WorkingChanged(false))
         assertEquals(CallPhase.LISTENING, state.value.callPhase)
     }
 

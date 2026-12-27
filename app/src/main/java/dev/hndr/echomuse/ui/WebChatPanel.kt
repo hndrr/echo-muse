@@ -172,7 +172,6 @@ internal class WebChatPanel(
     private var ready = session.testOnly
     private var turn = 0
     private val messages = JSONArray()
-    private var error = ""
     var phase = "loading"
         private set
     val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -230,6 +229,7 @@ internal class WebChatPanel(
     private fun fail(message: String) {
         if (phase == "failed" || !scope.isActive) return
         phase = "failed"
+        session.failure = message
         stopWork()
         notice.text = message
         notice.visibility = VISIBLE
@@ -302,13 +302,13 @@ internal class WebChatPanel(
         browser?.state(JSONObject().put("type", "state").put("name", name).put("phase", phase)
             .put("recording", recording)
             .put("sideChat", session.sideSessionId != null)
-            .put("messages", messages).put("error", error))
+            .put("messages", messages).put("error", session.failure.orEmpty()))
     }
 
     private fun listen(warning: String = "") {
         if (!scope.isActive || EchoMuseRuntime.state.value.webChat !== session) return
         if (!ready) return setPhase("loading")
-        error = warning
+        session.failure = warning.takeIf { it.isNotBlank() }
         turn++
         again.visibility = GONE
         if (session.testOnly) notice.setText(R.string.note_test_prompt)
@@ -403,7 +403,7 @@ internal class WebChatPanel(
 
     private fun answer(input: ChatInput) {
         pauseInput()
-        error = ""
+        session.failure = null
         val user = when (input) {
             is ChatInput.Relay -> error("Duo chat has its own panel")
             is ChatInput.Voice -> append("user", "音声メモ")
@@ -474,7 +474,7 @@ internal class WebChatPanel(
     }
 
     private fun showError(message: String) {
-        error = message
+        session.failure = message
         setPhase("error")
     }
 }

@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.hndr.echomuse.R
+import dev.hndr.echomuse.service.ConversationFailure
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.EchoMuseUiState
 import dev.hndr.echomuse.service.ScreenStage
@@ -43,6 +44,9 @@ internal class YouTubePanel(
     private var generation = 0
     private var playing: Playback? = null
     private var screen: YouTubeScreen? = null
+    private var shownFailure: ConversationFailure? = null
+    private var shownSuspension: String? = null
+    private var shownPause: Long? = null
     private var dialog: AlertDialog? = null
     private var status: TextView? = null
     private val library get() = YouTubeLibrary(context, owner)
@@ -72,6 +76,9 @@ internal class YouTubePanel(
         owner = ""
         playing?.let(EchoMuseRuntime::closeYouTube)
         playing = null
+        shownFailure = null
+        shownSuspension = null
+        shownPause = null
     }
 
     fun detachPlayer() {
@@ -92,7 +99,7 @@ internal class YouTubePanel(
     fun bind(st: EchoMuseUiState, resumed: Boolean, createVideo: () -> TextureView): YouTubeScreen? {
         if (!active) return null
         if (!st.isPaired || owner != st.pairedOwnerKey || st.effectiveStage == ScreenStage.SETUP ||
-            st.suspendedVmId != null || st.wakePauseId != null || st.webChat?.household == true) {
+            st.webChat?.household == true || (!hasPlayer && (st.suspendedVmId != null || st.wakePauseId != null))) {
             close()
             return null
         }
@@ -101,12 +108,28 @@ internal class YouTubePanel(
             return null
         }
         val item = playing ?: return null
-        return screen ?: YouTubeScreen(context, item, createVideo(), canvasHeight, ::dismiss).also { view ->
+        val player = screen ?: YouTubeScreen(context, item, createVideo(), canvasHeight, ::dismiss).also { view ->
             visibility = VISIBLE
             screen = view
             place(view, 0, 0, 960, canvasHeight)
             view.start()
         }
+        showNotices(st, player)
+        return player
+    }
+
+    // Remember events across iframe recreation. Do not consume them behind a conversation.
+    private fun showNotices(st: EchoMuseUiState, player: YouTubeScreen) {
+        if (st.conversationFailure === shownFailure && st.suspendedVmId == shownSuspension && st.wakePauseId == shownPause) return
+        val messages = buildList {
+            if (st.wakePauseId != null && st.wakePauseId != shownPause) add(context.getString(R.string.error_end_call_pending))
+            if (st.suspendedVmId != null && st.suspendedVmId != shownSuspension) add(context.getString(R.string.suspended_title))
+            if (st.conversationFailure != null && st.conversationFailure !== shownFailure) add(st.conversationFailure.message)
+        }
+        player.showNotice(messages.takeIf { it.isNotEmpty() }?.joinToString("\n"))
+        shownFailure = st.conversationFailure
+        shownSuspension = st.suspendedVmId
+        shownPause = st.wakePauseId
     }
 
     /** Called on the main dispatcher. Recheck the pairing, foreground and request after network I/O. */
@@ -146,6 +169,7 @@ internal class YouTubePanel(
         generation++
         clearScreen()
         owner = key
+        if (!hasPlayer) shownFailure = EchoMuseRuntime.state.value.conversationFailure
         playing = playback
         changed()
     }
