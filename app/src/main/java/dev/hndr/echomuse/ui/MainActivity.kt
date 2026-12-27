@@ -266,6 +266,7 @@ class MainActivity : Activity() {
         (960 * bounds.height() / bounds.width()).coerceIn(480, 600)
     }
     private lateinit var rootFrame: FrameLayout
+    private lateinit var headsetTouchSounds: HeadsetTouchSounds
     private var commandBanner: TextView? = null
     private var accountBanner: TextView? = null
     private lateinit var perimeterView: PerimeterFrameView
@@ -648,6 +649,7 @@ class MainActivity : Activity() {
         chatDialog?.dismiss()
         endConfirmation?.second?.dismiss()
         uiScope.cancel()
+        headsetTouchSounds.restore()
         super.onDestroy()
     }
 
@@ -771,6 +773,7 @@ class MainActivity : Activity() {
                 rootFrame.scaleY = scale
             }
         }
+        headsetTouchSounds = HeadsetTouchSounds(rootFrame)
         setContentView(display)
         updateClockText()
     }
@@ -1611,6 +1614,7 @@ class MainActivity : Activity() {
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
+        headsetTouchSounds.update(st.micStatus)
         if (bluetoothAudio.isShown) bluetoothAudio.refreshMic()
         household.bind(st)
         val stage = st.effectiveStage

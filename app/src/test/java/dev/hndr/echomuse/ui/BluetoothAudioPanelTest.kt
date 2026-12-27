@@ -5,10 +5,20 @@ import android.media.AudioDeviceInfo
 import dev.hndr.echomuse.audio.MicInput
 import dev.hndr.echomuse.audio.MicStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BluetoothAudioPanelTest {
+    @Test fun suppressTouchSoundsOnlyWhileOpeningOrUsingSco() {
+        assertTrue(MicStatus(MicInput.BUILT_IN, connecting = true).suppressTouchSounds)
+        assertTrue(MicStatus(connecting = true).suppressTouchSounds)
+        assertTrue(MicStatus(MicInput.HEADSET).suppressTouchSounds)
+        assertFalse(MicStatus(MicInput.BUILT_IN).suppressTouchSounds)
+        assertFalse(MicStatus(MicInput.BUILT_IN, unavailable = true).suppressTouchSounds)
+        assertFalse(MicStatus(muted = true).suppressTouchSounds)
+    }
+
     @Test fun micStatusReflectsActualCaptureAndMuteOverridesAnyRoute() {
         val connecting = MicStatus(MicInput.BUILT_IN, connecting = true)
         assertTrue(microphoneLabel(true, connecting).contains("接続待ち"))
