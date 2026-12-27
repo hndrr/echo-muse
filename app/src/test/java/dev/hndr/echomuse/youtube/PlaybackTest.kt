@@ -98,15 +98,24 @@ class PlaybackTest {
         assertTrue(first.canSkip(1))
     }
 
-    @Test fun webChatDoesNotHangUpWhileRecordingOrWaitingForAReply() {
+    @Test fun webChatWaitsForRecordingAndReplyAndStillClosesOnQuietOrError() {
         val timer = PlaybackHandoff()
-        assertFalse(timer.ready(0, listening = true))
-        assertFalse(timer.ready(1400, listening = true, recording = true))
-        assertFalse(timer.ready(4500, listening = true, recording = true))
-        assertFalse(timer.ready(4600, listening = false))
-        assertFalse(timer.ready(4800, listening = true))
-        assertFalse(timer.ready(6299, listening = true))
-        assertTrue(timer.ready(6300, listening = true))
+        assertFalse(timer.webReady(0, "listening", false, 0))
+        assertFalse(timer.webReady(1400, "listening", true, 1400))
+        assertFalse(timer.webReady(4500, "listening", true, 4300))
+        assertFalse(timer.webReady(4600, "thinking", false, 4300))
+        assertFalse(timer.webReady(13500, "thinking", false, 4300))
+        assertFalse(timer.webReady(15300, "speaking", false, 4300))
+        assertFalse(timer.webReady(16000, "listening", false, 4300))
+        assertFalse(timer.webReady(17500, "listening", false, 17400))
+        assertTrue(timer.webReady(18900, "listening", false, 17400))
+
+        for (phase in listOf("listening", "error")) {
+            val noReply = PlaybackHandoff()
+            assertFalse(noReply.webReady(0, phase, false, 0))
+            assertFalse(noReply.webReady(1499, phase, false, 0))
+            assertTrue(noReply.webReady(1500, phase, false, 0))
+        }
     }
 
     @Test fun voiceFollowUpBetweenPollsRestartsTheFullQuietPeriod() {

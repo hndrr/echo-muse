@@ -254,9 +254,23 @@ class YouTubeActivityTest {
     }
 
     @Test fun interruptedDragDoesNotFreezeTheSeekBarOnTheNextTrack() = onMain {
-        val item = Playback(Selection(Kind.PLAYLIST, "PL123", "Test"))
-        fun screen() = YouTubeScreen(activity, item, TextureView(activity), 480) {}
-        var player = screen()
+        val reasons = listOf("error", "restart", "unknown duration", "track", "recreate", "conversation", "late release")
+        for (reason in reasons) for (input in listOf("key", "accessibility", "touch")) {
+            val panel = YouTubePanel(activity, 480) {}
+            try {
+                panel.command("youtube.play", JSONObject().put("query", "https://youtube.com/playlist?list=PL123"), "demo") { true }
+                checkInterruptedDrag(panel, reason, input)
+            } finally {
+                panel.close()
+            }
+        }
+    }
+
+    private fun checkInterruptedDrag(panel: YouTubePanel, reason: String, input: String) {
+        val label = "$reason / $input"
+        fun bind(mode: String) = panel.bind(requireNotNull(runtime.state.value.preview(mode)), true) { TextureView(activity) }
+        var player = requireNotNull(bind("standby"))
+        val item = player.item
         fun slider() = player.tree().filterIsInstance<SeekBar>().single {
             it.contentDescription == activity.getString(R.string.youtube_position)
         }.apply { layout(0, 0, 824, 40) }
@@ -269,48 +283,67 @@ class YouTubeActivityTest {
             val event = MotionEvent.obtain(now, now, action, x, 20f, 0)
             try { slider().dispatchTouchEvent(event) } finally { event.recycle() }
         }
-        for (reason in listOf("error", "restart", "unknown duration", "track", "recreate")) {
-            tick(0, 10)
-            touch(MotionEvent.ACTION_DOWN, 220f)
-            touch(MotionEvent.ACTION_MOVE)
-            tick(0, 11)
-            assertEquals(reason, 60, slider().progress)
-            when (reason) {
-                "error" -> {
-                    player.update(101)
-                    assertFalse(slider().isEnabled)
-                    touch(MotionEvent.ACTION_UP)
-                    player.control(requireNotNull(item.control("media.next", attached = true)))
+        tick(0, 10)
+        touch(MotionEvent.ACTION_DOWN, 220f)
+        touch(MotionEvent.ACTION_MOVE)
+        tick(0, 11)
+        assertEquals(label, 60, slider().progress)
+        when (reason) {
+            "error", "restart", "unknown duration", "late release" -> {
+                when (reason) {
+                    "error", "late release" -> player.update(101)
+                    "restart" -> player.start()
+                    else -> tick(0, 0, 0)
                 }
-                "restart" -> {
-                    player.start()
-                    touch(MotionEvent.ACTION_UP)
-                }
-                "unknown duration" -> {
-                    tick(0, 0, 0)
-                    assertFalse(slider().isEnabled)
-                    touch(MotionEvent.ACTION_UP)
-                }
-                "track" -> tick(1, 1)
-                "recreate" -> {
-                    player.release()
-                    player = screen()
-                }
+                assertFalse(label, slider().isEnabled)
+                if (reason != "late release") touch(MotionEvent.ACTION_UP)
+                if (reason == "error" || reason == "late release") player.control(requireNotNull(item.control("media.next", attached = true)))
             }
-            tick(1, 2)
-            assertTrue(reason, slider().isEnabled)
-            assertEquals(reason, 2, slider().progress)
-            if (reason == "track") {
+            "track" -> {
+                tick(1, 1)
                 touch(MotionEvent.ACTION_UP)
-                assertEquals(reason, 2, item.seconds)
+                assertEquals(label, 1, item.seconds)
             }
-            tick(1, 3)
-            assertEquals(reason, 3, slider().progress)
-            touch(MotionEvent.ACTION_DOWN)
-            touch(MotionEvent.ACTION_UP)
-            assertEquals(reason, 60, item.seconds)
+            "recreate", "conversation" -> {
+                if (reason == "conversation") assertNull(bind("listening")) else panel.detachPlayer()
+                assertEquals(label, 11, item.seconds)
+                player = requireNotNull(bind("standby"))
+            }
         }
-        player.release()
+        val bar = slider()
+        tick(item.index, 2)
+        assertTrue(label, bar.isEnabled)
+        assertEquals(label, 2, bar.progress)
+        if (reason == "late release") {
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(label, 2, item.seconds)
+        }
+        tick(item.index, 3)
+        assertEquals(label, 3, bar.progress)
+        assertFalse(label, bar.isPressed)
+        val expected = when (input) {
+            "key" -> {
+                bar.keyProgressIncrement = 30
+                val right = KeyEvent.KEYCODE_DPAD_RIGHT
+                assertTrue(label, bar.onKeyDown(right, KeyEvent(KeyEvent.ACTION_DOWN, right)))
+                33
+            }
+            "accessibility" -> {
+                val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 45f) }
+                assertTrue(label, bar.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args))
+                45
+            }
+            else -> {
+                touch(MotionEvent.ACTION_DOWN, 220f)
+                touch(MotionEvent.ACTION_MOVE)
+                touch(MotionEvent.ACTION_UP)
+                60
+            }
+        }
+        assertEquals("$label pressed=${bar.isPressed}", expected, item.seconds)
+        assertEquals(label, expected, bar.progress)
+        tick(item.index, expected + 1)
+        assertEquals(label, expected + 1, bar.progress)
     }
 
     // Keep the view tree detached here so no network request or real iframe poll can race

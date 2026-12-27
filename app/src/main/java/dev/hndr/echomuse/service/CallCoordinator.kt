@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.service
 
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import jp.nuits.muse.protocol.CallSilenceTimer
@@ -10,6 +11,7 @@ internal class CallCoordinator(
     private val _state: MutableStateFlow<EchoMuseUiState>,
     private val active: () -> Boolean,
     private val silenceTimer: CallSilenceTimer,
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     private val playReady: () -> Unit,
 ) {
     private val transcript = CallTranscript()
@@ -21,7 +23,10 @@ internal class CallCoordinator(
     private fun ready(transport: String? = null) {
         CallDiagnostics.record("call", if (transport == null) "voice_ready" else "video_ready")
         playReady()
-        updateCall { it.copy(callPhase = CallPhase.LISTENING, videoTransport = transport ?: it.videoTransport) }
+        updateCall {
+            it.copy(callPhase = CallPhase.LISTENING, videoTransport = transport ?: it.videoTransport,
+                videoReplyEndMs = if (transport != null) 0L else null)
+        }
     }
 
     private fun audioLevel(rms: Int, speaking: Boolean) = updateCall { state ->
@@ -31,7 +36,12 @@ internal class CallCoordinator(
             else -> state.callPhase
         }
         if (state.micRms == rms && state.callPhase == phase) state
-        else state.copy(micRms = rms, callPhase = phase)
+        else {
+            // A short reply can start and finish between two handoff polls.
+            val ended = state.callPhase == CallPhase.SPEAKING && phase == CallPhase.LISTENING
+            state.copy(micRms = rms, callPhase = phase,
+                videoReplyEndMs = if (ended && state.videoReplyEndMs != null) elapsedMs() else state.videoReplyEndMs)
+        }
     }
 
     fun onVoice(ev: VoiceCallEvent) {

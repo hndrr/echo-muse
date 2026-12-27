@@ -82,6 +82,8 @@ data class EchoMuseUiState(
     val liveVideoWidth: Int = 0,
     val liveVideoHeight: Int = 0,
     val videoTransport: String = "",
+    // Null outside video calls, zero until the first spoken reply finishes.
+    internal val videoReplyEndMs: Long? = null,
     val errorSeverity: ErrorSeverity = ErrorSeverity.NONE,
     val errorMessage: String = "",
     val setupOverrideStep: Int? = null, // null = automatic, 1 = Token step, 2 = BLE Pairing step

@@ -646,7 +646,8 @@ class MainActivity : Activity() {
             runtime.checkPlaybackAvailable()
         }
         if (name.startsWith("media.") && !youtube.hasPlayer) return null
-        val chat = runtime.state.value.webChat
+        val before = runtime.state.value
+        val chat = before.webChat
         val call = runtime.callGeneration
         fun available(): Boolean {
             val st = runtime.state.value
@@ -664,14 +665,20 @@ class MainActivity : Activity() {
         if (youtube.hasPlayer && (chat != null || call != 0L)) {
             // Wait for the reply to finish. Never hang up a later conversation.
             playbackHandoff = uiScope.launch {
-                val handoff = PlaybackHandoff()
+                // Include replies that finish while youtube.command is still looking up the video.
+                val handoff = PlaybackHandoff(before.videoReplyEndMs)
                 while (isActive && youtube.hasPlayer && runtime.state.value.webChat === chat &&
                     runtime.callGeneration == call && runtime.state.value.pairedOwnerKey == owner) {
-                    val panel = webPanel?.takeIf { it.session === chat }
-                    val listening = if (chat != null) panel?.phase == "listening" || panel?.phase == "error"
-                        else runtime.state.value.callPhase == CallPhase.LISTENING
-                    if (handoff.ready(SystemClock.elapsedRealtime(), resumed && listening,
-                            panel?.recording == true, panel?.lastSpeech ?: runtime.lastCallSpeech)) {
+                    val now = SystemClock.elapsedRealtime()
+                    val ready = if (chat != null) {
+                        val panel = webPanel?.takeIf { resumed && it.session === chat }
+                        handoff.webReady(now, panel?.phase, panel?.recording == true, panel?.lastSpeech ?: 0L)
+                    } else {
+                        val current = runtime.state.value
+                        handoff.ready(now, resumed && current.callPhase == CallPhase.LISTENING,
+                            lastSpeech = runtime.lastCallSpeech, videoReplyEndMs = current.videoReplyEndMs)
+                    }
+                    if (ready) {
                         if (chat != null) runtime.endWebChat(chat) else runtime.hangupCall("youtube", expectedCall = call)
                         break
                     }

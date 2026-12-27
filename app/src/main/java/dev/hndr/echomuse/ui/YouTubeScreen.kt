@@ -7,6 +7,7 @@ import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
@@ -52,7 +53,8 @@ internal class YouTubeScreen(
     private val message = context.label("", 23).apply { visibility = GONE }
     private val clock = context.label("", 21).apply { setTextColor(0xFFCDD2DB.toInt()) }
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val volume = slider(context.getString(R.string.youtube_volume), Color.WHITE).apply {
+    private val volume = SeekBar(context).apply {
+        styleSlider(context.getString(R.string.youtube_volume), Color.WHITE)
         max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         setOnSeekBarChangeListener(object : Changes() {
             override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
@@ -65,13 +67,28 @@ internal class YouTubeScreen(
     private val elapsed = context.label("", 16)
     private val duration = context.label("", 16)
     private var dragIndex: Int? = null
-    private val seek = slider(context.getString(R.string.youtube_position), mint).apply {
+    private val seek = object : SeekBar(context) {
+        private var discardGesture = false
+
+        fun cancelDrag() {
+            discardGesture = true
+            isPressed = false
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // An old finger-up can arrive after the new track has already enabled seeking.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) discardGesture = false
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) dragIndex = null
+            return discardGesture || super.dispatchTouchEvent(event)
+        }
+    }.apply {
+        styleSlider(context.getString(R.string.youtube_position), mint)
         setOnSeekBarChangeListener(object : Changes() {
             override fun onStartTrackingTouch(bar: SeekBar) { dragIndex = item.index }
             override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
                 if (!user) return
                 elapsed.text = format(value)
-                if (dragIndex == null && !bar.isPressed) seekTo(value)
+                if (dragIndex == null) seekTo(value)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 if (dragIndex == item.index) seekTo(bar.progress)
@@ -81,8 +98,11 @@ internal class YouTubeScreen(
     }
 
     private fun setSeekEnabled(enabled: Boolean) {
-        // A disabled SeekBar can miss onStopTrackingTouch. A drag belongs to just one track.
-        if (!enabled || dragIndex != item.index) dragIndex = null
+        // A disabled SeekBar can miss onStopTrackingTouch.
+        if (dragIndex != null && (!enabled || dragIndex != item.index)) {
+            dragIndex = null
+            seek.cancelDrag()
+        }
         seek.isEnabled = enabled
     }
 
@@ -115,7 +135,7 @@ internal class YouTubeScreen(
         override fun onStopTrackingTouch(bar: SeekBar) = Unit
     }
 
-    private fun slider(name: String, color: Int) = SeekBar(context).apply {
+    private fun SeekBar.styleSlider(name: String, color: Int) {
         contentDescription = name
         progressBackgroundTintList = ColorStateList.valueOf(0x4DFFFFFF)
         progressTintList = ColorStateList.valueOf(color)

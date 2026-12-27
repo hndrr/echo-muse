@@ -114,16 +114,25 @@ internal class Playback(val selection: Selection) {
 }
 
 /** Listening is a turn, not a silence signal. A short utterance can fall between two UI polls. */
-internal class PlaybackHandoff {
+internal class PlaybackHandoff(private val videoReplyAtRequest: Long? = null) {
     private var quietSince: Long? = null
 
-    fun ready(now: Long, listening: Boolean, recording: Boolean = false, lastSpeech: Long = 0L): Boolean {
+    fun webReady(now: Long, phase: String?, recording: Boolean, lastSpeech: Long) =
+        ready(now, phase == "listening" || phase == "error", recording, lastSpeech)
+
+    fun ready(
+        now: Long, listening: Boolean, recording: Boolean = false, lastSpeech: Long = 0L,
+        videoReplyEndMs: Long? = null,
+    ): Boolean {
         if (!listening || recording) {
             quietSince = null
             return false
         }
-        val start = maxOf(quietSince ?: now, lastSpeech)
+        // Video has no THINKING event. A follow-up utterance starts another bounded wait.
+        val waiting = videoReplyEndMs != null &&
+            (videoReplyEndMs <= (videoReplyAtRequest ?: 0L) || lastSpeech > videoReplyEndMs)
+        val start = maxOf(quietSince ?: now, lastSpeech, videoReplyEndMs ?: 0L)
         quietSince = start
-        return now - start >= 1500
+        return now - start >= if (waiting) 8_000L else 1_500L
     }
 }
