@@ -35,6 +35,9 @@ AUDIO = Override(
     "67fbdc3ac2a464ee9db09ef1a32c7450dbe8353a57d0c8905b81ff9597f5f825",
     "dd644794d9984a5fa8a8f2bdb70f71171052bf8e4f6d91b1ac4cd0c7bf35b5dc",
 )
+# Empty directories on the same tmpfs as the overrides survive a disconnected
+# host or framework restart, and disappear with the mounts on device reboot.
+RESTART_MARKERS = {item: item.ram + ".restart-pending" for item in (PROFILE, AUDIO)}
 HEADSET = b'''  <component-override package="com.android.bluetooth">
     <component class="com.android.bluetooth.hfp.HeadsetService" enabled="true" />
   </component-override>
@@ -172,6 +175,19 @@ class Device:
                 self.shell("start")
         elif AUDIO in changed:
             self.shell("setprop", "ctl.restart", "vendor.audio-hal-2-0")
+
+
+def pending_restarts(device):
+    pending = []
+    for item, path in RESTART_MARKERS.items():
+        result = device.shell("sh", "-c",
+                              f'if [ -L {path} ]; then echo invalid; elif [ -d {path} ]; then echo pending; '
+                              f'elif [ -e {path} ]; then echo invalid; fi')
+        if result == "pending":
+            pending.append(item)
+        elif result:
+            raise ValueError(f"再起動待ちの記録を確認できませんでした  {path}")
+    return pending
 
 
 def require_idle(device):
@@ -354,13 +370,19 @@ def run(device, action):
             raise ValueError("起動設定の解除には uninstall を使い、端末を再起動してください")
         return
     active = {item: device.state(item) for item in (PROFILE, AUDIO)}
+    restart = pending_restarts(device)
     for item, enabled in active.items():
-        print(item.target, "適用中" if enabled else "標準")
+        if item in restart:
+            print(item.target, "マウント済み" if enabled else "解除済み", "（サービス再起動待ち）")
+        else:
+            print(item.target, "適用中" if enabled else "標準")
     if action == "status":
+        if restart:
+            print("反映が完了していません。待機画面で apply または restore を再実行してください。")
         return
     desired = action == "apply"
     pending = [item for item in active if active[item] != desired]
-    if not pending:
+    if not pending and not restart:
         return
     prepared = {}
     for item in pending:
@@ -370,6 +392,11 @@ def run(device, action):
     changed = []
     try:
         for item in pending:
+            # Record the obligation before the command: a lost reply does not
+            # tell us whether the mount change reached the device.
+            if item not in restart:
+                device.shell("mkdir", RESTART_MARKERS[item])
+                restart.append(item)
             if desired:
                 device.attach(item, prepared[item])
             else:
@@ -382,7 +409,9 @@ def run(device, action):
             for item in reversed(changed):
                 device.detach(item)
         raise
-    device.restart(changed)
+    device.restart(restart)
+    for item in restart:
+        device.shell("rmdir", RESTART_MARKERS[item])
     print("設定を反映しました。サービス起動後に Bluetooth 音声でテストしてください。")
 
 

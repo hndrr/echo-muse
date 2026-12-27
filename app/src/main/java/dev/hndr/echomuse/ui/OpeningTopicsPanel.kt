@@ -172,7 +172,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                 else setNeutralButton("削除") { _, _ -> confirmRemoval(original) }
             }
             .setView(input).setNegativeButton("キャンセル", null)
-            .setPositiveButton(if (original == null) "追加" else "変更", null).show()
+            .setPositiveButton(if (original == null) "追加" else "変更", null).showWithTouchSounds()
         dialog = editor
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val topic = input.text.toString().trim()
@@ -199,7 +199,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
             .setNegativeButton("キャンセル", null).setPositiveButton("削除") { _, _ ->
                 draft = draft.remove(topic)
                 render()
-            }.show()
+            }.showWithTouchSounds()
     }
 
     private fun editHours(topic: String) {
@@ -250,7 +250,7 @@ internal class OpeningTopicsPanel(context: Context) : FrameLayout(context) {
                     val updated = LocalTime.of(h, m)
                     value = if (i == 0) value.copy(start = updated) else value.copy(end = updated)
                     refresh()
-                }, time.hour, time.minute, true).apply { show() }
+                }, time.hour, time.minute, true).showWithTouchSounds()
             }
             sheet.place(view, x, 236, 268, 72)
         }

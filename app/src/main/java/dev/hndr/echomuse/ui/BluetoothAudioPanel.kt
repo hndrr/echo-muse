@@ -25,6 +25,7 @@ import dev.hndr.echomuse.R
 import dev.hndr.echomuse.audio.EarconPlayer
 import dev.hndr.echomuse.audio.MicInput
 import dev.hndr.echomuse.audio.MicStatus
+import dev.hndr.echomuse.audio.hasHeadsetInput
 import dev.hndr.echomuse.service.EchoMuseRuntime
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
@@ -301,8 +302,9 @@ internal class BluetoothAudioPanel(
         val initial = EchoMuseRuntime.state.value
         if (!initial.hasMicPermission) return@runTest "マイクの権限が必要です"
         if (initial.hardwareMicMuted) return@runTest "ミュート中です"
-        if (audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                ?.none { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } != false) {
+        val scoInput = audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            ?.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } == true
+        if (!activity.hasHeadsetInput(scoInput)) {
             return@runTest "「機器の設定」で「電話」の接続を確認してください"
         }
         EchoMuseRuntime.checkHeadset(true)

@@ -211,6 +211,35 @@ class MicrophoneRouteTest {
         }
     }
 
+    @Test fun silenceOnBothInputsDoesNotShortenTheScoBackoff() {
+        val builtin = MicStatus(MicInput.BUILT_IN)
+        var now = 0L
+        route.gate.accept(now, builtin, zero = false)
+        assertEquals(RouteAction.REQUEST, step(now, noSwitch = true))
+        for (pause in listOf(30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L)) {
+            now += 1000
+            val signal = HeadsetSignal()
+            step(now, connected = true, routed = true, noSwitch = true)
+            assertEquals(HeadsetSignal.Result.WAITING, signal.check(now, zero = true))
+            now += 2000
+            assertEquals(HeadsetSignal.Result.UNAVAILABLE, signal.check(now, zero = true))
+            assertEquals(RouteAction.RELEASE, route.fail(now, silent = true))
+            val retryAt = now + pause
+            repeat(32) {
+                now += 40
+                route.gate.accept(now, builtin, zero = true)
+                assertEquals(RouteAction.KEEP, step(now, noSwitch = true))
+            }
+            assertTrue(route.gate.silentBuiltIn)
+            assertTrue(route.failed)
+            route.gate.accept(now + 40, builtin, zero = false)
+            assertEquals(RouteAction.KEEP, step(now + 40, noSwitch = true))
+            assertEquals(RouteAction.KEEP, step(retryAt - 1, noSwitch = true))
+            now = retryAt
+            assertEquals(RouteAction.REQUEST, step(now, noSwitch = true))
+        }
+    }
+
     @Test fun explicitTestCanRetrySilentScoAndRespectsPrivacy() {
         step(0)
         route.fail(2000, silent = true)

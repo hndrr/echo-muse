@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from athena_hfp import (AUDIO, BOOT_FILES, BOOT_TEMPS, HAL_COPY, INIT, INIT_RC, PREVIOUS_HAL, PROFILE,
-                        PROFILE_XML, SYSCONFIG, VENDOR, Device, boot_mount,
+                        PROFILE_XML, RESTART_MARKERS, SYSCONFIG, VENDOR, Device, boot_mount,
                         boot_files, configure_boot, configure_playback, mounted,
                         prepare, require_idle, route_i2s, run,
                         system_transaction)
@@ -125,6 +125,95 @@ class AthenaHfpTest(unittest.TestCase):
         run(device, "apply")
         device.attach.assert_not_called()
         device.restart.assert_not_called()
+
+    def ram_device(self, mounted):
+        # Each invocation has a fresh Device. Only the simulated files and
+        # mounts survive a lost connection to the previous host process.
+        markers = set()
+        active = {PROFILE: mounted, AUDIO: mounted}
+
+        def connect(state="listening"):
+            device = Device("test")
+            device.check = Mock()
+            device.adb = Mock()
+            device.state = Mock(side_effect=active.__getitem__)
+            device.attach = Mock(side_effect=lambda item, data: active.__setitem__(item, True))
+            device.detach = Mock(side_effect=lambda item: active.__setitem__(item, False))
+
+            def shell(*args):
+                if args[0] == "am":
+                    return f'data="{state}"'
+                if args[0] == "mkdir":
+                    markers.add(args[1])
+                if args[0] == "rmdir":
+                    markers.remove(args[1])
+                if args[0] == "sh" and any(path in args[-1] for path in markers):
+                    return "pending"
+                return ""
+
+            device.shell = Mock(side_effect=shell)
+            return device
+
+        return connect, active, markers
+
+    @patch("athena_hfp.prepare", return_value=b"verified")
+    def test_apply_retries_failed_framework_restart_without_remounting(self, _):
+        connect, active, markers = self.ram_device(False)
+        first = connect()
+        shell = first.shell.side_effect
+
+        def disconnect(*args):
+            if args == ("stop",):
+                raise subprocess.TimeoutExpired("stop", 60)
+            return shell(*args)
+
+        first.shell.side_effect = disconnect
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run(first, "apply")
+        self.assertTrue(all(active.values()))
+        self.assertEqual(markers, set(RESTART_MARKERS.values()))
+        with redirect_stdout(io.StringIO()) as output:
+            run(connect(), "status")
+        self.assertIn("サービス再起動待ち", output.getvalue())
+        self.assertNotIn("適用中", output.getvalue())
+
+        busy = connect("call")
+        with self.assertRaisesRegex(ValueError, "待機画面"):
+            run(busy, "apply")
+        self.assertNotIn(call("stop"), busy.shell.call_args_list)
+        self.assertEqual(markers, set(RESTART_MARKERS.values()))
+
+        retry = connect()
+        run(retry, "apply")
+        retry.attach.assert_not_called()
+        retry.shell.assert_has_calls([call("stop"), call("setprop", "ctl.restart", "vendor.audio-hal-2-0"),
+                                      call("start")])
+        self.assertFalse(markers)
+        done = connect()
+        run(done, "apply")
+        self.assertNotIn(call("stop"), done.shell.call_args_list)
+
+    def test_partial_restore_retries_framework_restart_even_when_only_audio_remains(self):
+        connect, active, markers = self.ram_device(True)
+        first = connect()
+
+        def partial_detach(item):
+            if item == AUDIO:
+                raise OSError("disconnected")
+            active[item] = False
+
+        first.detach.side_effect = partial_detach
+        with self.assertRaises(OSError):
+            run(first, "restore")
+        self.assertEqual(active, {PROFILE: False, AUDIO: True})
+        self.assertIn(RESTART_MARKERS[PROFILE], markers)
+        retry = connect()
+        run(retry, "restore")
+        retry.detach.assert_called_once_with(AUDIO)
+        retry.shell.assert_has_calls([call("stop"), call("setprop", "ctl.restart", "vendor.audio-hal-2-0"),
+                                      call("start")])
+        self.assertFalse(any(active.values()))
+        self.assertFalse(markers)
 
     @patch("athena_hfp.prepare", return_value=b"verified")
     def test_busy_device_is_not_restarted(self, _):

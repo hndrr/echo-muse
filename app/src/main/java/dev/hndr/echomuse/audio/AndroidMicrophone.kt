@@ -2,6 +2,7 @@
 
 package dev.hndr.echomuse.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -10,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -20,6 +22,19 @@ import java.io.Closeable
 import java.io.File
 import kotlinx.coroutines.delay
 
+// Some devices expose the SCO input only after a connection is requested.
+internal inline fun headsetAvailable(scoInput: Boolean, canReadProfile: Boolean, profile: () -> Int?): Boolean =
+    scoInput || (canReadProfile && runCatching { profile() == BluetoothAdapter.STATE_CONNECTED }.getOrDefault(false))
+
+@SuppressLint("MissingPermission")
+internal fun Context.hasHeadsetInput(scoInput: Boolean): Boolean {
+    val canReadProfile = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    return headsetAvailable(scoInput, canReadProfile) {
+        getSystemService(BluetoothManager::class.java)?.adapter?.getProfileConnectionState(BluetoothProfile.HEADSET)
+    }
+}
+
 /** Single owner for AudioRecord, its route and our communication-device request. */
 internal class AndroidMicrophone(
     private val context: Context,
@@ -27,7 +42,6 @@ internal class AndroidMicrophone(
     private val onStatus: (MicStatus) -> Unit,
 ) : Closeable {
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val bluetooth = context.getSystemService(BluetoothManager::class.java)
     private val route = MicrophoneRoute()
     private val capture = AndroidMic24kCapture()
     private var record: AudioRecord? = null
@@ -88,15 +102,11 @@ internal class AndroidMicrophone(
         return runCatching { switch.readText().trim() != "0" }.getOrDefault(true)
     }
 
-    @SuppressLint("MissingPermission")
     private fun refreshDevices(automatic: Boolean) {
         val inputs = audio.getDevices(AudioManager.GET_DEVICES_INPUTS)
         builtin = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
         headset = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-        val profile = automatic && runCatching {
-            bluetooth.adapter?.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothAdapter.STATE_CONNECTED
-        }.getOrDefault(false)
-        connected = automatic && (headset != null || profile)
+        connected = automatic && context.hasHeadsetInput(headset != null)
         playback = automatic && audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
     }

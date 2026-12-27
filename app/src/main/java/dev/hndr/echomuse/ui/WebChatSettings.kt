@@ -69,7 +69,7 @@ internal class WebChatSettings(
             .setTitle(title)
             .setMessage("対象　$thread\n\n$explanation")
             .setNegativeButton("キャンセル", null)
-            .setPositiveButton("使う") { _, _ -> confirm() }.show()
+            .setPositiveButton("使う") { _, _ -> confirm() }.showWithTouchSounds()
     }
 
     fun editTopics(panel: OpeningTopicsPanel) {

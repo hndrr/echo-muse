@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -3211,10 +3212,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         }
     }
 
-    private fun setMicStatus(status: MicStatus) {
-        val previous = state.value
+    internal fun setMicStatus(status: MicStatus) {
         if (status.muted || status.input == MicInput.NONE) inputLevel = 0
-        _state.update {
+        val previous = _state.getAndUpdate {
             it.copy(
                 micStatus = status,
                 hardwareMicMuted = status.muted,
@@ -3224,7 +3224,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         if (status.muted && !previous.hardwareMicMuted) {
             detectorResetRequested.set(true)
             previous.webChat?.let {
-                if (it.duo != null || it.household) it.participate(false) else it.discardRecording()
+                if (it.duo != null || it.household) {
+                    it.participate(false)
+                } else if (!it.preview) {
+                    // StateFlow may conflate a quick mute/unmute before the UI
+                    // sees it. Invalidate the turn and close the session here.
+                    it.discardRecording()
+                    endWebChat(it)
+                }
             }
             // Keep an established call alive, but drop audio queued before the mute.
             synchronized(preRollBuffer) {

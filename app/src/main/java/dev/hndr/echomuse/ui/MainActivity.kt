@@ -1489,7 +1489,7 @@ class MainActivity : Activity() {
     }
 
     private fun AlertDialog.Builder.showChatDialog() {
-        chatDialog = show().apply {
+        chatDialog = showWithTouchSounds().apply {
             getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(mint)
             getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
             getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(mint)
@@ -1585,11 +1585,11 @@ class MainActivity : Activity() {
                         .setMessage(res.exceptionOrNull()?.message ?: "無効なトークンです")
                         .setPositiveButton("再入力") { _, _ -> showTokenInputDialog() }
                         .setNegativeButton("キャンセル", null)
-                        .show()
+                        .showWithTouchSounds()
                 }
             }
             .setNegativeButton("キャンセル", null)
-            .show()
+            .showWithTouchSounds()
     }
 
     private fun updateClockText() {
@@ -1722,7 +1722,7 @@ class MainActivity : Activity() {
             .setNeutralButton("再接続") { _, _ -> EchoMuseRuntime.reconnectNow() }
             .setNegativeButton("キャンセル", null)
             .setOnDismissListener { endConfirmation = null }
-            .show()
+            .showWithTouchSounds()
         endConfirmation = pauseId to dialog
     }
 

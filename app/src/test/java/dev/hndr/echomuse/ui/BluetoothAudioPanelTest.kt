@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothAdapter
 import android.media.AudioDeviceInfo
 import dev.hndr.echomuse.audio.MicInput
 import dev.hndr.echomuse.audio.MicStatus
+import dev.hndr.echomuse.audio.headsetAvailable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +35,16 @@ class BluetoothAudioPanelTest {
         assertTrue(microphoneHint(true, status).contains("ミュート"))
         assertFalse(microphoneHint(false, status).contains("ミュート"))
         assertFalse(microphoneHint(true, MicStatus()).contains("ミュート"))
+    }
+
+    @Test fun headsetTestCanStartFromHfpBeforeScoAppearsAndHonorsProfilePermission() {
+        assertTrue(headsetAvailable(false, true) { BluetoothAdapter.STATE_CONNECTED })
+        assertFalse(headsetAvailable(false, true) { BluetoothAdapter.STATE_DISCONNECTED })
+        assertFalse(headsetAvailable(false, true) { throw SecurityException() })
+        var queried = false
+        assertFalse(headsetAvailable(false, false) { queried = true; BluetoothAdapter.STATE_CONNECTED })
+        assertTrue(headsetAvailable(true, false) { queried = true; null })
+        assertFalse(queried)
     }
 
     @Test fun outputTestUsesTheActualPlaybackRoute() {

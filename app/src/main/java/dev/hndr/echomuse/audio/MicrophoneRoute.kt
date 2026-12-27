@@ -38,7 +38,7 @@ internal class MicrophoneRoute {
     val failed get() = phase == Phase.FAILED
 
     fun retry() {
-        if (failed) {
+        if (failed && !gate.silentBuiltIn) {
             phase = Phase.IDLE
             retryDelay = FIRST_RETRY
         }
@@ -49,11 +49,18 @@ internal class MicrophoneRoute {
         transportReady: Boolean, routed: Boolean, recording: Boolean,
         alarmPlaying: Boolean = false, switchUnavailable: Boolean = false,
     ): RouteAction {
-        if (!automatic || !headset || muted || gate.silentBuiltIn || alarmPlaying) {
+        if (!automatic || !headset || muted || alarmPlaying) {
             val release = requested
             phase = Phase.IDLE
             retryDelay = FIRST_RETRY
             return if (release) RouteAction.RELEASE else RouteAction.KEEP
+        }
+        // Brief digital silence on return to the built-in mic is not a user
+        // action. Keep a pending retry and its backoff across the mute.
+        if (gate.silentBuiltIn) {
+            if (!requested) return RouteAction.KEEP
+            phase = Phase.IDLE
+            return RouteAction.RELEASE
         }
         // With no switch signal, do not leave the built-in input before we
         // can tell silence at boot (or after a disconnect) from a live mic.

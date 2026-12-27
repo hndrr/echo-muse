@@ -1,5 +1,7 @@
 package dev.hndr.echomuse.service
 
+import dev.hndr.echomuse.audio.MicInput
+import dev.hndr.echomuse.audio.MicStatus
 import dev.hndr.echomuse.household.HouseholdCheckpoint
 import dev.hndr.echomuse.household.householdPreferences
 import dev.hndr.echomuse.household.HouseholdMuse
@@ -369,6 +371,28 @@ class ControlLinkTest {
         assertEquals(WebChatOptions(), main.options)
         assertTrue(muse.requests.isEmpty())
         runtime.endWebChat(main)
+        close(link)
+    }
+
+    @Test fun quickMuteEndsWebChatEvenWithoutAUiCollectorAndDiscardsTheWholeTurn() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.startWebChat())
+        val chat = checkNotNull(state.webChat)
+        val input = checkNotNull(chat.listen())
+        val epoch = chat.recordingEpoch
+        chat.offer(shortArrayOf(123))
+        runtime.setMicStatus(MicStatus(muted = true))
+        runtime.setMicStatus(MicStatus(MicInput.BUILT_IN))
+        chat.offer(shortArrayOf(456))
+        assertTrue(chat.recordingEpoch > epoch)
+        assertTrue(input.tryReceive().isClosed)
+        assertNull(chat.listen())
+        assertNull(state.webChat)
+        assertEquals(ScreenStage.STANDBY, state.effectiveStage)
+        assertTrue(runCatching { runtime.chatWithMuse(chat, note()) }.isFailure)
+        assertTrue(muse.requests.isEmpty())
         close(link)
     }
 
