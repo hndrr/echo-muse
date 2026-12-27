@@ -25,12 +25,11 @@ import org.json.JSONObject
 
 // The SDK's ReplyLimit is internal. An oversized event can arrive after the POST
 // has succeeded, so recovering the listener must never replay the input.
-internal fun webChatReceiveError(error: Throwable): String {
+internal fun webChatReceiveError(error: Throwable): Int {
     val oversized = generateSequence(error) { it.cause }.take(8).any {
         it is IllegalArgumentException && it.message?.startsWith("Chat event exceeds ") == true
     }
-    return if (oversized) "受信データが長すぎます。再送する前に Muse の履歴を確認してください。"
-        else "返信を取得できませんでした。送信済みの可能性があります。"
+    return if (oversized) R.string.web_chat_event_too_large else R.string.web_chat_reply_error
 }
 
 internal data class VmPresentation(
@@ -282,7 +281,7 @@ internal class WebChatPanel(
             append("muse", "今夜は冬の大三角が見ごろだよ。南の空にひときわ明るく輝く、シリウスを探してみてね。")
             setPhase("speaking")
         } else if (session.canGreet) answer(ChatInput.Invitation.START)
-        else if (session.openingTooLong) listen("開始時の送信文が長すぎるため送信しませんでした。")
+        else if (session.openingTooLong) listen(context.getString(R.string.opening_message_skipped))
         else listen()
     }
 
@@ -458,7 +457,7 @@ internal class WebChatPanel(
                 if (phase == "thinking" && warning.isEmpty()) warning = "VM から音声リンクが届きませんでした。"
             } catch (e: Exception) {
                 if (isActive && EchoMuseRuntime.state.value.webChat === session) {
-                    showError(webChatReceiveError(e))
+                    showError(context.getString(webChatReceiveError(e)))
                 }
             } finally {
                 // Interruption also waits for the previous sound to die out.

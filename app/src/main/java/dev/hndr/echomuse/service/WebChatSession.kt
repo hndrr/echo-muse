@@ -14,7 +14,7 @@ internal fun hasSpeech(text: String) = speechContent.containsMatchIn(text.replac
 
 internal val EchoMuseUiState.canTestRecognition: Boolean
     get() = effectiveStage == ScreenStage.STANDBY &&
-        !addingAccount && suspendedVmId == null && hasMicPermission && !hardwareMicMuted
+        !wakeTuning && !addingAccount && suspendedVmId == null && hasMicPermission && !hardwareMicMuted
 
 internal val EchoMuseUiState.canStartWebChat: Boolean
     get() = canTestRecognition && linkConnected && pairedOwnerKey.isNotBlank()

@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import dev.hndr.echomuse.R
 import dev.hndr.echomuse.service.OpeningMode
 import dev.hndr.echomuse.service.OpeningTopics
 import dev.hndr.echomuse.service.TopicHours
@@ -105,14 +106,14 @@ internal class OpeningTopicsPanel(
         setTextColor(0xFFC2CEE5.toInt())
     }
     private val note = context.label("", 17).apply { setTextColor(0xFFC2CEE5.toInt()) }
-    private val save: TextView = button("保存", SettingsButton.PRIMARY) {
+    private val save: TextView = button(context.getString(R.string.dialog_save), SettingsButton.PRIMARY) {
         if (editor == null && hoursPanel == null && draft.valid) {
             if (saved.requiresReview || saved.hasUnreadableLegacySelection) {
-                val warning = "読み込めなかった以前の話題は、保存すると取り込めなくなります。"
-                dialog = AlertDialog.Builder(context).setTitle("今の話題で保存しますか？")
-                    .setMessage(if (saved.requiresReview) warning + "開始時の話しかけはオフのままです。" else warning)
-                    .setNegativeButton("キャンセル", null)
-                    .setPositiveButton("保存") { _, _ -> saveDraft() }.showWithTouchSounds()
+                dialog = AlertDialog.Builder(context).setTitle(R.string.opening_topic_save_title)
+                    .setMessage(if (saved.requiresReview) R.string.opening_topic_save_warning
+                        else R.string.opening_topic_other_warning)
+                    .setNegativeButton(R.string.dialog_cancel, null)
+                    .setPositiveButton(R.string.dialog_save) { _, _ -> saveDraft() }.showWithTouchSounds()
             } else saveDraft()
         }
     }
@@ -140,7 +141,7 @@ internal class OpeningTopicsPanel(
         isClickable = true
         setBackgroundColor(0xFF11172E.toInt())
         place(listPage, 0, 0, 960, 480)
-        listPage.place(button("通話設定", SettingsButton.BACK) { back() }, 40, 19, 146, 52)
+        listPage.place(button(context.getString(R.string.settings_calls), SettingsButton.BACK) { back() }, 40, 19, 146, 52)
         listPage.place(title, 200, 19, 176, 52)
         listPage.place(switchPage, 408, 19, 177, 52)
         listPage.place(add, 602, 19, 177, 52)
@@ -161,9 +162,11 @@ internal class OpeningTopicsPanel(
         managing = pending?.managing ?: manage
         draft = pending?.topics ?: topics
         onSave = saveTopics
-        note.text = if (topics.requiresReview) "以前の話題を読み込めません。設定を確認して保存するまで、自動送信を停止します。"
-            else if (enabled) "開始時の話しかけはオンです。選ばれた話題の依頼文がチャット履歴に残ります。"
-            else "開始時の話しかけはオフです。保存後、通話設定でオンにすると使えます。"
+        note.setText(when {
+            topics.requiresReview -> R.string.opening_topic_paused
+            enabled -> R.string.opening_topic_enabled
+            else -> R.string.opening_topic_disabled
+        })
         visibility = VISIBLE
         listPage.requestFocus()
         scroll.scrollTo(0, 0)
@@ -378,7 +381,7 @@ internal class OpeningTopicsPanel(
             when {
                 topic.isBlank() -> name.error = "表示名を入力してください"
                 !OpeningTopics.fitsMessage(message.text.toString().trim()) ->
-                    message.error = "送信文が長すぎます。短くしてください（JSON形式で240 KiBまで）"
+                    message.error = context.getString(R.string.opening_message_too_long)
                 topic != original && topic in draft.choices ->
                     name.error = "この表示名は使用中です"
                 else -> {
@@ -397,7 +400,7 @@ internal class OpeningTopicsPanel(
         sheet.place(name, 186, 93, 512, 54)
         // Keep this action above the landscape IME, including while adjustPan
         // scrolls the last line of the message into view.
-        sheet.place(button("キーボードを閉じる") {
+        sheet.place(button(context.getString(R.string.opening_hide_keyboard)) {
             context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
             sheet.requestFocus()
         }, 712, 93, 208, 54)

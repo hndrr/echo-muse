@@ -168,6 +168,8 @@ class ControlLinkTest {
         val reserved = state.chats!!
         val retry = runCatching { runtime.changeChat(owner, "料理", ChatAction.CREATE) }.exceptionOrNull()
         assertEquals("create_unconfirmed", (retry as? CommandFailure)?.code)
+        assertTrue(failed!!.message.orEmpty().contains("same name"))
+        assertEquals(failed.message, retry!!.message)
         assertEquals(reserved, ChatTargets.load(files.root, owner))
         assertEquals(reserved, state.chats)
 
@@ -366,7 +368,14 @@ class ControlLinkTest {
             assertTrue(opened.add(checkNotNull(chat.sideSessionId)))
             assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true, sendPauseMs = 2000), chat.options)
             assertEquals(wake, chat.muteUntilMs > 0)
-            runtime.endWebChat(chat)
+            runtime.setWakeWordEnabled(false)
+            if (wake) {
+                assertNull(state.webChat)
+            } else {
+                assertSame(chat, state.webChat)
+                runtime.endWebChat(chat)
+            }
+            runtime.setWakeWordEnabled(true)
         }
         values["newSideChat.$owner"] = false
         assertTrue(runtime.startSelectedCall(true, settings))
@@ -383,7 +392,7 @@ class ControlLinkTest {
     }
 
     @Test fun maintenanceBlocksNewCallsUntilReleasedAndNeverInterruptsAnExistingChat() = runBlocking {
-        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true, wakeWordEnabled = false))
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true, wakeListeningActive = true))
         val link = open()
         register(link)
         val id = "a".repeat(32)
@@ -391,7 +400,8 @@ class ControlLinkTest {
         try {
             assertFalse(runtime.startWebChat())
             assertFalse(runtime.startVoiceCall())
-            assertFalse(runtime.startVoiceCall(fromWakeWord = true))
+            assertFalse(runtime.startSelectedCall(wake = true))
+            assertFalse(runtime.beginWakeTuning())
             assertNull(runtime.startHousehold(owner))
             assertTrue(runtime.audioMaintenance("renew", id))
         } finally {
@@ -425,6 +435,21 @@ class ControlLinkTest {
         assertFalse(signal.discardFrame { false })
     }
 
+    @Test fun tuningKeepsTheMicrophoneLocalAndBlocksWebChatUntilClosed() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.beginWakeTuning())
+        runtime.startWakeTest(WakeTest.DEFAULT)
+        assertFalse(runtime.audioMaintenance("acquire", "a".repeat(32)))
+        assertFalse(runtime.startWebChat())
+        assertFalse(runtime.startWebChat(testOnly = true))
+        runtime.endWakeTuning()
+        assertTrue(runtime.startWebChat())
+        runtime.endWebChat(checkNotNull(state.webChat))
+        close(link)
+    }
+
     @Test fun quickMuteEndsWebChatEvenWithoutAUiCollectorAndDiscardsTheWholeTurn() = runBlocking {
         runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
         val link = open()
@@ -440,7 +465,7 @@ class ControlLinkTest {
         runtime.setMicStatus(MicStatus(muted = signal.poll { false }))
         assertFalse(signal.poll { false })
         runtime.setMicStatus(MicStatus(MicInput.BUILT_IN))
-        assertTrue(state.accountMessage.contains("ミュート"))
+        assertEquals("Web chat ended because the mic was muted", state.accountMessage)
         chat.offer(shortArrayOf(456))
         assertTrue(chat.recordingEpoch > epoch)
         assertTrue(input.tryReceive().isClosed)

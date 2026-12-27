@@ -19,10 +19,12 @@ data class ChatTargets(
 ) {
     val threadId: String? get() = if (selected == MAIN) null else threads.getValue(selected)
 
-    fun select(name: String): ChatTargets {
+    fun select(name: String, extraMainNames: Set<String> = emptySet()): ChatTargets {
         val key = name.trim()
-        if (key != MAIN && key !in threads) {
-            throw CommandFailure("unknown_chat", "この端末に登録されていない会話先です")
+        // Existing user labels take priority even if the display language changes.
+        if (key !in threads && (isMain(key) || key in extraMainNames)) return copy(selected = MAIN)
+        if (key !in threads) {
+            throw CommandFailure("unknown_chat", "Chat destination is not registered on this device")
         }
         return copy(selected = key)
     }
@@ -33,17 +35,21 @@ data class ChatTargets(
         vm: String,
         persist: (ChatTargets) -> Unit,
         exists: suspend (String) -> Boolean? = { null },
+        firstMessage: String = FIRST_MESSAGE,
+        reservedNames: Set<String> = emptySet(),
         send: suspend (String, String) -> Unit,
     ): ChatTargets {
         val key = name.trim()
-        if (!validName(key)) throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
+        // Unconfirmed IDs belong to their original VM and must never be probed on a new one.
+        val current = if (vm == vmId) this else ChatTargets(vmId = vm)
+        val previous = current.pending[key]
+        if (!validName(key) || (previous == null && (isMain(key) || key in reservedNames))) {
+            throw CommandFailure("invalid_name", "メイン以外の名前を1〜32文字で入力してください")
+        }
         if (key in threads) throw CommandFailure("duplicate_chat", "同じ名前の会話先がすでにあります")
         if (threads.isNotEmpty() && vm != vmId) {
             throw CommandFailure("vm_changed", "接続先の Muse が変わりました")
         }
-        // Unconfirmed IDs belong to their original VM and must never be probed on a new one.
-        val current = if (vm == vmId) this else ChatTargets(vmId = vm)
-        val previous = current.pending[key]
         val id = previous ?: UUID.randomUUID().toString()
         val reserved = if (previous == null) {
             current.copy(pending = current.pending + (key to id)).also(persist)
@@ -56,7 +62,7 @@ data class ChatTargets(
             }
         }
         // Never forward dictated labels or previous conversations as a prompt.
-        send(FIRST_MESSAGE, id)
+        send(firstMessage, id)
         return reserved.confirm(key, switch)
     }
 
@@ -82,16 +88,21 @@ data class ChatTargets(
     }
 
     companion object {
-        const val MAIN = "メイン"
-        const val FIRST_MESSAGE = "このチャットを Echo Muse での会話に使います。"
+        const val MAIN = "Main"
+        const val FIRST_MESSAGE = "This chat will be used for Echo Muse conversations."
         private const val FILE = "call-chats.json"
 
+        private fun isMain(name: String) = name.equals(MAIN, ignoreCase = true) ||
+            name.equals("Main Chat", ignoreCase = true) || name == "メイン" || name == "メインチャット"
+
+        // Older versions allowed side chats called "Main Chat". Only the canonical
+        // key is ambiguous on disk. New chats must also pass isMain and reservedNames.
         private fun validName(name: String) = name.isNotBlank() && name.length <= 32 &&
-            name != MAIN && name != "メインチャット" && !name.equals("main", ignoreCase = true) &&
+            !name.equals(MAIN, ignoreCase = true) &&
             name.none { it.isISOControl() }
 
         /** A damaged selection must never silently route a call to main. */
-        internal fun load(dir: File?, owner: String): ChatTargets? {
+        internal fun load(dir: File?, owner: String, extraMainNames: Set<String> = emptySet()): ChatTargets? {
             if (owner.isEmpty()) return ChatTargets()
             if (dir == null) return null
             val file = File(dir, FILE)
@@ -110,7 +121,7 @@ data class ChatTargets(
                 require(pending.keys.none { it in threads })
                 val vm = data.get("vm") as String
                 require((threads.isEmpty() && pending.isEmpty()) || vm.isNotBlank())
-                ChatTargets(threads = threads, vmId = vm, pending = pending).select(data.get("selected") as String)
+                ChatTargets(threads = threads, vmId = vm, pending = pending).select(data.get("selected") as String, extraMainNames)
             } catch (_: Exception) {
                 null
             }

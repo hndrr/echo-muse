@@ -5,6 +5,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import dev.hndr.echomuse.R
 
 /** Web chat adds separate pages for routing and automatic messages. */
 internal class CallSettingsPages(context: Context) : FrameLayout(context) {
@@ -19,7 +20,7 @@ internal class CallSettingsPages(context: Context) : FrameLayout(context) {
     val destination = FrameLayout(context)
     private val tabs = FrameLayout(context)
     private val pages = listOf<View>(conversation, invitations, controls)
-    private val buttons = listOf("チャット設定", "Museからの話しかけ", "操作と待受").map { context.label(it, 20, true) }
+    private val buttons = listOf("チャット設定", "Museからの話しかけ", context.getString(R.string.settings_controls)).map { context.label(it, 20, true) }
     private val indicator = View(context).apply { setBackgroundColor(SettingsColors.navigation) }
     private var mode: TalkMode? = null
 
