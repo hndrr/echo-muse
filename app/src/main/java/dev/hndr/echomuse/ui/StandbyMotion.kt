@@ -89,6 +89,13 @@ internal class StandbyMotion(
         animator.start()
     }
 
+    fun positionTitle(title: View, bannerVisible: Boolean) {
+        val fit = step.titleFit(title.height, badgesShown, bannerVisible)
+        title.translationY = fit.y
+        title.scaleX = fit.scale
+        title.scaleY = fit.scale
+    }
+
     fun positionBanner(banner: View) {
         banner.x = panel.translationX + step.bannerCenterX - banner.width / 2f
         banner.y = panel.translationY + step.bannerCenterY - banner.height / 2f

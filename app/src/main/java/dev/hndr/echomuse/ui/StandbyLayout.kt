@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.ui
 
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -37,6 +38,9 @@ internal class StandbyLayout(height: Int) {
     private val bannerAboveActions = actionsTop - (clockTop + clockHeight) >= bannerHeight + 4
     private val portraitCenterY = height / 2f
 
+    class TitleFit(val scale: Float = 1f, val y: Float = 0f)
+    private val centeredTitle = TitleFit()
+
     fun diameter(badges: Boolean) = if (badges) spacing(circleSize, 422) else portraitWidth
 
     // Shrink before the columns meet. In the middle half of the walk they pass in
@@ -64,5 +68,24 @@ internal class StandbyLayout(height: Int) {
         // On the walk, leave the portrait's status and household button visible.
         val bannerCenterY = if (bannerAboveActions) actionsTop - 2 - bannerHeight / 2f * (1 + lift)
             else portraitCenterY + portraitY + (40 + bannerHeight / 2f) * portraitScale
+
+        fun titleFit(textHeight: Int, badges: Boolean, bannerVisible: Boolean): TitleFit {
+            if (!bannerVisible || textHeight == 0 || (bannerAboveActions && lift == 0f)) return centeredTitle
+
+            // Convert the banner's top into circle coordinates. Leave 3px plus
+            // the dip of the lower corner when the portrait tilts by up to 3°.
+            val bannerTop = bannerCenterY - bannerHeight / 2f * bannerScale
+            val gap = (bannerTop - portraitCenterY - portraitY) / portraitScale
+            val bottom = (gap - 3 - 10 * abs(hop)) * circleSize / diameter(badges)
+            if (textHeight / 2f <= bottom) return centeredTitle
+
+            // On Show 8 only a crossing can reach the banner. Keep the title centered.
+            if (bannerAboveActions) return TitleFit(scale = 2 * bottom / textHeight)
+
+            // A 280px title fits 119px above center in the 368px circle.
+            // Stop a little short of the rim and the update badge, then shrink to fit.
+            val scale = minOf(1f, (114f + bottom) / textHeight)
+            return TitleFit(scale, bottom - textHeight * scale / 2)
+        }
     }
 }

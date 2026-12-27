@@ -33,8 +33,48 @@ class StandbyLayoutTest {
                     assertTrue(top > clockTop + clockHeight)
                 } else {
                     assertEquals(portraitLeft + portraitWidth / 2f + step.portraitX, step.bannerCenterX, .01f)
-                    assertTrue(top > height / 2 + 34) // Two lines of connection status.
                     assertTrue(bottom < portraitTop + badgeBottom)
+                }
+            }
+        }
+    }
+
+    @Test fun errorAndWifiHintStayInsideTheCircleAndAboveTheBannerDuringBothWalks() {
+        // Including the hint, fixed errors reach 5 Japanese or 6 English lines.
+        // Exception details can fill all 7. Mixed fonts also have different line heights.
+        val heights = (2..7).flatMap { listOf(it * 34, it * 27) } + listOf(122, 176, 203)
+        for (height in listOf(480, 540, 599, 600)) with(StandbyLayout(height)) {
+            for (night in listOf(false, true)) for (i in 0..200) {
+                val step = Step(i / 200f, night)
+                val bannerTop = step.bannerCenterY - bannerHeight / 2f * step.bannerScale
+                for (badges in listOf(false, true)) for (textHeight in heights) {
+                    val frame = "height=$height night=$night step=$i badges=$badges title=$textHeight"
+                    val fit = step.titleFit(textHeight, badges, bannerVisible = true)
+                    val half = textHeight * fit.scale / 2
+                    assertTrue(frame, fit.scale > 0 && fit.scale <= 1 && fit.y <= 0)
+                    assertTrue(frame, hypot(140 * fit.scale, half - fit.y) < 184)
+                    assertTrue(frame, fit.y - half > -124) // Bottom of the update badge.
+                    val lowerEdge = (fit.y + half) * diameter(badges) / circleSize
+                    val bottom = height / 2f + step.portraitY +
+                        (lowerEdge + 10 * abs(step.hop)) * step.portraitScale
+                    assertTrue(frame, bottom < bannerTop)
+                }
+            }
+        }
+    }
+
+    @Test fun titleReturnsToTheCenterWhenTheErrorShrinksOrTheBannerGoesAway() {
+        for (height in listOf(480, 540, 600)) with(StandbyLayout(height)) {
+            for (progress in listOf(0f, 1f)) {
+                val step = Step(progress, false)
+                val example = step.titleFit(4 * 34, badges = true, bannerVisible = true)
+                assertEquals(1f, example.scale, 0f)
+                if (height == 600) assertEquals(0f, example.y, 0f) else assertTrue(example.y < 0)
+                for (visible in listOf(false, true)) for (lines in 1..7) {
+                    if (visible && height < 600 && lines > 2) continue
+                    val fit = step.titleFit(lines * 34, badges = true, bannerVisible = visible)
+                    assertEquals(1f, fit.scale, 0f)
+                    assertEquals(0f, fit.y, 0f)
                 }
             }
         }

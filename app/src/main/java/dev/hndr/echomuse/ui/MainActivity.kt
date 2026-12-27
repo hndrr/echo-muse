@@ -318,7 +318,9 @@ class MainActivity : Activity() {
     private var showBadgeReaches = emptyList<(EchoMuseUiState) -> Unit>()
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
+    private lateinit var standbyTitleBlock: LinearLayout
     private lateinit var standbyPrimaryTitle: TextView
+    private lateinit var standbyWifiHint: TextView
 
     private lateinit var callHeaderText: TextView
     private lateinit var callLiveVideoView: TextureView
@@ -406,6 +408,7 @@ class MainActivity : Activity() {
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
         private const val REQ_PERMISSIONS = 2001
         private const val REQ_CALENDAR = 2002
+        private const val STANDBY_TITLE_LINES = 7
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -548,8 +551,19 @@ class MainActivity : Activity() {
     }
 
     // A result can outlive a screen change or a swap of the two standby columns.
-    private fun positionCommandBanner(banner: TextView): Boolean {
-        val standby = standbyVisible() && !household.occupied
+    private fun positionStandbyOverlays(): Boolean {
+        // The hint wraps to two lines in English. Reserve its measured lines
+        // before ellipsizing a long exception, even without a command result.
+        val hintLines = if (standbyWifiHint.visibility == View.VISIBLE) standbyWifiHint.lineCount else 0
+        val titleLines = STANDBY_TITLE_LINES - hintLines
+        if (standbyPrimaryTitle.maxLines != titleLines) {
+            standbyPrimaryTitle.maxLines = titleLines
+            return false
+        }
+        val banner = commandBanner
+        val standby = banner != null && standbyVisible() && !household.occupied
+        walk.positionTitle(standbyTitleBlock, standby && standbyTitleBlock.isShown)
+        if (banner == null) return true
         val layout = banner.layoutParams as FrameLayout.LayoutParams
         val height = if (standby) standbyLayout.bannerHeight else WRAP_CONTENT
         if (layout.height != height) {
@@ -825,9 +839,7 @@ class MainActivity : Activity() {
                 rootFrame.scaleY = scale
             }
         }
-        rootFrame.viewTreeObserver.addOnPreDrawListener {
-            commandBanner?.let(::positionCommandBanner) ?: true
-        }
+        rootFrame.viewTreeObserver.addOnPreDrawListener(::positionStandbyOverlays)
         headsetTouchSounds = HeadsetTouchSounds(rootFrame)
         setContentView(display)
         updateClockText()
@@ -978,13 +990,24 @@ class MainActivity : Activity() {
         standbyPrimaryCard.content.place(standbyAvatarImage, 17, 33, 335, 335)
         standbyAvatarVideo = avatarVideo()
         standbyPrimaryCard.content.place(standbyAvatarVideo, 17, 33, 335, 335)
+        // Keep the Wi-Fi hint visible even when an exception message is truncated.
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
-            setPadding(44, 0, 44, 0)
-            maxLines = 7
+            maxLines = STANDBY_TITLE_LINES
             ellipsize = TextUtils.TruncateAt.END
         }
-        standbyPrimaryCard.content.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        standbyWifiHint = label(getString(R.string.standby_long_press_wifi), 23, true).apply {
+            setTextColor(ink)
+            visibility = View.GONE
+        }
+        standbyTitleBlock = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 0, 44, 0)
+            addView(standbyPrimaryTitle, MATCH_PARENT, WRAP_CONTENT)
+            addView(standbyWifiHint, MATCH_PARENT, WRAP_CONTENT)
+        }
+        standbyPrimaryCard.content.addView(standbyTitleBlock,
+            FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
         updates?.let {
             standbyCircle.addView(it.badge, FrameLayout.LayoutParams(134, 48, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = 24
@@ -2069,7 +2092,7 @@ class MainActivity : Activity() {
         standbyPrimaryCard.contentDescription = if (portraitTaps) action else null
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
-        standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
+        standbyTitleBlock.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
             if (loadedStillBitmap != null) {
                 standbyAvatarImage.setImageBitmap(loadedStillBitmap)
@@ -2082,8 +2105,8 @@ class MainActivity : Activity() {
             releaseClip()
             standbyAvatarVideo.visibility = View.GONE
             standbyAvatarImage.visibility = View.GONE
-            standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName } +
-                if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) getString(R.string.standby_long_press_wifi) else ""
+            standbyWifiHint.visibility = if (networkError) View.VISIBLE else View.GONE
+            standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName }
         }
     }
 
