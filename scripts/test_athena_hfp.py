@@ -392,6 +392,25 @@ mount() {
             for sha in BOOT_FILES.values():
                 self.assertIn(sha, script)
 
+    def test_status_explains_reboot_between_boot_update_or_removal_steps(self):
+        info = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
+        for sha in (AUDIO.changed, PREVIOUS_HAL):
+            remaining = {HAL_COPY: sha, SYSCONFIG: BOOT_FILES[SYSCONFIG]}
+            for files, mount, waiting in (
+                ({**remaining, INIT: BOOT_FILES[INIT]}, info, False),
+                (remaining, info, True),
+                (remaining, "", False),
+            ):
+                with self.subTest(sha=sha, mounted=bool(mount), init=INIT in files):
+                    device = Mock(spec=Device)
+                    device.shell.side_effect = lambda *args: {"cat": mount, "sha256sum": sha}.get(args[0], "")
+                    with patch("athena_hfp.boot_files", return_value=files), redirect_stdout(io.StringIO()) as output:
+                        run(device, "status")
+                    self.assertEqual(waiting, "再起動待ち" in output.getvalue())
+                    self.assertEqual(waiting, "再起動後に同じコマンドを再実行" in output.getvalue())
+                    device.check.assert_called_once_with(require_root=False)
+                    device.adb.assert_not_called()
+
     def test_disable_init_before_replacing_or_removing_a_live_bind_source(self):
         info = f"60 22 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro"
         for install, sha in ((True, PREVIOUS_HAL), (False, AUDIO.changed)):

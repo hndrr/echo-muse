@@ -19,6 +19,7 @@ import dev.hndr.echomuse.service.WebChatSession
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -34,7 +35,8 @@ private class VmLine(private val present: (VmPresentation) -> Unit) {
     var text: WebChatReply? = null
         private set
     val ready = CompletableDeferred<Unit>()
-    private var revealed = false
+    var revealed = false
+        private set
 
     fun accept(reply: WebChatReply) {
         val replace = text != null
@@ -44,9 +46,27 @@ private class VmLine(private val present: (VmPresentation) -> Unit) {
     }
 
     fun reveal(started: WebChatReply?) {
+        val caption = text.takeUnless { revealed }
         revealed = true
-        if (text != null || started != null) present(VmPresentation(text, false, started))
+        if (caption != null || started != null) present(VmPresentation(caption, false, started))
     }
+}
+
+// Deliver a receive failure after buffered replies, without cancelling the
+// presenter along with the producer. Closing the screen still cancels both.
+internal fun CoroutineScope.vmReplyChannel(
+    receive: suspend (SendChannel<WebChatReply>) -> Unit,
+): ReceiveChannel<WebChatReply> {
+    val replies = Channel<WebChatReply>(4)
+    launch {
+        try {
+            receive(replies)
+            replies.close()
+        } catch (e: Exception) {
+            replies.close(e)
+        }
+    }
+    return replies
 }
 
 internal suspend fun presentVmReplies(
@@ -55,12 +75,26 @@ internal suspend fun presentVmReplies(
     play: suspend (WebChatReply, onStarted: () -> Unit) -> Unit,
 ) = coroutineScope {
     val sounds = Channel<VmLine>(8)
+    val pending = linkedMapOf<VmLine, Job>()
+    fun reveal(line: VmLine, started: WebChatReply? = null) {
+        pending.remove(line)?.cancel()
+        line.reveal(started)
+    }
+    fun waitForVoice(line: VmLine) {
+        if (line.revealed || line in pending) return
+        pending[line] = launch {
+            delay(5_000)
+            // Preserve receipt order even if several deadlines fall together.
+            while (line in pending) reveal(pending.keys.first())
+        }
+    }
+
     launch {
         for (line in sounds) {
             ensureActive()
             val voice = line.voice
             if (voice == null) {
-                line.reveal(null)
+                reveal(line)
                 continue
             }
             // The concurrent sidecar read has a 1.2 s deadline. Never wait for
@@ -71,7 +105,7 @@ internal suspend fun presentVmReplies(
             player.invokeOnCompletion { started.complete(false) }
             val playing = started.await()
             ensureActive()
-            line.reveal(if (playing) voice else null)
+            reveal(line, if (playing) voice else null)
             player.join()
         }
     }
@@ -89,6 +123,7 @@ internal suspend fun presentVmReplies(
             }
             if (hasText) {
                 line.accept(reply)
+                waitForVoice(line)
                 if (!reply.fromNotice) finalShown = true
             }
             if (hasSound) {
@@ -97,6 +132,10 @@ internal suspend fun presentVmReplies(
             }
         }
         if (line.voice == null && line.text != null) sounds.send(line)
+    } catch (e: Exception) {
+        ensureActive()
+        pending.keys.forEach { it.reveal(null) }
+        throw e
     } finally {
         line.ready.complete(Unit)
         sounds.close()
@@ -361,18 +400,13 @@ internal class WebChatPanel(
             var warning = ""
             try {
                 coroutineScope {
-                    val replies = Channel<WebChatReply>(4)
-                    launch {
-                        try {
-                            EchoMuseRuntime.chatWithMuse(session, input) { reply ->
-                                if (reply.userTranscript == null) replies.send(reply)
-                                else withContext(Dispatchers.Main.immediate) {
-                                    user?.put("text", reply.userTranscript)
-                                    render()
-                                }
+                    val replies = vmReplyChannel { channel ->
+                        EchoMuseRuntime.chatWithMuse(session, input) { reply ->
+                            if (reply.userTranscript == null) channel.send(reply)
+                            else withContext(Dispatchers.Main.immediate) {
+                                user?.put("text", reply.userTranscript)
+                                render()
                             }
-                        } finally {
-                            replies.close()
                         }
                     }
                     val since = SystemClock.elapsedRealtime()
@@ -412,7 +446,9 @@ internal class WebChatPanel(
                 }
                 if (phase == "thinking" && warning.isEmpty()) warning = "VM から音声リンクが届きませんでした。"
             } catch (e: Exception) {
-                if (isActive) showError("返信を取得できませんでした。送信済みの可能性があります。")
+                if (isActive && EchoMuseRuntime.state.value.webChat === session) {
+                    showError("返信を取得できませんでした。送信済みの可能性があります。")
+                }
             } finally {
                 // Interruption also waits for the previous sound to die out.
                 if (scope.isActive && (phase == "speaking" || phase == "thinking" && warning.isNotEmpty())) scope.launch {

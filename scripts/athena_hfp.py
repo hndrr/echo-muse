@@ -356,6 +356,9 @@ def run(device, action):
     if action in ("install", "uninstall"):
         configure_boot(device, action == "install", found, leftovers)
         return
+    if action == "status" and mount == HAL_COPY and INIT not in found:
+        print("起動設定の更新・解除は再起動待ちです。端末の再起動後に同じコマンドを再実行してください。")
+        return
     if found or leftovers or mount:
         setting = "一部のみ" if found else "なし"
         if found == BOOT_FILES:
