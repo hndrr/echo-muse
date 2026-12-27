@@ -29,10 +29,11 @@ PROFILE = Override(
     "88ec31e83e1cfe2d9a9cd8ed5fdfa131e11b1685accac529dfd91ee54780ef8c",
     "69c4ed02bda91af385c1694e58b6ebeb087fb11ecccb897c9bf5944a3a3d4301",
 )
+PREVIOUS_HAL = "dab447a654b9f480e36fe16488fedb885a264646ce8b1d0ac8a39fafff7c22fa"
 AUDIO = Override(
     "/vendor/lib/hw/audio.primary.mt8183.so", "/dev/echo-muse-audio2.so", "vendor_file",
     "67fbdc3ac2a464ee9db09ef1a32c7450dbe8353a57d0c8905b81ff9597f5f825",
-    "dab447a654b9f480e36fe16488fedb885a264646ce8b1d0ac8a39fafff7c22fa",
+    "dd644794d9984a5fa8a8f2bdb70f71171052bf8e4f6d91b1ac4cd0c7bf35b5dc",
 )
 HEADSET = b'''  <component-override package="com.android.bluetooth">
     <component class="com.android.bluetooth.hfp.HeadsetService" enabled="true" />
@@ -74,13 +75,35 @@ def route_i2s(original):
     return bytes(data)
 
 
+def configure_playback(routed):
+    """Match the 16-bit I2S0 clock and give I2S3 eight 4 ms periods at 16 kHz."""
+    if digest(routed) != PREVIOUS_HAL:
+        raise ValueError("未検証の I2S 音声ライブラリです")
+    data = bytearray(routed)
+    # AudioALSAPlaybackHandlerBTSCO::open in this build only. Constrain both
+    # the limit comparison and assignment, so smaller driver limits still win.
+    for offset, old, new in (
+        (0x10618c, 0xe3530a02, 0xe3530b02),  # cmp r3, 8192 -> 2048 bytes
+        (0x106190, 0x23a03a02, 0x23a03b02),  # movhs r3, 8192 -> 2048
+        (0x1061c4, 0xe3a00004, 0xe3a00001),  # AUDIO_FORMAT_PCM_16_BIT
+        (0x106204, 0xe1a05001, 0xe3a05003),  # stereo frame count >> 3
+        (0x106208, 0x13005002, 0xe3a07008),  # period_count = 8
+    ):
+        if struct.unpack_from("<I", data, offset)[0] != old:
+            raise ValueError("Unexpected BTSCO playback format")
+        struct.pack_into("<I", data, offset, new)
+    if digest(data) != AUDIO.changed:
+        raise ValueError("再生設定の検証に失敗しました")
+    return bytes(data)
+
+
 def prepare(item, original):
     if digest(original) != item.original:
         raise ValueError(f"未検証のファイルです  {item.target}")
     if item == PROFILE:
         data = original.replace(b"</config>", HEADSET + b"</config>")
     else:
-        data = route_i2s(original)
+        data = configure_playback(route_i2s(original))
     if digest(data) != item.changed:
         raise ValueError(f"生成結果の検証に失敗しました  {item.target}")
     return data
@@ -158,24 +181,31 @@ def require_idle(device):
 
 
 def boot_files(device):
-    found = []
+    for row in device.shell("cat", "/proc/self/mountinfo").splitlines():
+        fields = row.split()
+        if len(fields) >= 5 and fields[4] in BOOT_FILES:
+            raise ValueError("起動設定に別のマウントが重なっています。再起動後に確認してください")
+    found = {}
     for path, expected in BOOT_FILES.items():
         result = device.shell("sh", "-c",
                               f'if [ -L {path} ]; then echo symlink; '
                               f'elif [ -e {path} ]; then sha256sum {path}; fi')
         if result:
-            if result.split()[0] != expected:
+            sha = result.split()[0]
+            if sha != expected and not (path == HAL_COPY and sha == PREVIOUS_HAL):
                 raise ValueError(f"既存のファイルが検証結果と一致しません  {path}")
-            found.append(path)
+            found[path] = sha
     return found
 
 
 def boot_active(device):
     info = device.shell("cat", "/proc/self/mountinfo")
-    return any(row.split()[3:5] == [HAL_COPY, AUDIO.target] for row in info.splitlines())
+    entries = (row.split() for row in info.splitlines())
+    routes = [fields[3:5] for fields in entries if fields[4:5] == [AUDIO.target]]
+    return routes == [[HAL_COPY, AUDIO.target]]
 
 
-def system_transaction(paths, install):
+def system_transaction(paths, install, *, upgrade=False):
     # Use a single bounded device-side transaction. No init file becomes visible
     # until the verified HAL and profile are in place. Remove init first on undo.
     lines = [
@@ -186,12 +216,16 @@ def system_transaction(paths, install):
     ]
     for path in paths:
         sha = BOOT_FILES[path]
+        previous = upgrade and path == HAL_COPY
+        if previous:
+            lines.extend([f"test ! -L {path}", f'echo "{PREVIOUS_HAL}  {path}" | sha256sum -c -'])
         if install:
             source = "/dev/" + Path(path).name
             tmp = "/system/etc/." + Path(path).name + ".new"
             context = "vendor_file" if path == HAL_COPY else "system_file"
+            if not previous:
+                lines.append(f"test ! -e {path} && test ! -L {path} || exit 1")
             lines.extend([
-                f"test ! -e {path} && test ! -L {path} || exit 1",
                 f"test ! -e {tmp} && test ! -L {tmp} || exit 1",
                 f"cp {source} {tmp}",
                 f"chown 0:0 {tmp}",
@@ -201,7 +235,9 @@ def system_transaction(paths, install):
                 f"mv {tmp} {path}",
             ])
         else:
-            lines.extend([f'echo "{sha}  {path}" | sha256sum -c -', f"rm {path}"])
+            if not previous:
+                lines.append(f'echo "{sha}  {path}" | sha256sum -c -')
+            lines.append(f"rm {path}")
     return "\n".join(lines)
 
 
@@ -210,16 +246,20 @@ def configure_boot(device, install, found):
         raise ValueError("検証機とシステム構成が異なります。起動設定は変更しません")
     if install and device.shell("getprop", "ro.vendor.build.fingerprint") != VENDOR:
         raise ValueError("未検証の vendor イメージです")
-    pending = [p for p in BOOT_FILES if p not in found] if install else list(reversed(found))
+    upgrade = found.get(HAL_COPY) == PREVIOUS_HAL
+    pending = ([p for p, sha in BOOT_FILES.items() if found.get(p) != sha]
+               if install else list(reversed(found)))
     if not pending:
         print("起動設定の変更は不要です")
         return
     if install:
         device.state(PROFILE)
-        source = device.adb("exec-out", "cat", AUDIO.target)
-        if not device.state(AUDIO):
-            source = prepare(AUDIO, source)
-        data = {HAL_COPY: source, SYSCONFIG: PROFILE_XML, INIT: INIT_RC}
+        data = {SYSCONFIG: PROFILE_XML, INIT: INIT_RC}
+        if upgrade:
+            data[HAL_COPY] = configure_playback(device.adb("exec-out", "cat", HAL_COPY))
+        elif HAL_COPY in pending:
+            source = device.adb("exec-out", "cat", AUDIO.target)
+            data[HAL_COPY] = source if device.state(AUDIO) else prepare(AUDIO, source)
         with tempfile.TemporaryDirectory() as folder:
             for path in pending:
                 if digest(data[path]) != BOOT_FILES[path]:
@@ -228,9 +268,9 @@ def configure_boot(device, install, found):
                 local.write_bytes(data[path])
                 device.adb("push", str(local), "/dev/" + local.name)
     require_idle(device)
-    device.shell("sh", "-c", system_transaction(pending, install))
+    device.shell("sh", "-c", system_transaction(pending, install, upgrade=upgrade))
     device.shell("grep", "-q", "^/dev/root / ext4 ro,", "/proc/mounts")
-    if boot_files(device) != (list(BOOT_FILES) if install else []):
+    if boot_files(device) != (BOOT_FILES if install else {}):
         raise ValueError("起動設定の検証に失敗しました")
     print("起動設定を変更しました。次の端末起動時に反映されます。")
 
@@ -241,11 +281,16 @@ def run(device, action):
     if action in ("install", "uninstall"):
         configure_boot(device, action == "install", found)
         return
-    if found or boot_active(device):
-        installed = found == list(BOOT_FILES)
-        live = boot_active(device) and device.shell("sha256sum", AUDIO.target).split()[0] == AUDIO.changed
-        print("起動設定", "あり" if installed else "一部のみ" if found else "なし")
-        print("起動時の音声経路", "適用中" if live else "未適用")
+    active_mount = boot_active(device)
+    if found or active_mount:
+        live = device.shell("sha256sum", AUDIO.target).split()[0] if active_mount else None
+        setting = "一部のみ" if found else "なし"
+        if found == BOOT_FILES:
+            setting = "あり"
+        elif found.get(HAL_COPY) == PREVIOUS_HAL:
+            setting = "旧版"
+        print("起動設定", setting)
+        print("起動時の音声経路", {AUDIO.changed: "適用中", PREVIOUS_HAL: "旧版"}.get(live, "未適用"))
         if action != "status":
             raise ValueError("起動設定の解除には uninstall を使い、端末を再起動してください")
         return

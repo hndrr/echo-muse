@@ -2,13 +2,53 @@ import struct
 import unittest
 from unittest.mock import Mock, call, patch
 
-from athena_hfp import (AUDIO, BOOT_FILES, HAL_COPY, INIT, INIT_RC, PROFILE,
+from athena_hfp import (AUDIO, BOOT_FILES, HAL_COPY, INIT, INIT_RC, PREVIOUS_HAL, PROFILE,
                         PROFILE_XML, SYSCONFIG, VENDOR, Device, boot_active,
-                        configure_boot, mounted, prepare, require_idle, route_i2s, run,
+                        boot_files, configure_boot, configure_playback, mounted,
+                        prepare, require_idle, route_i2s, run,
                         system_transaction)
 
 
 class AthenaHfpTest(unittest.TestCase):
+    def test_only_the_known_playback_layout_gets_16bit_and_short_periods(self):
+        sample = bytearray(0x106210)
+        with self.assertRaises(ValueError):
+            configure_playback(sample)
+        with patch("athena_hfp.digest", return_value=PREVIOUS_HAL), self.assertRaises(ValueError):
+            configure_playback(sample)
+        struct.pack_into("<II", sample, 0x10618c, 0xe3530a02, 0x23a03a02)
+        struct.pack_into("<I", sample, 0x1061c4, 0xe3a00004)
+        struct.pack_into("<II", sample, 0x106204, 0xe1a05001, 0x13005002)
+        expected = sample.copy()
+        struct.pack_into("<II", expected, 0x10618c, 0xe3530b02, 0x23a03b02)
+        struct.pack_into("<I", expected, 0x1061c4, 0xe3a00001)
+        struct.pack_into("<II", expected, 0x106204, 0xe3a05003, 0xe3a07008)
+        with patch("athena_hfp.digest", side_effect=[PREVIOUS_HAL, AUDIO.changed]):
+            self.assertEqual(configure_playback(sample), expected)
+
+    def test_temporary_mount_must_not_be_mistaken_for_a_boot_upgrade(self):
+        device = Mock(spec=Device)
+        device.shell.return_value = f"1 2 0:15 /temporary {HAL_COPY} rw - tmpfs tmpfs rw"
+        with self.assertRaises(ValueError):
+            boot_files(device)
+        device.shell.return_value = (
+            f"1 2 179:21 {HAL_COPY} {AUDIO.target} ro - ext4 /dev/root ro\n"
+            f"3 1 0:15 /temporary {AUDIO.target} rw - tmpfs tmpfs rw"
+        )
+        self.assertFalse(boot_active(device))
+
+    def test_upgrade_rechecks_old_copy_and_only_replaces_that_file(self):
+        device = Mock(spec=Device)
+        device.shell.side_effect = ["", PREVIOUS_HAL, BOOT_FILES[SYSCONFIG], BOOT_FILES[INIT]]
+        found = boot_files(device)
+        self.assertEqual(found, {**BOOT_FILES, HAL_COPY: PREVIOUS_HAL})
+        script = system_transaction([HAL_COPY], True, upgrade=True)
+        self.assertLess(script.index(PREVIOUS_HAL), script.index("cp "))
+        self.assertLess(script.index(AUDIO.changed), script.index("mv "))
+        self.assertNotIn(AUDIO.target, script)
+        self.assertNotIn("rm ", script)
+        self.assertIn(PREVIOUS_HAL, system_transaction([HAL_COPY], False, upgrade=True))
+
     def test_unknown_vendor_or_sysconfig_is_untouched(self):
         for item in (PROFILE, AUDIO):
             with self.assertRaises(ValueError):
@@ -131,9 +171,9 @@ class AthenaHfpTest(unittest.TestCase):
     def test_reinstall_is_read_only_and_new_vendor_refused(self):
         device = Mock(spec=Device)
         device.shell.side_effect = ["disabled", VENDOR, "disabled", "other"]
-        configure_boot(device, True, list(BOOT_FILES))
+        configure_boot(device, True, BOOT_FILES)
         with self.assertRaises(ValueError):
-            configure_boot(device, True, [])
+            configure_boot(device, True, {})
         device.adb.assert_not_called()
 
     def test_order_and_restore_read_only_on_exit(self):
