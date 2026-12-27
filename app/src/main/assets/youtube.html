@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+html,body,#player { margin:0; border:0; width:100%; height:100%; overflow:hidden; background:black; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+"use strict";
+// Only a validated ID, kind, position and play intent are substituted by the app.
+const selection = __SELECTION__;
+let player;
+let ready = false, blocked = false, error = 0;
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player("player", {
+    width: "100%", height: "100%",
+    playerVars: { origin: location.origin, controls: 0, playsinline: 1, fs: 0 },
+    events: {
+      onReady() {
+        ready = true;
+        if (document.hidden) return;
+        const play = selection.play;
+        if (selection.kind === "playlist") {
+          const list = { listType: "playlist", list: selection.id, index: selection.index,
+                         startSeconds: selection.seconds };
+          if (play) player.loadPlaylist(list);
+          else player.cuePlaylist(list);
+        } else {
+          const video = { videoId: selection.id, startSeconds: selection.seconds };
+          if (play) player.loadVideoById(video);
+          else player.cueVideoById(video);
+        }
+      },
+      onAutoplayBlocked() { blocked = true; },
+      onStateChange(e) {
+        if (e.data === 1) {
+          if (document.hidden) player.pauseVideo();
+          blocked = false;
+          error = 0;
+        }
+      },
+      onError(e) { error = e.data; }
+    }
+  });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && ready) player.pauseVideo();
+});
+function snapshot() {
+  if (!ready) return { error };
+  const list = player.getPlaylist() || [];
+  return { ready, blocked, error, state: player.getPlayerState(),
+           seconds: player.getCurrentTime(), duration: player.getDuration(),
+           index: player.getPlaylistIndex(), count: list.length,
+           title: player.getIframe().title };
+}
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="error=-1"></script>
+</body>
+</html>

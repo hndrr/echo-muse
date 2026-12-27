@@ -25,6 +25,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import dev.hndr.echomuse.household.clearHousehold
+import dev.hndr.echomuse.youtube.YouTubeLibrary
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -115,6 +116,9 @@ object EchoMuseRuntime {
     private val _state = MutableStateFlow(EchoMuseUiState())
     val state: StateFlow<EchoMuseUiState> = _state.asStateFlow()
     internal val commandPermissions = CommandPermissions()
+    // Only the resumed activity can host an embedded YouTube player.
+    internal var foregroundMedia: (suspend (String, JSONObject, String, () -> Boolean) -> JSONObject?)? = null
+    internal val callGeneration get() = activeCallGen
     internal val alarmPreview = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private var appContext: Context? = null
@@ -304,7 +308,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
 - Use `alarm.set` to set a shared local alarm on this Echo Show, including requests such as 平日の朝7時に起こして. Confirm the time and weekdays only after success.
 - For アラームを止めて or あと5分, call `alarm.ringing` first. If ringing, use that ring_id immediately with `alarm.stop` or `alarm.snooze` respectively. Never reuse a ring_id or retry against a different ring. Do not pause music or create a second alarm.
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
-- Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
+- For a user requesting a song, video or saved name (e.g. 夜のジャズかけて), use `youtube.play` with just the name as query, even if they omit YouTube. For プレイリスト「朝」を流して use query 朝, type playlist. Omit type otherwise. A queued result starts on screen after your reply. Reply briefly, don't claim playback or retry. On setup_required direct them to 設定 → YouTube. Never request an API key in chat.
+- Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the current player. Pause for stop, `youtube.close` to exit YouTube.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
     private var callPreferences: CallPreferences? = null
@@ -323,7 +328,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                     automaticMic = prefs.getBoolean("automaticMic", false),
                     videoCallEnabled = prefs.getBoolean("video", false),
                 ) }
-                loadedAccounts = PairingAccounts(ctx.filesDir) { owner -> clearHousehold(ctx, owner) }
+                loadedAccounts = PairingAccounts(ctx.filesDir) { owner ->
+                    clearHousehold(ctx, owner)
+                    YouTubeLibrary(ctx, owner).clear()
+                }
                 storeDir = accounts.selected.directory
                 store = accounts.selected.store
                 observeAlarms(ctx)
@@ -2408,6 +2416,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
             if (state.value.webChat?.household == true) {
                 throw CommandFailure("busy", "Device commands are unavailable during a household conversation")
             }
+            if (cmdName.startsWith("youtube.") || cmdName in MediaControls.descriptions) {
+                val result = withContext(Dispatchers.Main.immediate) {
+                    fun valid() = activeControlLink.get()?.session === session &&
+                        store?.matchesPairing(ownerKey) == true && state.value.webChat?.household != true
+                    if (!valid()) throw CommandFailure("unpaired", "Session changed")
+                    foregroundMedia?.invoke(cmdName, params, ownerKey, ::valid)
+                }
+                if (result != null) return result
+                if (cmdName.startsWith("youtube.")) throw CommandFailure("unavailable", "Open Echo Muse on screen")
+            }
             if (cmdName.startsWith("alarm.")) {
                 synchronized(this@EchoMuseRuntime) {
                     if (activeControlLink.get()?.session !== session || !session.isReadyAndOpen) {
@@ -2424,6 +2442,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
         )
         return listOf(
             session.soundPlayCommand(player),
+            Command(
+                name = "youtube.play",
+                description = "Play a requested song, video, saved name, public playlist or YouTube URL on this display.",
+                required = mapOf("query" to Parameter(JsonType.STRING, "Name, artist and song, or YouTube link.")),
+                optional = mapOf("type" to Parameter(JsonType.STRING, "playlist for a playlist, video for a video. Omit to match either saved kind.")),
+            ) { params -> invokeGuarded("youtube.play", params) },
+            Command(
+                name = "youtube.close",
+                description = "Close the on-screen YouTube player and return to standby.",
+            ) { params -> invokeGuarded("youtube.close", params) },
             Command(
                 name = "echomuse.voice_ready",
                 description = "Signal a completed first irodori MP3 or WAV for the active Web chat turn.",

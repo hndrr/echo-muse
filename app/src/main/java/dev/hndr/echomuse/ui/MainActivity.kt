@@ -59,6 +59,7 @@ import android.widget.Toast
 import dev.hndr.echomuse.service.ChatAction
 import dev.hndr.echomuse.service.ChatTargets
 import jp.nuits.muse.protocol.CommandFailure
+import org.json.JSONObject
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -289,6 +290,8 @@ class MainActivity : Activity() {
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var alarmPanel: AlarmPanel
+    private lateinit var youtube: YouTubePanel
+    private var playbackHandoff: Job? = null
     private lateinit var weatherPanel: WeatherPanel
     private lateinit var calendarPanel: CalendarPanel
     private lateinit var alarmButton: TextView
@@ -347,7 +350,7 @@ class MainActivity : Activity() {
             UpdatePanel(this, source) {
                 resumed && !isFinishing && !isDestroyed &&
                     !EchoMuseRuntime.state.value.effectiveStage.isConversation &&
-                    DeviceAlarms.get(this).currentRingId() == null && !alarmPanel.isShown
+                    DeviceAlarms.get(this).currentRingId() == null && !alarmPanel.isShown && !youtube.active
             }
         }
     }
@@ -417,7 +420,6 @@ class MainActivity : Activity() {
         ensureScreenUnlockedAndAwake()
 
         EchoMuseRuntime.initialize(this)
-        if (Build.VERSION.SDK_INT < 34) EchoMuseService.start(this)
 
         buildLayout()
         applyImmersiveFullscreen()
@@ -432,6 +434,7 @@ class MainActivity : Activity() {
         uiScope.launch {
             DeviceAlarms.get(this@MainActivity).alarms.collect { alarms ->
                 if (alarms.any { it.ringingSince != null }) {
+                    youtube.close()
                     updates?.interrupt()
                     if (weatherPanel.isShown) weatherPanel.close()
                     if (calendarPanel.isShown) calendarPanel.close()
@@ -449,7 +452,7 @@ class MainActivity : Activity() {
             EchoMuseRuntime.micMessages.collect { if (resumed) showCommandResult(it) }
         }
         uiScope.launch {
-            EchoMuseRuntime.alarmPreview.collect { alarmPanel.previewRinging() }
+            EchoMuseRuntime.alarmPreview.collect { youtube.close(); alarmPanel.previewRinging() }
         }
         if (intent.action == DeviceAlarms.SHOW_ALARMS) alarmPanel.showList()
         clockJob = uiScope.launch {
@@ -465,11 +468,17 @@ class MainActivity : Activity() {
                 delay(1000L)
             }
         }
+        // The service must call startForeground on this same main thread within seconds.
+        // Finish building the display before starting that clock on slow devices.
+        if (Build.VERSION.SDK_INT < 34) EchoMuseService.start(this)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (intent?.action == DeviceAlarms.SHOW_ALARMS) alarmPanel.showList()
+        if (intent?.action == DeviceAlarms.SHOW_ALARMS) {
+            youtube.close()
+            alarmPanel.showList()
+        }
         ensureScreenUnlockedAndAwake()
         applyImmersiveFullscreen()
     }
@@ -498,6 +507,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        EchoMuseRuntime.foregroundMedia = ::handleMedia
         // Android 14+ checks microphone permission and foreground state when the service starts.
         if (Build.VERSION.SDK_INT >= 34) EchoMuseService.start(this)
         if (bluetoothAudio.isShown) bluetoothAudio.refresh()
@@ -541,7 +551,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun standbyVisible() = standbyContainer.isShown && !settingsOverlay.isShown &&
+    private fun standbyVisible() = standbyContainer.isShown && !youtube.active && !settingsOverlay.isShown &&
         !accountOverlay.isShown && !duoSetup.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
 
     private fun TextView.useDefaultBannerSize() {
@@ -622,9 +632,52 @@ class MainActivity : Activity() {
         if (hasFocus) applyImmersiveFullscreen()
     }
 
+    private suspend fun handleMedia(
+        name: String, params: JSONObject, owner: String, paired: () -> Boolean,
+    ): JSONObject? {
+        if (name.startsWith("media.") && !youtube.hasPlayer) return null
+        val runtime = EchoMuseRuntime
+        val chat = runtime.state.value.webChat
+        val call = runtime.callGeneration
+        fun available(): Boolean {
+            val st = runtime.state.value
+            return resumed && paired() && st.isPaired && st.pairedOwnerKey == owner &&
+                st.suspendedVmId == null && st.wakePauseId == null && st.effectiveStage != ScreenStage.SETUP &&
+                (st.webChat == null || st.webChat === chat) && (runtime.callGeneration == 0L || runtime.callGeneration == call) &&
+                chat?.duo == null && chat?.testOnly != true && !alarmPanel.isShown && !household.occupied &&
+                !settingsOverlay.isShown && !accountOverlay.isShown && !duoSetup.isShown &&
+                !weatherPanel.isShown && !calendarPanel.isShown && DeviceAlarms.get(this).currentRingId() == null
+        }
+        if (!available()) throw CommandFailure("busy", "Return to the Echo Muse home screen")
+        val result = youtube.command(name, params, owner, ::available) ?: return null
+        if (name == "media.now_playing") return result
+        playbackHandoff?.cancel()
+        if (youtube.hasPlayer && (chat != null || call != 0L)) {
+            // Wait for the reply to finish. Never hang up a later conversation.
+            playbackHandoff = uiScope.launch {
+                var quietSince = 0L
+                while (isActive && youtube.hasPlayer && runtime.state.value.webChat === chat &&
+                    runtime.callGeneration == call && runtime.state.value.pairedOwnerKey == owner) {
+                    val listening = if (chat != null) webPanel?.phase in setOf("listening", "error")
+                        else runtime.state.value.callPhase == CallPhase.LISTENING
+                    val now = SystemClock.elapsedRealtime()
+                    if (!listening) quietSince = 0L
+                    else if (quietSince == 0L) quietSince = now
+                    else if (now - quietSince >= 1500) {
+                        if (chat != null) runtime.endWebChat(chat) else runtime.hangupCall("youtube")
+                        break
+                    }
+                    delay(100)
+                }
+            }
+        }
+        return result
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (alarmPanel.back()) return
+        if (youtube.isShown) return youtube.back()
         if (household.back()) return
         if (calendarPanel.isShown) {
             calendarPanel.close()
@@ -687,6 +740,9 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        EchoMuseRuntime.foregroundMedia = null
+        playbackHandoff?.cancel()
+        youtube.close()
         calendarPanel.clearContent()
         alarmPanel.stopPreview()
         bluetoothAudio.cancelTest()
@@ -827,6 +883,8 @@ class MainActivity : Activity() {
         addScreen(household)
         rootFrame.addView(perimeterView, MATCH_PARENT, MATCH_PARENT)
         rootFrame.addView(dimScrimView, MATCH_PARENT, MATCH_PARENT)
+        youtube = YouTubePanel(this, canvasHeight) { renderState(EchoMuseRuntime.state.value) }
+        rootFrame.addView(youtube, MATCH_PARENT, MATCH_PARENT)
         alarmPanel = AlarmPanel(this, uiScope)
         addScreen(alarmPanel)
 
@@ -1399,13 +1457,13 @@ class MainActivity : Activity() {
         place(menuButton(getString(R.string.settings_alarm)) { alarmPanel.showList() }, 500, 30, 156, 50)
         place(menuButton(getString(R.string.settings_accounts)) { showAccounts() }, 674, 30, 168, 50)
         place(roundButton(R.drawable.ic_close, getString(R.string.cd_close)) { overlay.visibility = View.GONE }, 866, 28, 54, 54)
-        fun settingsEntry(title: String, y: Int) = FrameLayout(context).apply {
+        fun settingsEntry(title: String, y: Int, x: Int = 40, width: Int = 880) = FrameLayout(context).apply {
             background = navigationBackground(18f)
             place(label(title, 25, true).apply {
                 setTextColor(SettingsColors.navigation)
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
             }, 24, 0, 204, 76)
-            overlay.place(this, 40, y, 880, 76)
+            overlay.place(this, x, y, width, 76)
         }
         val entry = settingsEntry(getString(R.string.settings_calls), 104)
         callSummary = label("", 20).apply {
@@ -1414,7 +1472,17 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         entry.place(callSummary, 150, 0, 706, 76)
-        settingsEntry(getString(R.string.settings_bluetooth), 192).setOnClickListener { openBluetoothAudio() }
+        settingsEntry(getString(R.string.settings_bluetooth), 192, width = 430).setOnClickListener { openBluetoothAudio() }
+        settingsEntry("YouTube", 192, 490, 430).setOnClickListener {
+            val st = EchoMuseRuntime.state.value
+            if (st.pairedOwnerKey.isBlank() || !st.isPaired || st.effectiveStage != ScreenStage.STANDBY) {
+                showCommandResult("先に Muse を登録してください。")
+            } else {
+                overlay.visibility = View.GONE
+                youtube.showLibrary(st.pairedOwnerKey)
+                renderState(st)
+            }
+        }
         callSettings = FrameLayout(context).apply {
             setBackgroundColor(0xFF11172E.toInt())
             isClickable = true
@@ -1895,6 +1963,7 @@ class MainActivity : Activity() {
         if (!::clockTextView.isInitialized) return
         val now = LocalDateTime.now()
         val timeText = TIME_FMT.format(now)
+        youtube.clock(timeText)
         val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now)
         if (clockTextView.text.toString() != timeText) {
             clockTextView.text = timeText
@@ -1998,13 +2067,19 @@ class MainActivity : Activity() {
         webContainer.visibility = if (stage == ScreenStage.WEB_CHAT) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
 
-        if (stage != ScreenStage.STANDBY || showSuspended) walk.stop()
+        if (stage != ScreenStage.STANDBY || showSuspended || youtube.active) walk.stop()
         // Live H.264 and avatar clips share the hardware decoder, so release the clip first.
         if (stage == ScreenStage.SETUP || (stage == ScreenStage.CALL && st.videoCallEnabled)) releaseClip()
         ensureStillBitmapLoaded(st.avatarAssets)
+        val player = youtube.bind(st, ::avatarVideo)
 
         when (stage) {
-            ScreenStage.STANDBY -> if (!showSuspended) renderStandby(st) else releaseClip()
+            ScreenStage.STANDBY -> when {
+                showSuspended -> releaseClip()
+                player != null -> renderIdleAvatar(player.avatarImage, player.avatarVideo, st.avatarAssets)
+                youtube.active -> releaseClip() // Library
+                else -> renderStandby(st)
+            }
             ScreenStage.CALL -> renderCall(st)
             ScreenStage.WEB_CHAT -> renderWebChat(st)
             ScreenStage.SETUP -> renderSetup(st)
@@ -2099,13 +2174,7 @@ class MainActivity : Activity() {
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyTitleBlock.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
-            if (loadedStillBitmap != null) {
-                standbyAvatarImage.setImageBitmap(loadedStillBitmap)
-                standbyAvatarImage.visibility = View.VISIBLE
-            } else {
-                standbyAvatarImage.visibility = View.GONE
-            }
-            showClip(standbyAvatarVideo, st.avatarAssets.idleClip, st.avatarAssets)
+            renderIdleAvatar(standbyAvatarImage, standbyAvatarVideo, st.avatarAssets)
         } else {
             releaseClip()
             standbyAvatarVideo.visibility = View.GONE
@@ -2113,6 +2182,12 @@ class MainActivity : Activity() {
             standbyWifiHint.visibility = if (networkError) View.VISIBLE else View.GONE
             standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName }
         }
+    }
+
+    private fun renderIdleAvatar(image: ImageView, video: TextureView, assets: AvatarAssets) {
+        image.setImageBitmap(loadedStillBitmap)
+        image.visibility = if (loadedStillBitmap == null) View.GONE else View.VISIBLE
+        showClip(video, assets.idleClip, assets)
     }
 
     private fun closeWebPanel() {
