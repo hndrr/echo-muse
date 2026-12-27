@@ -365,7 +365,14 @@ class ControlLinkTest {
             assertTrue(opened.add(checkNotNull(chat.sideSessionId)))
             assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true, sendPauseMs = 2000), chat.options)
             assertEquals(wake, chat.muteUntilMs > 0)
-            runtime.endWebChat(chat)
+            runtime.setWakeWordEnabled(false)
+            if (wake) {
+                assertNull(state.webChat)
+            } else {
+                assertSame(chat, state.webChat)
+                runtime.endWebChat(chat)
+            }
+            runtime.setWakeWordEnabled(true)
         }
         values["newSideChat.$owner"] = false
         assertTrue(runtime.startSelectedCall(true, settings))
@@ -378,6 +385,20 @@ class ControlLinkTest {
         assertEquals(WebChatOptions(true, 15, topics, shortVoiceHint = true, sendPauseMs = 2000), main.options)
         assertTrue(muse.requests.isEmpty())
         runtime.endWebChat(main)
+        close(link)
+    }
+
+    @Test fun tuningKeepsTheMicrophoneLocalAndBlocksWebChatUntilClosed() = runBlocking {
+        runtime.attachStoreForTest(store, initialState = state.copy(hasMicPermission = true))
+        val link = open()
+        register(link)
+        assertTrue(runtime.beginWakeTuning())
+        runtime.startWakeTest(WakeTest.DEFAULT)
+        assertFalse(runtime.startWebChat())
+        assertFalse(runtime.startWebChat(testOnly = true))
+        runtime.endWakeTuning()
+        assertTrue(runtime.startWebChat())
+        runtime.endWebChat(checkNotNull(state.webChat))
         close(link)
     }
 
