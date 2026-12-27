@@ -1603,7 +1603,7 @@ class MainActivity : Activity() {
             lastRenderedStage = stage
             applyImmersiveFullscreen()
             if (stage.isConversation) {
-                openingTopics?.close()
+                openingTopics?.interrupt()
                 updates?.interrupt()
                 alarmPanel.onCallStarted()
                 accountOverlay.visibility = View.GONE

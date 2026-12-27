@@ -43,6 +43,8 @@ internal data class OpeningTopics(
     // Only Web chat reads these. The other conversation modes share names, never prompts.
     val messages: Map<String, String> = emptyMap(),
 ) {
+    val choices get() = (presets + custom).distinct()
+
     val valid get() = when (mode) {
         OpeningMode.RANDOM -> pool.isNotEmpty()
         OpeningMode.FIXED -> fixed != null
@@ -67,7 +69,7 @@ internal data class OpeningTopics(
         fixed = fixed?.takeUnless { it == topic }, hours = hours - topic, messages = messages - topic)
 
     fun rename(old: String, name: String): OpeningTopics {
-        require(old in custom && name !in presets && (name == old || name !in custom))
+        require(old in custom && (name == old || name !in choices))
         fun replace(value: String) = if (value == old) name else value
         return copy(custom = custom.map(::replace), pool = pool.map(::replace),
             fixed = fixed?.let(::replace), hours = hours.mapKeys { replace(it.key) },
@@ -75,8 +77,8 @@ internal data class OpeningTopics(
     }
 
     fun editCustom(original: String?, name: String, message: String, window: TopicHours): OpeningTopics {
-        require(name.isNotBlank() && name.length <= MAX_LENGTH && name !in presets)
-        require(name == original || name !in custom)
+        require(name.isNotBlank() && name.length <= MAX_LENGTH)
+        require(name == original || name !in choices)
         val next = if (original == null) copy(custom = custom + name).toggle(name) else rename(original, name)
         return next.copy(
             messages = if (message.isBlank()) next.messages - name else next.messages + (name to message.trim()),
@@ -148,9 +150,15 @@ internal data class OpeningTopics(
             if (raw == null) return OpeningTopics()
             return runCatching {
                 val json = JSONObject(raw)
-                // Presets may change between releases. Keep selections and hours by name.
-                val custom = json.getJSONArray("custom").strings().filterNot { it in presets }
-                require(custom.all { it.isNotBlank() && it.length <= MAX_LENGTH })
+                // A new preset may share a saved name. Keep its custom message editable
+                // and in the saved custom list even if a later build drops the preset.
+                val stored = json.getJSONArray("custom").strings()
+                require(stored.all { it.isNotBlank() && it.length <= MAX_LENGTH })
+                val messages = json.optJSONObject("messages")
+                val prompts = stored.mapNotNull { name ->
+                    (messages?.opt(name) as? String)?.takeIf { it.isNotBlank() }?.let { name to it }
+                }.toMap()
+                val custom = stored.filter { it !in presets || it in prompts }
                 val choices = presets + custom
                 val fixed = (json.opt("fixed") as? String)?.takeIf { it in choices }
                 val pool = json.getJSONArray("pool").strings().filter { it in choices }
@@ -159,10 +167,6 @@ internal data class OpeningTopics(
                     val pair = times.getJSONArray(topic)
                     TopicHours(LocalTime.parse(pair.getString(0)), LocalTime.parse(pair.getString(1)))
                 }
-                val messages = json.optJSONObject("messages")
-                val prompts = custom.mapNotNull { name ->
-                    (messages?.opt(name) as? String)?.takeIf { it.isNotBlank() }?.let { name to it }
-                }.toMap()
                 val saved = OpeningTopics(OpeningMode.valueOf(json.getString("mode")), pool, fixed, custom, hours, prompts)
                 if (saved.valid) saved else saved.copy(mode = OpeningMode.FREE)
             }.getOrElse { OpeningTopics() }

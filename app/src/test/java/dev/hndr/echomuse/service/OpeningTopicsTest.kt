@@ -156,6 +156,23 @@ class OpeningTopicsTest {
         }
     }
 
+    @Test fun customMessageWinsOverASameNamedPresetAndSurvivesSaving() {
+        val message = "架空の星座を一つ教えて。"
+        val previous = OpeningTopics(OpeningMode.FIXED, pool = listOf(night), fixed = night,
+            custom = listOf(night), messages = mapOf(night to message), hours = mapOf(night to TopicHours.DAY))
+        val loaded = OpeningTopics.decode(previous.encode())
+        assertEquals(1, loaded.choices.count { it == night })
+        assertEquals(message, loaded.messageAt(LocalTime.MIDNIGHT))
+        val saved = OpeningTopics.decode(loaded.encode())
+        assertEquals(previous, saved)
+        assertEquals(message, saved.copy(mode = OpeningMode.RANDOM).messageAt(LocalTime.NOON))
+        val edited = saved.editCustom(night, night, "星座の名前を考えて。", TopicHours.ALL)
+        assertEquals("星座の名前を考えて。", OpeningTopics.decode(edited.encode()).messageAt(LocalTime.NOON))
+        assertThrows(IllegalArgumentException::class.java) {
+            OpeningTopics().editCustom(null, night, message, TopicHours.ALL)
+        }
+    }
+
     @Test fun legacyTopicsAndUnknownMessageKeysAreSafe() {
         val old = """{"mode":"RANDOM","pool":["旅"],"custom":["旅"],"hours":{"旅":["18:00","05:00"]}}"""
         val restored = OpeningTopics.decode(old)

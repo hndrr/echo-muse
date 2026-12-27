@@ -6,7 +6,11 @@ import dev.hndr.echomuse.BuildConfig
 import java.util.UUID
 
 /** Both the foreground button and the resident wake listener read these settings. */
-internal class CallPreferences(val prefs: SharedPreferences, val available: Boolean) {
+internal class CallPreferences(
+    val prefs: SharedPreferences,
+    val available: Boolean,
+    private val topicImport: String = BuildConfig.TOPIC_IMPORT,
+) {
     constructor(context: Context) : this(preferences(context), available(context))
     val webSelected get() = available && prefs.getBoolean(ENABLED, false)
 
@@ -17,8 +21,8 @@ internal class CallPreferences(val prefs: SharedPreferences, val available: Bool
         val storage = "openingTopics.$key"
         val raw = prefs.getString(storage, null)
         // Only an explicitly built migration APK contains data for this one-time import.
-        if (BuildConfig.TOPIC_IMPORT.isNotEmpty() && raw != null && !prefs.getBoolean("importedTopics.$key", false)) {
-            val migrated = OpeningTopics.importPresets(raw, BuildConfig.TOPIC_IMPORT)
+        if (topicImport.isNotEmpty() && raw != null && !prefs.getBoolean("importedTopics.$key", false)) {
+            val migrated = OpeningTopics.importPresets(raw, topicImport)
             if (migrated != null) {
                 prefs.edit().putString(storage, migrated.encode()).putBoolean("importedTopics.$key", true).apply()
                 return migrated

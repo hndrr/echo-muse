@@ -185,8 +185,8 @@ internal class DuoSetup(
     }
 
     private fun topics() {
-        val custom = CallPreferences(context).optionsFor(owner, side = true).topics.custom
-        val options = listOf("Museにおまかせ", "＋ 話題を入力") + OpeningTopics.presets + custom
+        val names = CallPreferences(context).optionsFor(owner, side = true).topics.choices
+        val options = listOf("Museにおまかせ", "＋ 話題を入力") + names
         dialog = AlertDialog.Builder(context).setTitle("話題を選ぶ")
             .setItems(options.toTypedArray()) { _, i ->
                 if (i == 1) enterTopic() else {

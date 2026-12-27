@@ -75,11 +75,15 @@ internal class WebChatSettings(
         if (owner.isBlank()) return notify("先に Muse とペアリングしてください")
         val key = calls.destination(owner)
         val options = optionsFor(owner)
-        panel.show(options.topics, options.greet) { draft ->
+        panel.show(key, options.topics, options.greet) { draft ->
             if (key == calls.destination(owner) && EchoMuseRuntime.state.value.webChat == null) {
                 preferences.edit().putString("openingTopics.$key", draft.encode()).apply()
                 changed()
-            } else notify("送信先が変わったため、話題を保存しませんでした")
+                true
+            } else {
+                notify("話題を保存できませんでした。元の送信先で「話題」を開き直してください")
+                false
+            }
         }
     }
 
