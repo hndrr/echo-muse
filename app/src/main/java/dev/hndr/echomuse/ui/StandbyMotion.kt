@@ -3,26 +3,27 @@ package dev.hndr.echomuse.ui
 import android.animation.ValueAnimator
 import android.os.SystemClock
 import android.view.View
-import kotlin.math.abs
 import kotlin.random.Random
 
 internal class StandbyMotion(
+    private val layout: StandbyLayout,
     private val panel: View,
     private val lake: View,
     private val shade: View,
     private val portrait: View,
     private val circle: View,
     private val badges: View,
+    private val household: View,
     private val clock: View,
     private val talk: View,
-    private val icons: List<View>,
+    private val header: View,
 ) {
+    private var step = layout.Step(0f, false)
     private var left = false
     private var held = false
     private var nextWalk = 0L
     private var nextShift = 0L
     private var drift = 0
-    private var progress = 0f
     /** The badges take the outer side, so the circle leans toward the middle of the screen. */
     var badgesShown = false
         set(value) {
@@ -68,37 +69,47 @@ internal class StandbyMotion(
 
     private fun start(night: Boolean) {
         left = !left
-        val order = if (left) icons else icons.reversed()
         animator.duration = if (night) 4200 else 3200
         animator.removeAllUpdateListeners()
         animator.addUpdateListener {
             val t = it.animatedFraction
-            val x = if (left) t else 1f - t
-            val lift = (minOf(t, 1 - t) * 3.8f).coerceAtMost(1f)
-            val hop = if (night) 0f else kotlin.math.sin(t * Math.PI * 6).toFloat() * lift
-            lake.translationX = 55 - 110 * x
-            shade.alpha = x
-            portrait.move(-480 * x, 48 * lift + 12 * hop, 1 - .49f * lift, 3 * hop)
-            progress = x
+            step = layout.Step(if (left) t else 1f - t, night)
+            lake.translationX = 55 - 110 * step.slide
+            shade.alpha = step.slide
+            portrait.move(step.portraitX, step.portraitY, step.portraitScale, 3 * step.hop)
             placeCircle()
-            // Change corners while faded out, so that they never cross the face.
-            badges.translationX = if (x < .5f) 0f else -332f
-            badges.alpha = (abs(x - .5f) * 4 - 1).coerceIn(0f, 1f)
-            // A transparent view still takes taps.
+            // Change corners while faded out. A transparent view still takes taps.
+            badges.translationX = if (step.circleProgress < .5f) 0f else -layout.badgeLeft.toFloat()
+            badges.alpha = 1 - step.lift
             badges.visibility = if (badges.alpha > 0f) View.VISIBLE else View.INVISIBLE
-            clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
-            talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
-            order.forEachIndexed { i, icon ->
-                val u = ((t - .045f * i) / (1 - .045f * order.lastIndex)).coerceIn(0f, 1f)
-                icon.move(442 * (if (left) u else 1 - u), -14 * lift + 5 * hop,
-                    1 - .2f * lift, 6 * hop)
-            }
+            header.move(step.columnX, step.headerY, step.headerScale, 0f)
+            clock.move(step.columnX, step.clockY, step.clockScale, -1.5f * step.hop)
+            talk.move(step.columnX, step.actionsY, step.actionsScale, 0f)
         }
         animator.start()
     }
 
+    fun positionTitle(title: View, bannerVisible: Boolean) {
+        val fit = step.titleFit(title.height, badgesShown, bannerVisible)
+        title.translationY = fit.y
+        title.scaleX = fit.scale
+        title.scaleY = fit.scale
+    }
+
+    fun positionBanner(banner: View) {
+        banner.x = panel.translationX + step.bannerCenterX - banner.width / 2f
+        banner.y = panel.translationY + step.bannerCenterY - banner.height / 2f
+        banner.scaleX = step.bannerScale
+        banner.scaleY = step.bannerScale
+    }
+
     private fun placeCircle() {
-        circle.translationX = if (badgesShown) 56 * progress else 0f
+        val diameter = layout.diameter(badgesShown)
+        val space = layout.portraitWidth - diameter
+        circle.scaleX = diameter.toFloat() / layout.circleSize
+        circle.scaleY = circle.scaleX
+        circle.translationX = space * step.circleProgress
+        household.translationX = space * (step.circleProgress - .5f)
     }
 
     private fun View.move(x: Float, y: Float, scale: Float, angle: Float) {

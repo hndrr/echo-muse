@@ -88,7 +88,7 @@
     <string name="standby_action_unmute_top">本体上部のボタンでマイクをON</string>
     <string name="standby_action_tap_to_talk">タップして話す</string>
     <string name="standby_mic_off">マイクOFF</string>
-    <string name="standby_long_press_wifi">\n長押しでWi-Fi設定</string>
+    <string name="standby_long_press_wifi">長押しでWi-Fi設定</string>
 
     <string name="call_jump_latest">↓ 最新へ</string>
     <string name="call_barge_in">割り込む</string>

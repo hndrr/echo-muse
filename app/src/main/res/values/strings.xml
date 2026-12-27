@@ -89,7 +89,7 @@
     <string name="standby_action_unmute_top">Turn on mic with top button</string>
     <string name="standby_action_tap_to_talk">Tap to talk</string>
     <string name="standby_mic_off">Mic OFF</string>
-    <string name="standby_long_press_wifi">\nLong-press for Wi-Fi settings</string>
+    <string name="standby_long_press_wifi">Long-press for Wi-Fi settings</string>
 
     <string name="call_jump_latest">↓ Latest</string>
     <string name="call_barge_in">Interrupt</string>
