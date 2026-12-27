@@ -373,6 +373,7 @@ class MainActivity : Activity() {
     private var topicsButton: TextView? = null
     private lateinit var callSummary: TextView
     private var greetingButtons = emptyMap<Boolean, TextView>()
+    private var greetingPending: TextView? = null
     private var nudgeButtons = emptyMap<Int, TextView>()
     private var shortVoiceButtons = emptyMap<Boolean, TextView>()
     private var sendPauseButtons = emptyMap<Int, TextView>()
@@ -1452,6 +1453,10 @@ class MainActivity : Activity() {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }, MATCH_PARENT, 36)
             val greeting = invitationRow("開始時に話しかける")
+            greetingPending = label(getString(R.string.opening_greet_pending), 17).apply {
+                setTextColor(SettingsColors.muted)
+                greeting.addView(this)
+            }
             greetingButtons = listOf(false, true).associateWith { on ->
                 greeting.option(if (on) "オン" else "オフ") { chatSettings.greet(on) }
             }
@@ -2278,6 +2283,7 @@ class MainActivity : Activity() {
             }
             contentDescription = getString(R.string.opening_topic_button, text)
         }
+        greetingPending?.visibility = if (options.greetConfirmationPending) View.VISIBLE else View.GONE
         greetingButtons.forEach { (on, button) -> button.selectSetting(on == options.greet) }
         nudgeButtons.forEach { (seconds, button) -> button.selectSetting(seconds == options.nudgeSeconds) }
         shortVoiceButtons.forEach { (on, button) -> button.selectSetting(on == options.shortVoiceHint) }

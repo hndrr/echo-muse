@@ -152,8 +152,10 @@ internal class CallPreferences(
         val nudge = prefs.getInt("nudge.$owner.false", 0).takeIf { it == prefs.getInt("nudge.$owner.true", 0) }
         val pause = prefs.getInt("sendPauseMs", WebChatPause.DEFAULT_MS)
         val selected = topics(owner)
+        val confirmGreet = prefs.getBoolean("chat.$owner.confirmGreet", false)
         WebChatOptions(
-            greet = !selected.requiresReview && !prefs.getBoolean("chat.$owner.confirmGreet", false) &&
+            greetConfirmationPending = confirmGreet,
+            greet = !selected.requiresReview && !confirmGreet &&
                 prefs.getBoolean("chat.$owner.greet", legacyGreet(owner)),
             nudgeSeconds = prefs.getInt("chat.$owner.nudge", nudge ?: 0).takeIf { it in NUDGE_SECONDS } ?: 0,
             topics = selected,

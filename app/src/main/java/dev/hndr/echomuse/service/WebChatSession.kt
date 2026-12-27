@@ -27,6 +27,7 @@ internal data class WebChatOptions(
     val topics: OpeningTopics = OpeningTopics(),
     val shortVoiceHint: Boolean = false,
     val sendPauseMs: Int = WebChatPause.DEFAULT_MS,
+    val greetConfirmationPending: Boolean = false,
 )
 
 internal sealed interface ChatInput {

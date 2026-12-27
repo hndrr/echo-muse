@@ -229,6 +229,7 @@
     <string name="web_chat_event_too_large">The reply is too large. Check your Muse history before sending again.</string>
     <string name="web_chat_reply_error">Could not fetch the reply. Your message may already have been sent.</string>
     <string name="opening_message_skipped">The opening message was too long to send.</string>
+    <string name="opening_greet_pending">Awaiting confirmation</string>
     <string name="opening_topic_review">Review topics</string>
     <string name="opening_topic_review_first">Review and save your topics first.</string>
     <string name="opening_topic_save_title">Save these topics?</string>

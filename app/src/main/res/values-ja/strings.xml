@@ -228,6 +228,7 @@
     <string name="web_chat_event_too_large">受信データが長すぎます。再送する前に Muse の履歴を確認してください。</string>
     <string name="web_chat_reply_error">返信を取得できませんでした。送信済みの可能性があります。</string>
     <string name="opening_message_skipped">開始時の送信文が長すぎるため送信しませんでした。</string>
+    <string name="opening_greet_pending">再確認待ち</string>
     <string name="opening_topic_review">話題を確認してください</string>
     <string name="opening_topic_review_first">先に話題を確認して保存してください</string>
     <string name="opening_topic_save_title">今の話題で保存しますか？</string>

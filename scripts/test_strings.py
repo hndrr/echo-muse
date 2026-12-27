@@ -16,7 +16,7 @@ class LocalizedStringsTest(unittest.TestCase):
         for key in ("alarm_sound_choice", "web_call_summary", "note_test_prompt",
                     "note_test_result", "opening_topic_button", "duo_connection_error",
                     "note_test_muted", "web_chat_muted", "web_chat_event_too_large", "web_chat_reply_error",
-                    "opening_message_skipped", "opening_topic_review", "opening_topic_review_first",
+                    "opening_message_skipped", "opening_greet_pending", "opening_topic_review", "opening_topic_review_first",
                     "opening_topic_save_title", "opening_topic_save_warning", "opening_topic_other_warning",
                     "opening_topic_paused", "opening_topic_enabled", "opening_topic_disabled",
                     "opening_message_too_long", "opening_hide_keyboard"):

@@ -1,6 +1,8 @@
 package dev.hndr.echomuse.service
 
+import android.app.Activity
 import android.content.SharedPreferences
+import dev.hndr.echomuse.ui.WebChatSettings
 import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
@@ -334,10 +336,42 @@ class CallPreferencesTest {
         val saved = newCalls("").optionsFor("a")
         assertFalse(saved.topics.requiresReview)
         assertFalse(saved.topics.hasUnreadableLegacySelection)
+        assertTrue(saved.greetConfirmationPending)
         assertFalse(saved.greet)
         assertNull(WebChatSession("a", options = saved).openingMessage)
         calls.setGreet("a", true)
         assertTrue(newCalls("").optionsFor("a").greet)
+    }
+
+    @Test fun choosingOffWhilePausedClearsSavedConsentBeforeDowngrade() {
+        EchoMuseRuntime.attachStoreForTest(null, initialState = EchoMuseUiState(pairedOwnerKey = "a"))
+        try {
+            val free = OpeningTopics().encode()
+            val fixed = OpeningTopics(OpeningMode.FIXED, fixed = "映画や音楽").encode()
+            // The saved switch can also be on before the unreadable topic is replaced.
+            for (raw in listOf(free, fixed, previous)) {
+                values.clear()
+                values["chat.a.topics"] = raw
+                values["chat.a.greet"] = true
+                if (raw != previous) values["chat.a.confirmGreet"] = true
+                val calls = newCalls("")
+                val paused = calls.optionsFor("a")
+                assertFalse(paused.greet)
+                assertEquals(raw != previous, paused.greetConfirmationPending)
+                assertEquals(true, values["chat.a.greet"])
+                var changes = 0
+                val settings = WebChatSettings(Activity(), { error(it) }, calls) { changes++ }
+                settings.greet(false)
+                assertEquals(1, changes)
+                assertEquals(false, values["chat.a.greet"])
+                assertFalse(values.containsKey("chat.a.confirmGreet"))
+                val saved = newCalls("").optionsFor("a")
+                assertEquals(paused.copy(greetConfirmationPending = false), saved)
+                assertNull(WebChatSession("a", options = saved).openingMessage)
+            }
+        } finally {
+            EchoMuseRuntime.attachStoreForTest(null, initialState = EchoMuseUiState())
+        }
     }
 
     @Test fun ambiguousPreviouslySavedFallbackRequiresFreshConsentOnlyOnce() {
@@ -349,6 +383,7 @@ class CallPreferencesTest {
         assertFalse(newCalls("").optionsFor("a").greet)
         assertEquals(true, values["chat.a.greet"])
         val calls = newCalls("")
+        assertTrue(calls.optionsFor("a").greetConfirmationPending)
         assertFalse(calls.optionsFor("a").greet)
         calls.setGreet("a", true)
         assertTrue(newCalls("").optionsFor("a").greet)
