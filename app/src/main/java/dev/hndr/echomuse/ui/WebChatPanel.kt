@@ -164,7 +164,10 @@ internal class WebChatPanel(
     private var browser: ChatBrowser? = null
     private var timeout: Job? = null
     private var monitor: Job? = null
-    private var recording = false
+    var recording = false
+        private set
+    @Volatile var lastSpeech = 0L
+        private set
     private var response: Job? = null
     private var ready = session.testOnly
     private var turn = 0
@@ -340,6 +343,7 @@ internal class WebChatPanel(
                         ensureActive()
                         val frame = resampler.convert(raw)
                         val speech = detector.speech(frame)
+                        if (speech) lastSpeech = SystemClock.elapsedRealtime()
                         val wasRecording = note.recording
                         val wav = note.push(frame, speech)
                         if (!wasRecording && note.recording) withContext(Dispatchers.Main.immediate) {

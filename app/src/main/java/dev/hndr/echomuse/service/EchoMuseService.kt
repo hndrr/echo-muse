@@ -25,6 +25,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import dev.hndr.echomuse.household.clearHousehold
+import dev.hndr.echomuse.youtube.Playback
 import dev.hndr.echomuse.youtube.YouTubeLibrary
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -1133,13 +1134,34 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
     private var webWakeRetry: Job? = null
     private var wakeWebChat: WebChatSession? = null
     private val audioMaintenance = AudioMaintenance()
+    @Volatile private var youtubePlayback: Playback? = null
+    @Volatile internal var lastCallSpeech = 0L
+        private set
+
+    // Keep the claim until the iframe and its controls are gone. A paused iframe can
+    // be restarted by a tap without a device command. Never retain an Activity here.
+    @Synchronized
+    internal fun checkPlaybackAvailable() {
+        if (audioMaintenance.active()) throw CommandFailure("busy", "Audio maintenance in progress")
+    }
+
+    @Synchronized
+    internal fun openYouTube(item: Playback) {
+        checkPlaybackAvailable()
+        youtubePlayback = item
+    }
+
+    @Synchronized
+    internal fun closeYouTube(item: Playback) {
+        if (youtubePlayback === item) youtubePlayback = null
+    }
 
     // Serialize the idle check with every call entry point. Only the DUMP-protected
     // admin receiver can request this short reservation. A lost host must not block calls forever.
     @Synchronized
     internal fun audioMaintenance(action: String, id: String, now: Long = SystemClock.elapsedRealtime()): Boolean {
         val current = state.value
-        val idle = !current.wakeTuning && !isCallActive && closingCallJob?.isCompleted != false &&
+        val idle = youtubePlayback == null && !current.wakeTuning && !isCallActive && closingCallJob?.isCompleted != false &&
             closingDuo?.isCompleted != false && current.deployStatus() in setOf("listening", "muted", "disabled", "suspended")
         val ok = audioMaintenance.update(action, id, now, idle)
         if (ok && action == "acquire") {
@@ -1575,8 +1597,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                     track = createdTrack
                 }
 
-                val pcmSource = CallInput(preRollBuffer, muted = { _state.value.let { it.hardwareMicMuted || !it.hasMicPermission } }) { isCallGenActive(callGen) }
-
                 val silenceTimer = CallSilenceTimer { seconds ->
                     if (isCallGenActive(callGen)) {
                         updateStatus { if (isCallGenActive(callGen)) it.copy(hangupSeconds = seconds) else it }
@@ -1636,7 +1656,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                         currentCall = call
                     }
                     val reason = try {
-                        call.run(pcmSource, createdTrack)
+                        CallInput(
+                            preRollBuffer,
+                            muted = { _state.value.let { it.hardwareMicMuted || !it.hasMicPermission } },
+                            detectSpeech = { youtubePlayback != null && _state.value.callPhase == CallPhase.LISTENING },
+                            onSpeech = { lastCallSpeech = SystemClock.elapsedRealtime() },
+                        ) { isCallGenActive(callGen) }.use { call.run(it, createdTrack) }
                     } finally {
                         admissionSent = call.admissionSent
                     }
@@ -2421,6 +2446,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a $res
                     fun valid() = activeControlLink.get()?.session === session &&
                         store?.matchesPairing(ownerKey) == true && state.value.webChat?.household != true
                     if (!valid()) throw CommandFailure("unpaired", "Session changed")
+                    if (foregroundMedia == null && youtubePlayback != null) {
+                        throw CommandFailure("busy", "Player is leaving the foreground")
+                    }
                     foregroundMedia?.invoke(cmdName, params, ownerKey, ::valid)
                 }
                 if (result != null) return result

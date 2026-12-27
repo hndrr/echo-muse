@@ -54,6 +54,23 @@ class YouTubeTest {
         })
     }
 
+    @Test fun savedNamesThatLookLikeLinksStillRespectTheRequestedKind() {
+        val name = video.copy(title = "youtube.com/music")
+        assertEquals(name, resolveSelection(request(name.title), listOf(name)) { _, _ -> error("network") })
+        fails("invalid_params") {
+            resolveSelection(request(name.title, "playlist"), listOf(name)) { _, _ -> error("network") }
+        }
+    }
+
+    @Test fun cueDoesNotReplaceTheSavedPositionWithAnUnloadedZero() {
+        val item = Playback(playlist)
+        item.snapshot(JSONObject("""{"state":2,"seconds":42,"duration":188,"count":3,"index":1}"""))
+        item.snapshot(JSONObject("""{"state":5,"seconds":0,"duration":0,"count":3,"index":1}"""))
+        assertEquals(42, item.seconds)
+        assertEquals(188, item.duration)
+        assertFalse(item.play)
+    }
+
     @Test fun acceptsOnlyYouTubeLinksAndSelectsRequestedKind() {
         val url = "https://www.youtube.com/watch?v=aBc_1234-56&list=PLxx-123"
         assertEquals(video.id, youtubeLink(url, null)?.id)
@@ -117,16 +134,16 @@ class YouTubeTest {
         assertEquals(23, item.config().getInt("seconds"))
         assertEquals(1, item.config().getInt("index"))
         assertEquals("Song", item.title)
-        item.play = false
+        item.control("media.pause", attached = false)
         assertFalse(item.config().getBoolean("play"))
-        item.skip(1)
+        item.control("media.next", attached = false)
         assertEquals(2, item.index)
         assertEquals(0, item.seconds)
         assertTrue(item.play)
-        fails("unsupported") { item.skip(1) }
-        item.skip(-1)
+        fails("unsupported") { item.control("media.next", attached = false) }
+        item.control("media.previous", attached = false)
         assertEquals(1, item.index)
-        fails("unsupported") { Playback(video).skip(-1) }
+        fails("unsupported") { Playback(video).control("media.previous", attached = false) }
         item.snapshot(JSONObject("""{"state":-1,"blocked":true}"""))
         assertFalse(item.play)
         assertEquals("blocked", item.state)

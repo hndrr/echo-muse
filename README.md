@@ -21,9 +21,11 @@ LineageOS 18.1 を搭載した Amazon Echo Show 5（第2世代 / `C76N8S` / `cro
 
 「Hey Muse」と呼びかけ、「朝のジャズをかけて」「プレイリストの散歩を流して」などと頼みます。登録名があればそちらを優先し、なければ YouTube の公開検索の先頭候補を開きます。個人の非公開リストにはログインできません。「一時停止」「再開」「次の曲」「前の曲」「YouTube を閉じて」にも対応します。前後への移動はプレイリスト内で使えます。
 
-Muse の返答が終わると会話を終了し、画面中央の公式プレーヤーで再生を試みます。動画右側の黒い余白の下部には、待受と同じ Muse のアバターが表示されます。アニメーションがない場合は、登録済みの静止画を使います。
+再生を頼むと、Muse の返答後に約1.5秒間発話がなければ会話を終え、画面中央の公式プレーヤーで再生を試みます。続けて話している間や Web チャットが録音している間は待ちます。動画右側の黒い余白の下部には、待受と同じ Muse のアバターが表示されます。アニメーションがない場合は、登録済みの静止画を使います。
 
-WebView が自動再生を制限した場合は「再生」を押してください。動画の埋め込み制限や端末環境によっては再生できません。[動作の詳細とデータの扱い](docs/muse-protocol-scope.md#youtube)
+動画を見ているときに呼びかけると、会話中は動画と音声を止め、会話後に曲と再生位置を復元します。「一時停止」と頼んだ場合は停止したまま戻ります。アラームが鳴ったときやアプリがバックグラウンドに移ったときは、プレーヤーを閉じます。
+
+WebView が自動再生を制限した場合は「再生」を押してください。埋め込みが制限された動画でも、プレイリストの曲順が分かれば前後の曲へ移動できます。[動作の詳細とデータの扱い](docs/muse-protocol-scope.md#youtube)
 
 ## Bluetooth ヘッドフォンで聴く
 
@@ -108,6 +110,7 @@ Webチャットの画面を Debug 版に同梱するため、Node.js 22.13 以�
 ```powershell
 npm --prefix web ci --ignore-scripts
 npm --prefix web run build
+npm --prefix web test
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 adb shell am start -n dev.hndr.echomuse/.ui.MainActivity

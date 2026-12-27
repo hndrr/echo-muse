@@ -4,6 +4,7 @@ import android.Manifest
 import dev.hndr.echomuse.R
 import dev.hndr.echomuse.alarm.DeviceAlarms
 import dev.hndr.echomuse.audio.WebChatPause
+import dev.hndr.echomuse.youtube.PlaybackHandoff
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
@@ -434,7 +435,7 @@ class MainActivity : Activity() {
         uiScope.launch {
             DeviceAlarms.get(this@MainActivity).alarms.collect { alarms ->
                 if (alarms.any { it.ringingSince != null }) {
-                    youtube.close()
+                    youtube.dismiss()
                     updates?.interrupt()
                     if (weatherPanel.isShown) weatherPanel.close()
                     if (calendarPanel.isShown) calendarPanel.close()
@@ -452,7 +453,10 @@ class MainActivity : Activity() {
             EchoMuseRuntime.micMessages.collect { if (resumed) showCommandResult(it) }
         }
         uiScope.launch {
-            EchoMuseRuntime.alarmPreview.collect { youtube.close(); alarmPanel.previewRinging() }
+            EchoMuseRuntime.alarmPreview.collect {
+                youtube.dismiss()
+                alarmPanel.previewRinging()
+            }
         }
         if (intent.action == DeviceAlarms.SHOW_ALARMS) alarmPanel.showList()
         clockJob = uiScope.launch {
@@ -476,7 +480,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent?.action == DeviceAlarms.SHOW_ALARMS) {
-            youtube.close()
+            youtube.dismiss()
             alarmPanel.showList()
         }
         ensureScreenUnlockedAndAwake()
@@ -497,6 +501,8 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         // A singleTask wake intent also pauses the visible Activity. Only stop on exit.
+        playbackHandoff?.cancel()
+        youtube.close()
         household.shutdown()
         EchoMuseRuntime.leaveWebChatScreen()
         weatherPanel.stop()
@@ -635,8 +641,11 @@ class MainActivity : Activity() {
     private suspend fun handleMedia(
         name: String, params: JSONObject, owner: String, paired: () -> Boolean,
     ): JSONObject? {
-        if (name.startsWith("media.") && !youtube.hasPlayer) return null
         val runtime = EchoMuseRuntime
+        if (name == "youtube.play" || name == "media.play" || name == "media.next" || name == "media.previous") {
+            runtime.checkPlaybackAvailable()
+        }
+        if (name.startsWith("media.") && !youtube.hasPlayer) return null
         val chat = runtime.state.value.webChat
         val call = runtime.callGeneration
         fun available(): Boolean {
@@ -655,16 +664,15 @@ class MainActivity : Activity() {
         if (youtube.hasPlayer && (chat != null || call != 0L)) {
             // Wait for the reply to finish. Never hang up a later conversation.
             playbackHandoff = uiScope.launch {
-                var quietSince = 0L
+                val handoff = PlaybackHandoff()
                 while (isActive && youtube.hasPlayer && runtime.state.value.webChat === chat &&
                     runtime.callGeneration == call && runtime.state.value.pairedOwnerKey == owner) {
-                    val listening = if (chat != null) webPanel?.phase in setOf("listening", "error")
+                    val panel = webPanel?.takeIf { it.session === chat }
+                    val listening = if (chat != null) panel?.phase == "listening" || panel?.phase == "error"
                         else runtime.state.value.callPhase == CallPhase.LISTENING
-                    val now = SystemClock.elapsedRealtime()
-                    if (!listening) quietSince = 0L
-                    else if (quietSince == 0L) quietSince = now
-                    else if (now - quietSince >= 1500) {
-                        if (chat != null) runtime.endWebChat(chat) else runtime.hangupCall("youtube")
+                    if (handoff.ready(SystemClock.elapsedRealtime(), resumed && listening,
+                            panel?.recording == true, panel?.lastSpeech ?: runtime.lastCallSpeech)) {
+                        if (chat != null) runtime.endWebChat(chat) else runtime.hangupCall("youtube", expectedCall = call)
                         break
                     }
                     delay(100)
@@ -677,7 +685,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (alarmPanel.back()) return
-        if (youtube.isShown) return youtube.back()
+        if (youtube.isShown) return youtube.dismiss()
         if (household.back()) return
         if (calendarPanel.isShown) {
             calendarPanel.close()
@@ -740,15 +748,14 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
         EchoMuseRuntime.foregroundMedia = null
-        playbackHandoff?.cancel()
-        youtube.close()
+        youtube.detachPlayer()
         calendarPanel.clearContent()
         alarmPanel.stopPreview()
         bluetoothAudio.cancelTest()
         if (EchoMuseRuntime.state.value.wakeTuning) EchoMuseRuntime.endWakeTuning()
         EchoMuseRuntime.commandPermissions.openSettings = null
-        resumed = false
         super.onPause()
         walk.stop()
         releaseClip()
@@ -1473,10 +1480,10 @@ class MainActivity : Activity() {
         }
         entry.place(callSummary, 150, 0, 706, 76)
         settingsEntry(getString(R.string.settings_bluetooth), 192, width = 430).setOnClickListener { openBluetoothAudio() }
-        settingsEntry("YouTube", 192, 490, 430).setOnClickListener {
+        settingsEntry(getString(R.string.youtube_title), 192, 490, 430).setOnClickListener {
             val st = EchoMuseRuntime.state.value
             if (st.pairedOwnerKey.isBlank() || !st.isPaired || st.effectiveStage != ScreenStage.STANDBY) {
-                showCommandResult("先に Muse を登録してください。")
+                showCommandResult(getString(R.string.youtube_pair))
             } else {
                 overlay.visibility = View.GONE
                 youtube.showLibrary(st.pairedOwnerKey)
@@ -2071,7 +2078,7 @@ class MainActivity : Activity() {
         // Live H.264 and avatar clips share the hardware decoder, so release the clip first.
         if (stage == ScreenStage.SETUP || (stage == ScreenStage.CALL && st.videoCallEnabled)) releaseClip()
         ensureStillBitmapLoaded(st.avatarAssets)
-        val player = youtube.bind(st, ::avatarVideo)
+        val player = youtube.bind(st, resumed, ::avatarVideo)
 
         when (stage) {
             ScreenStage.STANDBY -> when {

@@ -15,6 +15,7 @@ import android.widget.SeekBar
 import dev.hndr.echomuse.R
 import dev.hndr.echomuse.youtube.Kind
 import dev.hndr.echomuse.youtube.Playback
+import dev.hndr.echomuse.youtube.PlayerAction
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -44,14 +45,14 @@ internal class YouTubeLayout(canvasHeight: Int) {
 }
 
 internal class YouTubeScreen(
-    context: Context, private val item: Playback, val avatarVideo: TextureView, canvasHeight: Int, exit: () -> Unit,
+    context: Context, val item: Playback, val avatarVideo: TextureView, canvasHeight: Int, exit: () -> Unit,
 ) : FrameLayout(context) {
     private val frame = YouTubeFrame(context)
     val avatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val message = context.label("", 23).apply { visibility = GONE }
     private val clock = context.label("", 21).apply { setTextColor(0xFFCDD2DB.toInt()) }
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val volume = slider("音量", Color.WHITE).apply {
+    private val volume = slider(context.getString(R.string.youtube_volume), Color.WHITE).apply {
         max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         setOnSeekBarChangeListener(object : Changes() {
             override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
@@ -63,31 +64,38 @@ internal class YouTubeScreen(
     private val detail = line("", 16).apply { setTextColor(0xFFB5C3DA.toInt()) }
     private val elapsed = context.label("", 16)
     private val duration = context.label("", 16)
-    private val seek = slider("再生位置", mint).apply {
+    private var dragging = false
+    private val seek = slider(context.getString(R.string.youtube_position), mint).apply {
         setOnSeekBarChangeListener(object : Changes() {
+            override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
             override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
-                if (user) elapsed.text = format(value)
+                if (!user) return
+                elapsed.text = format(value)
+                if (!dragging) seekTo(value)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
-                item.seconds = bar.progress
-                frame.seek(bar.progress)
+                dragging = false
+                seekTo(bar.progress)
             }
         })
     }
-    private var failed = false
-    private val toggle = context.mediaIcon(R.drawable.ic_player_play, "再生", 18, mint) {
-        if (failed) {
-            item.play = true
-            start()
-        } else {
-            item.play = !item.play
-            frame.toggle(item.play)
-        }
+
+    private fun seekTo(seconds: Int) {
+        item.seconds = seconds
+        frame.seek(seconds)
+    }
+
+    private val toggle = context.mediaIcon(R.drawable.ic_player_play, context.getString(R.string.youtube_play), 18, mint) {
+        transport(if (item.play) "media.pause" else "media.play")
     }.apply { setColorFilter(ink) }
-    private val previous = context.mediaIcon(R.drawable.ic_player_skip, "前の曲", 14) {
-        frame.skip(-1)
+    private val previous = context.mediaIcon(R.drawable.ic_player_skip, context.getString(R.string.youtube_previous), 14) {
+        transport("media.previous")
     }.apply { scaleX = -1f }
-    private val next = context.mediaIcon(R.drawable.ic_player_skip, "次の曲", 14) { frame.skip(1) }
+    private val next = context.mediaIcon(R.drawable.ic_player_skip, context.getString(R.string.youtube_next), 14) { transport("media.next") }
+
+    private fun transport(name: String) {
+        item.control(name, attached = true)?.let(::control)
+    }
 
     private fun line(value: String, size: Int) = context.label(value, size, size > 20).apply {
         isSingleLine = true
@@ -118,7 +126,7 @@ internal class YouTubeScreen(
             place(frame, sideWidth, 0, videoWidth, videoHeight)
             place(message, sideWidth, 0, videoWidth, videoHeight)
             place(clock, sideWidth / 2 - 32, 12, 64, 52)
-            place(context.mediaIcon(R.drawable.ic_close, "YouTube を閉じる", 10, 0x26FFFFFF, exit),
+            place(context.mediaIcon(R.drawable.ic_close, context.getString(R.string.youtube_close), 10, 0x26FFFFFF, exit),
                 960 - sideWidth / 2 - 26, 12, 52, 52)
             place(avatarImage, avatarLeft, avatarTop, avatarSize, avatarSize)
             place(avatarVideo, avatarLeft, avatarTop, avatarSize, avatarSize)
@@ -149,9 +157,10 @@ internal class YouTubeScreen(
     private fun format(value: Int) = "%d:%02d".format(Locale.ROOT, value / 60, value % 60)
 
     fun start() {
-        failed = false
+        if (item.error != 0) return update(item.error)
+        frame.close()
         message.visibility = GONE
-        detail.text = "YouTube  ·  接続中…"
+        detail.text = context.getString(R.string.youtube_connecting)
         toggle.enabled(false)
         previous.enabled(false)
         next.enabled(false)
@@ -159,13 +168,20 @@ internal class YouTubeScreen(
         frame.post { if (isShown) frame.open(item, ::update) }
     }
 
-    fun control(name: String) {
-        when (name) {
-            "media.pause" -> frame.toggle(false)
-            "media.play" -> if (failed) start() else frame.toggle(true)
-            "media.next" -> frame.skip(1)
-            "media.previous" -> frame.skip(-1)
+    fun control(action: PlayerAction) {
+        when (if (frame.ready) action else PlayerAction.OPEN) {
+            PlayerAction.PAUSE -> frame.toggle(false)
+            PlayerAction.PLAY -> frame.toggle(true)
+            PlayerAction.NEXT -> frame.skip(1)
+            PlayerAction.PREVIOUS -> frame.skip(-1)
+            PlayerAction.OPEN -> return start()
         }
+        updateSkipButtons()
+    }
+
+    private fun updateSkipButtons() {
+        previous.enabled(item.canSkip(-1))
+        next.enabled(item.canSkip(1))
     }
 
     private fun View.enabled(value: Boolean) {
@@ -174,45 +190,41 @@ internal class YouTubeScreen(
     }
 
     private fun update(error: Int) {
+        title.text = item.title
+        updateSkipButtons()
         if (error != 0) {
-            failed = true
-            item.failed()
-            previous.enabled(false)
-            next.enabled(false)
+            item.failed(error)
             seek.isEnabled = false
             toggle.enabled(true)
-            toggle.contentDescription = "再試行"
+            toggle.contentDescription = context.getString(R.string.youtube_retry)
             toggle.setImageResource(R.drawable.ic_player_replay)
-            detail.text = "YouTube  ·  再生できません"
+            detail.text = context.getString(R.string.youtube_failed)
             // Only replace the video area after its iframe has been destroyed.
             message.visibility = VISIBLE
             message.text = when (error) {
-                -1 -> "接続できません。通信を確認してください"
-                -2 -> "Android System WebView を更新してください"
-                100 -> "動画が非公開、または削除されています"
-                101, 150 -> "この動画は埋め込み再生できません"
-                153 -> "YouTube がアプリを識別できません（153）"
-                else -> "再生できませんでした（$error）"
+                -1 -> context.getString(R.string.youtube_offline)
+                -2 -> context.getString(R.string.youtube_webview)
+                100 -> context.getString(R.string.youtube_private)
+                101, 150 -> context.getString(R.string.youtube_restricted)
+                153 -> context.getString(R.string.youtube_identity)
+                else -> context.getString(R.string.youtube_error, error)
             }
             return
         }
-        title.text = item.title
         val list = item.selection.kind == Kind.PLAYLIST && item.count > 0
         val source = if (list) (item.index + 1).toString() + " / " + item.count + "  ·  " + item.selection.title
             else item.selection.channel
         detail.text = when (item.state) {
-            "blocked" -> "再生を押してください"
-            "paused" -> "一時停止中  ·  YouTube"
-            "ended" -> "再生終了  ·  YouTube"
-            "buffering" -> "YouTube  ·  読み込み中…"
-            else -> if (source.isBlank()) "YouTube" else "YouTube  ·  $source"
+            "blocked" -> context.getString(R.string.youtube_blocked)
+            "paused" -> context.getString(R.string.youtube_paused)
+            "ended" -> context.getString(R.string.youtube_ended)
+            "buffering" -> context.getString(R.string.youtube_buffering)
+            else -> if (source.isBlank()) context.getString(R.string.youtube_title) else context.getString(R.string.youtube_source, source)
         }
         toggle.enabled(true)
-        toggle.contentDescription = if (item.play) "一時停止" else "再生"
+        toggle.contentDescription = context.getString(if (item.play) R.string.youtube_pause else R.string.youtube_play)
         toggle.setImageResource(if (item.play) R.drawable.ic_player_pause else R.drawable.ic_player_play)
-        previous.enabled(list && item.index > 0)
-        next.enabled(list && item.index + 1 < item.count)
-        if (!seek.isPressed) {
+        if (!dragging) {
             seek.isEnabled = item.duration > 0
             seek.max = item.duration
             seek.progress = item.seconds

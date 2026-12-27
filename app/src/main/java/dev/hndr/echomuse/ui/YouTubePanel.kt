@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.hndr.echomuse.R
+import dev.hndr.echomuse.service.EchoMuseRuntime
 import dev.hndr.echomuse.service.EchoMuseUiState
 import dev.hndr.echomuse.service.ScreenStage
 import dev.hndr.echomuse.youtube.Playback
@@ -69,29 +70,38 @@ internal class YouTubePanel(
         generation++
         clearScreen()
         owner = ""
+        playing?.let(EchoMuseRuntime::closeYouTube)
         playing = null
     }
 
-    fun back() {
+    fun detachPlayer() {
+        val item = playing ?: return close()
+        if (screen != null) {
+            clearScreen()
+            item.detached()
+        }
+    }
+
+    fun dismiss() {
         close()
         changed()
     }
 
     fun clock(value: String) { screen?.tick(value) }
 
-    fun bind(st: EchoMuseUiState, createVideo: () -> TextureView): YouTubeScreen? {
+    fun bind(st: EchoMuseUiState, resumed: Boolean, createVideo: () -> TextureView): YouTubeScreen? {
         if (!active) return null
         if (!st.isPaired || owner != st.pairedOwnerKey || st.effectiveStage == ScreenStage.SETUP ||
             st.suspendedVmId != null || st.wakePauseId != null || st.webChat?.household == true) {
             close()
             return null
         }
-        if (st.effectiveStage.isConversation) {
-            if (playing == null) close() else if (screen != null) clearScreen()
+        if (!resumed || st.effectiveStage.isConversation) {
+            detachPlayer()
             return null
         }
         val item = playing ?: return null
-        return screen ?: YouTubeScreen(context, item, createVideo(), canvasHeight, ::back).also { view ->
+        return screen ?: YouTubeScreen(context, item, createVideo(), canvasHeight, ::dismiss).also { view ->
             visibility = VISIBLE
             screen = view
             place(view, 0, 0, 960, canvasHeight)
@@ -102,8 +112,7 @@ internal class YouTubePanel(
     /** Called on the main dispatcher. Recheck the pairing, foreground and request after network I/O. */
     suspend fun command(name: String, params: JSONObject, key: String, valid: () -> Boolean): JSONObject? {
         if (name == "youtube.close") {
-            close()
-            changed()
+            dismiss()
             return JSONObject().put("result", "closed")
         }
         if (name == "youtube.play") {
@@ -119,26 +128,25 @@ internal class YouTubePanel(
         } else {
             val item = playing ?: return null
             if (owner != key) throw CommandFailure("unpaired", "Pairing changed")
-            when (name) {
-                "media.now_playing" -> return JSONObject().put("package", context.packageName)
-                    .put("state", item.state).put("title", item.title).put("artist", item.selection.channel)
-                "media.play" -> item.play = true
-                "media.pause" -> item.play = false
-                "media.next" -> item.skip(1)
-                "media.previous" -> item.skip(-1)
-                else -> return null
-            }
+            if (name == "media.now_playing") return JSONObject().put("package", context.packageName)
+                .put("state", item.state).put("title", item.title).put("artist", item.selection.channel)
+            val action = item.control(name, attached = screen != null) ?: return null
             generation++
-            screen?.control(name)
+            screen?.control(action)
         }
         return JSONObject().put("result", "queued").put("player", "YouTube")
     }
 
     private fun select(key: String, item: Selection) {
+        val title = item.title.ifBlank {
+            context.getString(R.string.youtube_link_title, context.getString(item.kind.label), item.id)
+        }
+        val playback = Playback(item.copy(title = title))
+        EchoMuseRuntime.openYouTube(playback) // Recheck after search, including selections from Settings.
         generation++
         clearScreen()
         owner = key
-        playing = Playback(item)
+        playing = playback
         changed()
     }
 
@@ -165,29 +173,29 @@ internal class YouTubePanel(
         fun heading(title: String, size: Int) = context.label(title, size, true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }
-        place(heading("YouTube", 32), 40, 22, 300, 52)
-        place(context.mediaIcon(R.drawable.ic_close, "閉じる", 10, 0x45041223, ::back), 872, 22, 52, 52)
-        place(heading("「Hey Muse、朝のジャズをかけて」", 27), 28, 102, 680, 50)
-        status = context.label(if (ready) "曲名や公開プレイリスト名で検索できます" else
-            "検索キーを設定するか、リンクに呼び名を付けて登録します", 18).apply {
+        place(heading(context.getString(R.string.youtube_title), 32), 40, 22, 300, 52)
+        place(context.mediaIcon(R.drawable.ic_close, context.getString(R.string.cd_close), 10, 0x45041223, ::dismiss), 872, 22, 52, 52)
+        place(heading(context.getString(R.string.youtube_example), 27), 28, 102, 680, 50)
+        status = context.label(if (ready) context.getString(R.string.youtube_ready) else
+            context.getString(R.string.youtube_setup), 18).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(0xFFD3DFED.toInt())
             place(this, 40, 147, 670, 54)
         }
-        place(context.label("リンクを登録", 20, true).apply {
+        place(context.label(context.getString(R.string.youtube_add_link), 20, true).apply {
             setTextColor(ink)
             background = roundedBg(mint, 30f)
             setOnClickListener { addLink() }
         }, 40, 216, 184, 56)
-        place(context.label(if (ready) "検索キーを変更" else "検索キーを設定", 19, true).apply {
+        place(context.label(if (ready) context.getString(R.string.youtube_change_key) else context.getString(R.string.youtube_set_key), 19, true).apply {
             background = roundedBg(0x570B1427, 30f, 0x65FFFFFF, 1)
             setOnClickListener { editKey() }
         }, 240, 216, 194, 56)
 
         val saved = library.saved()
-        place(heading("保存した名前", 21), 40, 308, 315, 42)
+        place(heading(context.getString(R.string.youtube_saved), 21), 40, 308, 315, 42)
         if (saved.isEmpty()) {
-            place(context.label("登録した動画やプレイリストがここに表示されます", 18).apply {
+            place(context.label(context.getString(R.string.youtube_empty), 18).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 setTextColor(0xFFB5C7DD.toInt())
             }, 40, 361, 710, 50)
@@ -196,7 +204,14 @@ internal class YouTubePanel(
             saved.forEach { item ->
                 val row = FrameLayout(context).apply {
                     background = roundedBg(0xFF1D2A40.toInt(), 16f)
-                    setOnClickListener { select(owner, item) }
+                    setOnClickListener {
+                        try {
+                            select(owner, item)
+                        } catch (e: CommandFailure) {
+                            if (e.code != "busy") throw e
+                            status?.setText(R.string.youtube_maintenance)
+                        }
+                    }
                 }
                 row.place(ImageView(context).apply {
                     setImageResource(R.drawable.ic_player_play)
@@ -206,20 +221,20 @@ internal class YouTubePanel(
                     isSingleLine = true
                     ellipsize = TextUtils.TruncateAt.END
                 }, 54, 7, 172, 30)
-                row.place(heading(item.kind.label, 14).apply { setTextColor(0xFFB5C7DD.toInt()) }, 54, 35, 172, 27)
-                row.place(context.mediaIcon(R.drawable.ic_more, "登録を管理", 14) {
-                    dialog = AlertDialog.Builder(context).setMessage("「" + item.title + "」を一覧から削除しますか？")
-                        .setPositiveButton("削除") { _, _ -> library.remove(item.title); showLibrary(owner) }
-                        .setNegativeButton("キャンセル", null).showWithTouchSounds()
+                row.place(heading(context.getString(item.kind.label), 14).apply { setTextColor(0xFFB5C7DD.toInt()) }, 54, 35, 172, 27)
+                row.place(context.mediaIcon(R.drawable.ic_more, context.getString(R.string.youtube_manage), 14) {
+                    dialog = AlertDialog.Builder(context).setMessage(context.getString(R.string.youtube_remove, item.title))
+                        .setPositiveButton(R.string.youtube_delete) { _, _ -> library.remove(item.title); showLibrary(owner) }
+                        .setNegativeButton(R.string.dialog_cancel, null).showWithTouchSounds()
                 }, 228, 7, 54, 54)
                 list.addView(row, LinearLayout.LayoutParams(282, 68).apply { marginEnd = 16 })
             }
             place(HorizontalScrollView(context).apply { addView(list) }, 40, 355, 890, 74)
         }
-        place(context.label("YouTube 利用規約", 15).apply {
+        place(context.label(context.getString(R.string.youtube_terms), 15).apply {
             setOnClickListener { link("https://www.youtube.com/t/terms") }
         }, 571, 430, 157, 48)
-        place(context.label("Google プライバシー", 15).apply {
+        place(context.label(context.getString(R.string.youtube_privacy), 15).apply {
             setOnClickListener { link("https://policies.google.com/privacy") }
         }, 735, 430, 180, 48)
     }
@@ -250,12 +265,12 @@ internal class YouTubePanel(
     }
 
     private fun editKey() {
-        val key = field("API キー", 160, true)
-        val builder = AlertDialog.Builder(context).setTitle("YouTube 検索")
-            .setMessage("YouTube Data API v3 のキーを端末に保存します。検索語は Google に送られます。")
+        val key = field(context.getString(R.string.youtube_key), 160, true)
+        val builder = AlertDialog.Builder(context).setTitle(R.string.youtube_search)
+            .setMessage(R.string.youtube_key_info)
             .setView(form(key))
-            .setPositiveButton("保存", null).setNegativeButton("キャンセル", null)
-        if (library.apiKey.isNotEmpty()) builder.setNeutralButton("キーを削除") { _, _ ->
+            .setPositiveButton(R.string.dialog_save, null).setNegativeButton(R.string.dialog_cancel, null)
+        if (library.apiKey.isNotEmpty()) builder.setNeutralButton(R.string.youtube_delete_key) { _, _ ->
             library.apiKey = ""
             showLibrary(owner)
         }
@@ -264,7 +279,7 @@ internal class YouTubePanel(
         modal.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val value = key.text.toString().trim()
             if (!value.matches(Regex("[a-zA-Z0-9_-]{20,160}"))) {
-                key.error = "API キーの形式を確認してください"
+                key.error = context.getString(R.string.youtube_invalid_key)
             } else {
                 library.apiKey = value
                 showLibrary(owner)
@@ -273,11 +288,11 @@ internal class YouTubePanel(
     }
 
     private fun addLink() {
-        val url = field("YouTube の動画・プレイリストの URL", 2000)
-        val name = field("声で呼び出す名前（例　朝のジャズ）", 60)
-        val modal = AlertDialog.Builder(context).setTitle("リンクを登録")
-            .setView(form(url, name)).setPositiveButton("登録", null)
-            .setNegativeButton("キャンセル", null).showWithTouchSounds()
+        val url = field(context.getString(R.string.youtube_url), 2000)
+        val name = field(context.getString(R.string.youtube_name), 60)
+        val modal = AlertDialog.Builder(context).setTitle(R.string.youtube_add_link)
+            .setView(form(url, name)).setPositiveButton(R.string.youtube_save_link, null)
+            .setNegativeButton(R.string.dialog_cancel, null).showWithTouchSounds()
         dialog = modal
         modal.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val item = try {
@@ -285,9 +300,9 @@ internal class YouTubePanel(
             } catch (_: CommandFailure) { null }
             val alias = name.text.toString().trim()
             when {
-                item == null -> url.error = "YouTube の共有リンクを確認してください"
-                alias.isEmpty() || alias.contains("://") -> name.error = "呼び名を入力してください"
-                library.saved().any { aliasKey(it.title) == aliasKey(alias) } -> name.error = "登録済みの名前です"
+                item == null -> url.error = context.getString(R.string.youtube_invalid_url)
+                alias.isEmpty() || alias.contains("://") -> name.error = context.getString(R.string.youtube_invalid_name)
+                library.saved().any { aliasKey(it.title) == aliasKey(alias) } -> name.error = context.getString(R.string.youtube_duplicate)
                 else -> {
                     library.save(item, alias)
                     showLibrary(owner)

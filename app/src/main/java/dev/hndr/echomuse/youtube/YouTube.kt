@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.youtube
 
+import dev.hndr.echomuse.R
 import jp.nuits.muse.protocol.CommandFailure
 import org.json.JSONException
 import org.json.JSONObject
@@ -11,8 +12,8 @@ import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
 
-internal enum class Kind(val wire: String, val label: String) {
-    VIDEO("video", "動画"), PLAYLIST("playlist", "プレイリスト");
+internal enum class Kind(val wire: String, val label: Int) {
+    VIDEO("video", R.string.youtube_video), PLAYLIST("playlist", R.string.youtube_playlist);
 
     fun valid(id: String) = when (this) {
         VIDEO -> id.matches(Regex("[a-zA-Z0-9_-]{11}"))
@@ -50,7 +51,7 @@ internal fun youtubeLink(text: String, requested: Kind?): Selection? {
     val kind = requested ?: if (video == null) Kind.PLAYLIST else Kind.VIDEO
     val id = (if (kind == Kind.VIDEO) video else args["list"]) ?: invalid()
     if (!kind.valid(id)) invalid()
-    return Selection(kind, id, kind.label + " · " + id)
+    return Selection(kind, id, "")
 }
 
 internal fun resolveSelection(
@@ -66,10 +67,11 @@ internal fun resolveSelection(
         "playlist" -> Kind.PLAYLIST
         else -> throw CommandFailure("invalid_params", "type must be video or playlist")
     }
+    val alias = aliasKey(query)
+    saved.firstOrNull { (requested == null || requested == it.kind) && alias == aliasKey(it.title) }?.let { return it }
     youtubeLink(query, requested)?.let { return it }
     if (query.length > 200) throw CommandFailure("invalid_params", "検索語は200文字以内で指定してください。")
-    return saved.firstOrNull { (requested == null || requested == it.kind) && aliasKey(query) == aliasKey(it.title) }
-        ?: search(query, requested ?: Kind.VIDEO)
+    return search(query, requested ?: Kind.VIDEO)
 }
 
 /** Public search only. The key is sent to the Data API, never to the WebView or Muse. */

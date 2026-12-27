@@ -48,6 +48,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.hndr.echomuse"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 30
         targetSdk = 34
         versionCode = 1
@@ -159,6 +160,7 @@ dependencies {
     implementation("com.github.nuitsjp.muse-gadget-android:wakeword:$museGadgetSdkVersion")
     implementation("com.github.gkonovalov.android-vad:webrtc:2.0.10")
 
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("org.json:json:20240303")

@@ -16,6 +16,8 @@ import org.json.JSONObject
 /** The WebView has no native JS bridge. Its only input is a validated playback configuration. */
 internal class YouTubeFrame(context: Context) : FrameLayout(context) {
     private var browser: WebView? = null
+    var ready = false
+        private set
     private var poll: Runnable? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -72,9 +74,10 @@ internal class YouTubeFrame(context: Context) : FrameLayout(context) {
                     val data = runCatching { JSONObject(raw) }.getOrNull()
                     val error = data?.optInt("error", 0) ?: 0
                     val ready = data?.optBoolean("ready") == true
-                    if (data != null && ready && error == 0) {
+                    if (data != null && ready) {
+                        this@YouTubeFrame.ready = true
                         item.snapshot(data)
-                        changed(0)
+                        if (error == 0) changed(0)
                     }
                     waiting = if (!ready || item.state == "buffering") waiting + 1 else 0
                     if (error != 0 || waiting >= 40) {
@@ -103,6 +106,7 @@ internal class YouTubeFrame(context: Context) : FrameLayout(context) {
     }
 
     fun close() {
+        ready = false
         poll?.let { removeCallbacks(it) }
         poll = null
         val view = browser ?: return

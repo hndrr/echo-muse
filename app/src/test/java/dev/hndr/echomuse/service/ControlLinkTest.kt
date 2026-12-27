@@ -1,6 +1,9 @@
 package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.audio.MicInput
+import dev.hndr.echomuse.youtube.Kind
+import dev.hndr.echomuse.youtube.Playback
+import dev.hndr.echomuse.youtube.Selection
 import dev.hndr.echomuse.audio.MicStatus
 import dev.hndr.echomuse.household.HouseholdCheckpoint
 import dev.hndr.echomuse.household.householdPreferences
@@ -411,6 +414,28 @@ class ControlLinkTest {
         assertFalse(runtime.audioMaintenance("acquire", id))
         runtime.endWebChat(requireNotNull(state.webChat))
         close(link)
+    }
+
+    @Test fun aSearchCannotStartPlaybackIfMaintenanceBeganWhileItWasInFlight() {
+        val id = "a".repeat(32)
+        runtime.attachStoreForTest(store, initialState = state.copy(wakeWordEnabled = false))
+        val item = Playback(Selection(Kind.VIDEO, "aBc_1234-56", "Test"))
+        runtime.checkPlaybackAvailable()
+        assertTrue(runtime.audioMaintenance("acquire", id))
+        try {
+            val failure = assertThrows(CommandFailure::class.java) { runtime.openYouTube(item) }
+            assertEquals("busy", failure.code)
+        } finally {
+            runtime.audioMaintenance("release", id)
+        }
+        runtime.openYouTube(item)
+        try {
+            assertFalse(runtime.audioMaintenance("acquire", id))
+        } finally {
+            runtime.closeYouTube(item)
+        }
+        assertTrue(runtime.audioMaintenance("acquire", id))
+        assertTrue(runtime.audioMaintenance("release", id))
     }
 
     @Test fun maintenanceExpiresAndCannotBeRenewedByTheWrongOwner() {
