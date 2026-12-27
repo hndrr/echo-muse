@@ -18,12 +18,12 @@ internal class StandbyMotion(
     private val talk: View,
     private val header: View,
 ) {
+    private var step = layout.Step(0f, false)
     private var left = false
     private var held = false
     private var nextWalk = 0L
     private var nextShift = 0L
     private var drift = 0
-    private var circleProgress = 0f
     /** The badges take the outer side, so the circle leans toward the middle of the screen. */
     var badgesShown = false
         set(value) {
@@ -73,14 +73,13 @@ internal class StandbyMotion(
         animator.removeAllUpdateListeners()
         animator.addUpdateListener {
             val t = it.animatedFraction
-            val step = layout.Step(if (left) t else 1f - t, night)
+            step = layout.Step(if (left) t else 1f - t, night)
             lake.translationX = 55 - 110 * step.slide
             shade.alpha = step.slide
             portrait.move(step.portraitX, step.portraitY, step.portraitScale, 3 * step.hop)
-            circleProgress = step.circleProgress
             placeCircle()
             // Change corners while faded out. A transparent view still takes taps.
-            badges.translationX = if (circleProgress < .5f) 0f else -layout.badgeLeft.toFloat()
+            badges.translationX = if (step.circleProgress < .5f) 0f else -layout.badgeLeft.toFloat()
             badges.alpha = 1 - step.lift
             badges.visibility = if (badges.alpha > 0f) View.VISIBLE else View.INVISIBLE
             header.move(step.columnX, step.headerY, step.headerScale, 0f)
@@ -90,13 +89,20 @@ internal class StandbyMotion(
         animator.start()
     }
 
+    fun positionBanner(banner: View) {
+        banner.x = panel.translationX + step.bannerCenterX - banner.width / 2f
+        banner.y = panel.translationY + step.bannerCenterY - banner.height / 2f
+        banner.scaleX = step.bannerScale
+        banner.scaleY = step.bannerScale
+    }
+
     private fun placeCircle() {
         val diameter = layout.diameter(badgesShown)
         val space = layout.portraitWidth - diameter
         circle.scaleX = diameter.toFloat() / layout.circleSize
         circle.scaleY = circle.scaleX
-        circle.translationX = space * circleProgress
-        household.translationX = space * (circleProgress - .5f)
+        circle.translationX = space * step.circleProgress
+        household.translationX = space * (step.circleProgress - .5f)
     }
 
     private fun View.move(x: Float, y: Float, scale: Float, angle: Float) {

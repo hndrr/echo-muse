@@ -453,8 +453,7 @@ class MainActivity : Activity() {
                 if (resumed && hasWindowFocus()) calendarPanel.checkForChanges()
                 if (resumed && bluetoothAudio.isShown) bluetoothAudio.refresh()
                 if (resumed && standbyContainer.isShown) weatherPanel.refreshIfDue(uiScope)
-                val standby = resumed && standbyContainer.isShown && hasWindowFocus() && !settingsOverlay.isShown &&
-                    !accountOverlay.isShown && !duoSetup.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
+                val standby = resumed && hasWindowFocus() && standbyVisible()
                 if (resumed) household.tick(standby, DeviceAlarms.get(this@MainActivity).currentRingId() != null)
                 updates?.tick(standby && !household.occupied)
                 walk.tick(standby && !household.occupied, EchoMuseRuntime.state.value.nightDimEnabled)
@@ -537,13 +536,47 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun standbyVisible() = standbyContainer.isShown && !settingsOverlay.isShown &&
+        !accountOverlay.isShown && !duoSetup.isShown && !alarmPanel.isShown && !weatherPanel.isShown && !calendarPanel.isShown
+
+    private fun TextView.useDefaultBannerSize() {
+        setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, 23f)
+        setPadding(24, 12, 24, 12)
+        maxWidth = 864
+    }
+
+    // A result can outlive a screen change or a swap of the two standby columns.
+    private fun positionCommandBanner(banner: TextView): Boolean {
+        val standby = standbyVisible() && !household.occupied
+        val layout = banner.layoutParams as FrameLayout.LayoutParams
+        val height = if (standby) standbyLayout.bannerHeight else WRAP_CONTENT
+        if (layout.height != height) {
+            if (standby) {
+                banner.maxWidth = standbyLayout.columnWidth
+                banner.setPadding(16, 0, 16, 0)
+                banner.setAutoSizeTextTypeUniformWithConfiguration(17, 23, 1, TypedValue.COMPLEX_UNIT_PX)
+            } else {
+                banner.translationX = 0f
+                banner.translationY = 0f
+                banner.scaleX = 1f
+                banner.scaleY = 1f
+                banner.useDefaultBannerSize()
+            }
+            layout.height = height
+            banner.layoutParams = layout
+            return false // Measure the new bounds before drawing.
+        }
+        if (standby) walk.positionBanner(banner)
+        return true
+    }
+
     private fun showCommandResult(message: String) {
         commandBanner?.let { rootFrame.removeView(it) }
         val banner = label(message, 23, true).apply {
             setTextColor(ink)
             background = roundedBg(mint, 25f)
-            setPadding(24, 12, 24, 12)
-            maxWidth = 864
+            useDefaultBannerSize()
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -785,6 +818,9 @@ class MainActivity : Activity() {
                 rootFrame.scaleX = scale
                 rootFrame.scaleY = scale
             }
+        }
+        rootFrame.viewTreeObserver.addOnPreDrawListener {
+            commandBanner?.let(::positionCommandBanner) ?: true
         }
         headsetTouchSounds = HeadsetTouchSounds(rootFrame)
         setContentView(display)

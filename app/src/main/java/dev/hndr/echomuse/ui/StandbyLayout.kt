@@ -31,6 +31,12 @@ internal class StandbyLayout(height: Int) {
     val circleTop = (portraitHeight - circleSize) / 2
     val householdTop = (portraitHeight + diameter(badges = true)) / 2 - 25
 
+    // Keep both lines in the gap on tall screens. Otherwise use the lower part
+    // of the portrait, below the connection status and above the corner badges.
+    val bannerHeight = 56
+    private val bannerAboveActions = actionsTop - (clockTop + clockHeight) >= bannerHeight + 4
+    private val portraitCenterY = height / 2f
+
     fun diameter(badges: Boolean) = if (badges) spacing(circleSize, 422) else portraitWidth
 
     // Shrink before the columns meet. In the middle half of the walk they pass in
@@ -51,5 +57,12 @@ internal class StandbyLayout(height: Int) {
         val portraitScale = 1 - (.58f - .1f * extra) * lift
         val actionsY = 15 * lift
         val actionsScale = 1 - .34f * lift
+
+        val bannerScale = if (bannerAboveActions) actionsScale else portraitScale
+        val bannerCenterX = if (bannerAboveActions) side + columnWidth / 2 + columnX
+            else portraitLeft + portraitWidth / 2 + portraitX
+        // On the walk, leave the portrait's status and household button visible.
+        val bannerCenterY = if (bannerAboveActions) actionsTop - 2 - bannerHeight / 2f * (1 + lift)
+            else portraitCenterY + portraitY + (40 + bannerHeight / 2f) * portraitScale
     }
 }
