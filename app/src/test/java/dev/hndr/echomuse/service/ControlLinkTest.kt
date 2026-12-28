@@ -1,6 +1,9 @@
 package dev.hndr.echomuse.service
 
 import dev.hndr.echomuse.audio.MicInput
+import dev.hndr.echomuse.youtube.Kind
+import dev.hndr.echomuse.youtube.Playback
+import dev.hndr.echomuse.youtube.Selection
 import dev.hndr.echomuse.audio.MicStatus
 import dev.hndr.echomuse.household.HouseholdCheckpoint
 import dev.hndr.echomuse.household.householdPreferences
@@ -350,6 +353,16 @@ class ControlLinkTest {
         assertEquals(CallPhase.IDLE, state.callPhase)
         assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
         assertEquals(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE, state.accountMessage)
+        val player = Playback(Selection(Kind.VIDEO, "J7DzL2_Na80", "Test"))
+        runtime.openYouTube(player)
+        try {
+            val previous = state.accountMessageId
+            assertFalse(runtime.resumeWebWake(owner, settings, timeoutMs = 10))
+            assertEquals(EchoMuseRuntime.WEB_CHAT_UNAVAILABLE, state.conversationFailure?.message)
+            assertEquals(previous, state.accountMessageId)
+        } finally {
+            runtime.closeYouTube(player)
+        }
         assertFalse(runtime.resumeWebWake("old-owner", settings, timeoutMs = 50))
         val retry = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             runtime.resumeWebWake(owner, settings)
@@ -357,6 +370,7 @@ class ControlLinkTest {
         val link = open()
         register(link)
         assertTrue(withTimeout(3000) { retry.await() })
+        assertNull(state.conversationFailure)
         assertNotNull(state.webChat!!.sideSessionId)
         runtime.leaveWebChatScreen()
         assertNull(state.webChat)
@@ -411,6 +425,28 @@ class ControlLinkTest {
         assertFalse(runtime.audioMaintenance("acquire", id))
         runtime.endWebChat(requireNotNull(state.webChat))
         close(link)
+    }
+
+    @Test fun aSearchCannotStartPlaybackIfMaintenanceBeganWhileItWasInFlight() {
+        val id = "a".repeat(32)
+        runtime.attachStoreForTest(store, initialState = state.copy(wakeWordEnabled = false))
+        val item = Playback(Selection(Kind.VIDEO, "aBc_1234-56", "Test"))
+        runtime.checkPlaybackAvailable()
+        assertTrue(runtime.audioMaintenance("acquire", id))
+        try {
+            val failure = assertThrows(CommandFailure::class.java) { runtime.openYouTube(item) }
+            assertEquals("busy", failure.code)
+        } finally {
+            runtime.audioMaintenance("release", id)
+        }
+        runtime.openYouTube(item)
+        try {
+            assertFalse(runtime.audioMaintenance("acquire", id))
+        } finally {
+            runtime.closeYouTube(item)
+        }
+        assertTrue(runtime.audioMaintenance("acquire", id))
+        assertTrue(runtime.audioMaintenance("release", id))
     }
 
     @Test fun maintenanceExpiresAndCannotBeRenewedByTheWrongOwner() {

@@ -27,6 +27,7 @@ internal class FakeMuse : Closeable {
     @Volatile var answer: (body: String) -> Pair<Int, String>? = { 200 to ENDED }
     @Volatile var online = true
     @Volatile var holdChatOpen = false
+    @Volatile var voiceEvents: ((callId: String) -> String)? = null
     @Volatile var finishChat: ((String) -> Unit)? = null
         private set
 
@@ -87,6 +88,8 @@ internal class FakeMuse : Closeable {
             webSocket.close(code, null)
         }
 
+        private var finishVoice: (() -> Unit)? = null
+
         private fun reply(webSocket: WebSocket, message: ByteArray) {
             val frame = fields(fields(message).getValue(2) as ByteArray)
             val streamId = frame.getValue(1) as Long
@@ -111,13 +114,17 @@ internal class FakeMuse : Closeable {
                 body = bytes.toString("UTF-8")
             }
             requests += "$path $body"
-            val (status, json) = answer(body) ?: return
-            val end = !holdChatOpen || path != "/chat/subscribe"
+            val voice = voiceEvents?.takeIf { path.startsWith("/voice/realtime?call_id=") }
+            val (status, json) = if (voice != null) 200 to voice(path.substringAfter("call_id=")) else answer(body) ?: return
+            val end = voice == null && (!holdChatOpen || path != "/chat/subscribe")
             val response = NoiseProto.int32Field(1, status) +
                 NoiseProto.bytesField(3, json.toByteArray()) + NoiseProto.boolField(4, end)
             val id = NoiseProto.int64Field(1, streamId)
             send(webSocket, id + NoiseProto.delimitedField(3, response))
-            if (!end) finishChat = { events ->
+            if (path == "/voice/end-call") finishVoice?.invoke()
+            if (voice != null) finishVoice = {
+                send(webSocket, id + NoiseProto.delimitedField(4, NoiseProto.boolField(2, true)))
+            } else if (!end) finishChat = { events ->
                 val bodyChunk = NoiseProto.bytesField(1, events.toByteArray()) + NoiseProto.boolField(2, true)
                 send(webSocket, id + NoiseProto.delimitedField(4, bodyChunk))
             }

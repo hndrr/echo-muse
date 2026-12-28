@@ -24,6 +24,16 @@ class LocalizedStringsTest(unittest.TestCase):
                 self.assertNotRegex(en[key], "[ぁ-んァ-ン一-龯]")
                 self.assertRegex(ja[key], "[ぁ-んァ-ン一-龯]")
 
+    def test_youtube_setup_notice_player_and_controls_are_localized(self):
+        en, ja = strings("values"), strings("values-ja")
+        keys = {key for key in en if key.startswith("youtube_")}
+        self.assertLessEqual({"youtube_pair", "youtube_add_link", "youtube_maintenance", "youtube_next",
+                              "youtube_position", "youtube_paused", "youtube_restricted"}, keys)
+        for key in keys - {"youtube_title", "youtube_source", "youtube_link_title"}:
+            with self.subTest(key=key):
+                self.assertNotRegex(en[key], "[ぁ-んァ-ン一-龯]")
+                self.assertRegex(ja[key], "[ぁ-んァ-ン一-龯]")
+
     def test_web_chat_warnings_distinguish_sending_from_importing(self):
         for folder, history, sent, off in (("values", "history", "already have been sent", "stay off"),
                                            ("values-ja", "履歴", "送信済みの可能性", "オフのまま")):

@@ -1,5 +1,6 @@
 package dev.hndr.echomuse.service
 
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import jp.nuits.muse.protocol.CallSilenceTimer
@@ -10,24 +11,41 @@ internal class CallCoordinator(
     private val _state: MutableStateFlow<EchoMuseUiState>,
     private val active: () -> Boolean,
     private val silenceTimer: CallSilenceTimer,
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     private val playReady: () -> Unit,
 ) {
     private val transcript = CallTranscript()
 
+    private fun afterSpeech(working: Boolean) = if (working) CallPhase.THINKING else CallPhase.LISTENING
+
     private inline fun updateCall(change: (EchoMuseUiState) -> EchoMuseUiState) {
-        _state.update { if (active() && it.callPhase != CallPhase.IDLE) change(it) else it }
+        _state.update { state ->
+            if (!active() || state.callPhase == CallPhase.IDLE) return@update state
+            val next = change(state)
+            // Even a complete short turn between two Activity polls interrupts silence.
+            val wasBusy = state.voiceWorking || state.callPhase == CallPhase.SPEAKING ||
+                state.callPhase == CallPhase.THINKING
+            if (wasBusy && next.canCountCallSilence) {
+                val now = elapsedMs()
+                if (next.videoReplyEndMs != null) next.copy(videoReplyEndMs = now)
+                else next.copy(voiceTurnEndMs = now)
+            } else next
+        }
     }
 
     private fun ready(transport: String? = null) {
         CallDiagnostics.record("call", if (transport == null) "voice_ready" else "video_ready")
         playReady()
-        updateCall { it.copy(callPhase = CallPhase.LISTENING, videoTransport = transport ?: it.videoTransport) }
+        updateCall {
+            it.copy(callPhase = CallPhase.LISTENING, videoTransport = transport ?: it.videoTransport,
+                videoReplyEndMs = if (transport != null) 0L else null)
+        }
     }
 
     private fun audioLevel(rms: Int, speaking: Boolean) = updateCall { state ->
         val phase = when {
             speaking -> CallPhase.SPEAKING
-            state.callPhase == CallPhase.SPEAKING -> CallPhase.LISTENING
+            state.callPhase == CallPhase.SPEAKING -> afterSpeech(state.voiceWorking)
             else -> state.callPhase
         }
         if (state.micRms == rms && state.callPhase == phase) state
@@ -39,11 +57,8 @@ internal class CallCoordinator(
         when (ev) {
             is VoiceCallEvent.Ready -> ready()
             is VoiceCallEvent.WorkingChanged -> updateCall { state ->
-                when {
-                    ev.working && state.callPhase != CallPhase.SPEAKING -> state.copy(callPhase = CallPhase.THINKING)
-                    !ev.working && state.callPhase == CallPhase.THINKING -> state.copy(callPhase = CallPhase.LISTENING)
-                    else -> state
-                }
+                val phase = if (state.callPhase == CallPhase.SPEAKING) CallPhase.SPEAKING else afterSpeech(ev.working)
+                state.copy(voiceWorking = ev.working, callPhase = phase)
             }
             is VoiceCallEvent.TranscriptDelta -> {
                 val text = transcript.update(ev.responseId, sanitizeDisplayText(ev.text), final = false)

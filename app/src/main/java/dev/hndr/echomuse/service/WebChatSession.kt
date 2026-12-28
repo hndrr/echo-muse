@@ -103,6 +103,8 @@ class WebChatSession internal constructor(
         afterSpeech = input is ChatInput.Voice
     }
 
+    // Only the current, unrecovered error should follow this session back to the player.
+    @Volatile internal var failure: String? = null
     internal val preview get() = mode == ChatMode.PREVIEW
     internal val testOnly get() = mode == ChatMode.RECOGNITION_TEST
     @Volatile private var capture: Channel<ByteArray>? = null

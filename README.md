@@ -12,6 +12,25 @@ LineageOS 18.1 を搭載した Amazon Echo Show 5（第2世代 / `C76N8S` / `cro
 
 同じ Wi-Fi に接続した2台の Echo Show に別々の Muse を登録し、「設定」→「[Muse同居モード](docs/fork.md#muse同居モード)」から接続できます。2人の対談を聞いたり、片方の画面に遊びに来てもらったり、別の部屋へ伝言を送ったりできます。
 
+## Muse に YouTube の再生を頼む
+
+ペアリング後、歯車 →「YouTube」から準備できます。
+
+- **好きな曲や公開プレイリストを名前で探す**　[Google Cloud で YouTube Data API v3 を有効化](https://console.cloud.google.com/apis/library/youtube.googleapis.com)し、同じプロジェクトの[認証情報](https://console.cloud.google.com/apis/credentials)で作成した API キーを「検索キーを設定」に一度入力します。キーは YouTube Data API v3 に制限してください。Android アプリ制限にはパッケージ名 `dev.hndr.echomuse` とインストールした APK の署名証明書の SHA-1 を指定できます。署名が異なるビルドへの入れ替えに注意してください。キーは Muse に伝える必要がありません。
+- **いつも同じ動画やリストを開く**　「リンクを登録」で共有 URL と「朝のジャズ」などの呼び名を入力します。検索キーは不要です。プレイリスト全体には `https://www.youtube.com/playlist?list=…` を使います。
+
+「Hey Muse」と呼びかけ、「朝のジャズをかけて」「プレイリストの散歩を流して」などと頼みます。登録名があればそちらを優先し、なければ YouTube の公開検索の先頭候補を開きます。個人の非公開リストにはログインできません。「一時停止」「再開」「次の曲」「前の曲」「YouTube を閉じて」にも対応します。前後への移動はプレイリスト内で使えます。
+
+再生を頼むと、音声通話では「調べるね」などの前置きの後も処理の完了を待ちます。Muse の返答後に約1.5秒間発話がなければ会話を終え、画面中央の公式プレーヤーで再生を試みます。続けて話している間や Web チャットが録音している間は待ちます。動画通話で返答が始まらない場合は、[無音が8秒続くと会話を終えます](docs/youtube-interruptions.md#操作後に会話を終える条件)。動画右側の黒い余白の下部には、待受と同じ Muse のアバターが表示されます。アニメーションがない場合は、登録済みの静止画を使います。
+
+動画を見ているときに呼びかけると、会話中は動画と音声を止め、会話後に曲と再生位置を復元します。「一時停止」と頼んだ場合は停止したまま戻ります。アラームが鳴ったときやアプリがバックグラウンドに移ったときは、プレーヤーを閉じます。
+
+通話や Web チャットに失敗すると、動画に戻ったときに理由をタイトル欄に5秒間表示します。
+
+Muse が休止したときや通話の終了を確認できないときも、動画は再生を続けます。一時停止中ならその位置で止まったままです。タイトル欄にお知らせが出たら、動画を閉じて詳しい案内を確認できます。通話終了を確認できない間は起動語の待受を止めます。Muse 側で通話が終わっていることを確かめてから「通話終了を確認」を押してください。[状態別の動作と案内](docs/youtube-interruptions.md#プレーヤーの状態とお知らせ)
+
+WebView が自動再生を制限した場合は「再生」を押してください。埋め込みが制限された動画でも、プレイリストの曲順が分かれば前後の曲へ移動できます。[動作の詳細とデータの扱い](docs/muse-protocol-scope.md#youtube)
+
 ## Bluetooth ヘッドフォンで聴く
 
 「設定」→「Bluetooth 音声」で、接続先、音量、使用中のマイクを確認できます。「通話設定」や初期設定の「Bluetooth 音声」からも開けます。
@@ -95,6 +114,7 @@ Webチャットの画面を Debug 版に同梱するため、Node.js 22.13 以�
 ```powershell
 npm --prefix web ci --ignore-scripts
 npm --prefix web run build
+npm --prefix web test
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 adb shell am start -n dev.hndr.echomuse/.ui.MainActivity

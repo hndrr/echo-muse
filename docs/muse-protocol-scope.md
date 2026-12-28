@@ -22,6 +22,21 @@ The `sound.play` command is exposed through `AndroidSoundPlayer` and `LinkSessio
 
 ## Media playback
 
+### YouTube
+
+[Set up YouTube on the display](../README.md#muse-に-youtube-の再生を頼む). Only the current pairing's control session can request playback while Echo Muse is in the foreground.
+
+- Pass a song title, saved name or HTTPS YouTube link as `query` to `youtube.play`. For a playlist search, specify `type: "playlist"`. Echo Muse checks saved names of the requested type before parsing links. Without a type it checks both kinds before falling back to a link or a video search. [Public searches](https://developers.google.com/youtube/v3/docs/search/list) use the Japan region and filter videos for embedding and external playback. Individual playlist entries can still have restrictions.
+- `queued` means the player accepted the request. A missing search key returns `setup_required`, an empty result returns `not_found`, and key or quota problems return `search_denied`. The display shows subsequent playback errors.
+- While the player is open, `media.*` targets it without requiring notification access. A wake intent or conversation destroys the WebView but keeps the selection, position, and play intent. During a conversation `media.now_playing` reflects pending pauses. After a playback command, the display waits for the reply to finish and 1.5 seconds without speech or recording before ending the conversation. Voice calls wait for both the working indicator and speech to end, including after a spoken acknowledgement. Video calls have no pending-reply event, so the display allows up to 8 seconds of silence for the reply to start after the command or a follow-up utterance.
+- The player closes on `youtube.close`, app backgrounding, a ringing alarm or an account change. A suspended VM or unconfirmed call end leaves playback intact. A brief notice appears over the player, and the recovery controls remain available when it closes. If a playlist entry fails, the previous and next controls remain available when the list position and length are known.
+- Audio maintenance cannot be reserved with a player open, even when paused. During a reservation, starting or resuming playback and skipping tracks return `busy`. See the [interruption table](youtube-interruptions.md).
+- The [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference) renders the video. Controls and the idle avatar stay outside the video. Echo Muse does not extract audio, download videos or play in the background.
+
+The [YouTube Terms of Service](https://www.youtube.com/t/terms) and [Google Privacy Policy](https://policies.google.com/privacy) apply. Public searches send the query, app identifiers and API key to Google. Playback sends the video or playlist ID and player actions to YouTube. The app keeps the key and saved names and IDs in private preferences for each pairing. You can remove the key or a saved name in settings. Unpairing clears them. Muse can query the playback state, title and available channel name.
+
+### Other Android players
+
 When Echo Muse is allowed under "Notification access" in LineageOS, it can control the active MediaSession that Android gives the highest priority. Notification content is not used.
 
 - `media.play`, `media.pause`, `media.next`, and `media.previous` ask the player to play, pause, skip to the next track, and return to the previous track. `sent` indicates that the action was sent.

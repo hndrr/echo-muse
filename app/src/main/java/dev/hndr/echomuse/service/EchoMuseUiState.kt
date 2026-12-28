@@ -29,6 +29,9 @@ enum class ErrorSeverity {
     AUTH_REQUIRED,
 }
 
+// A fresh event even if two consecutive calls fail with the same message.
+class ConversationFailure internal constructor(val message: String, val webChat: Boolean = false)
+
 data class EchoMuseUiState(
     val initialized: Boolean = false,
     val hasMicPermission: Boolean = false,
@@ -82,11 +85,24 @@ data class EchoMuseUiState(
     val liveVideoWidth: Int = 0,
     val liveVideoHeight: Int = 0,
     val videoTransport: String = "",
+    // Null outside video calls, zero until the first spoken reply finishes.
+    internal val videoReplyEndMs: Long? = null,
+    // Barge-in stops audio and invites speech even while VoiceTurns is still working.
+    internal val voiceWorking: Boolean = false,
+    internal val voiceTurnEndMs: Long = 0L,
     val errorSeverity: ErrorSeverity = ErrorSeverity.NONE,
     val errorMessage: String = "",
+    internal val conversationFailure: ConversationFailure? = null,
     val setupOverrideStep: Int? = null, // null = automatic, 1 = Token step, 2 = BLE Pairing step
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
+    internal val canCountCallSilence get() = callPhase == CallPhase.LISTENING && !voiceWorking
+
+    internal fun callFailed(message: String) = copy(
+        errorSeverity = ErrorSeverity.NETWORK_WARNING, errorMessage = message,
+        conversationFailure = ConversationFailure(message),
+    )
+
     internal fun reachOf(account: PairingAccount) = accountReach[account.id] ?: AccountReach.UNKNOWN
 
     internal fun observeVm(owner: String, vmId: String, suspended: Boolean): EchoMuseUiState {
@@ -104,6 +120,8 @@ data class EchoMuseUiState(
         pairingRemainingSec = 0,
         pairingStatusText = "",
         callPhase = CallPhase.IDLE,
+        voiceWorking = false,
+        conversationFailure = null,
         transcriptText = "",
         hangupSeconds = 0,
         micRms = 0,
